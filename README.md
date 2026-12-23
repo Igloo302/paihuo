@@ -274,6 +274,22 @@ The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere i
 
 ---
 
+## 让别的 agent 来派活 / Let another agent dispatch
+
+[`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 是写给 agent 看的说明：怎么派活、等结果、查状态，出错怎么办，哪些事不能做。能跑命令或能发 HTTP 的 Personal Agent 都可以用，不需要支持 MCP。接入分三步：
+
+[`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) is a guide written for an agent, in Chinese: how to hand out a task, wait for it and check on it, what to do about errors, and what not to do. Any personal agent that can run commands or send HTTP requests can use it; it does not need MCP. Three steps:
+
+1. 把 `skills/paihuo` 文件夹复制到 agent 放 Skill 的地方，例如 Claude Code 是 `~/.claude/skills/`。没有 Skill 功能的 agent，把 `SKILL.md` 的内容贴进它的自定义指令 / Copy the folder `skills/paihuo` to where the agent keeps its skills, for example `~/.claude/skills/` for Claude Code. If the agent has no skills, paste the content of `SKILL.md` into its custom instructions
+2. 把里面的 `PAIHUO_DIR` 改成你的 `paihuo.py` 所在目录；换过端口的，把 8977 也改掉 / Set `PAIHUO_DIR` in it to the directory that holds your `paihuo.py`; if you use another port, change 8977 too
+3. 只能发 HTTP 的 agent，把 `api-key.txt` 里的密钥填进它的密钥设置，不要发在聊天里 / For an agent that can only send HTTP, enter the key from `api-key.txt` in its settings for secrets, not in the chat
+
+agent 要在这台电脑上运行，才能连到 `127.0.0.1`；在云端运行的连不上。能读 `api-key.txt` 的 agent 可以使用 paihuo 的全部功能，只给信任的 agent 接入。
+
+The agent has to run on this computer to reach `127.0.0.1`; one that runs in the cloud cannot. An agent that can read `api-key.txt` can use everything paihuo offers, so connect only agents you trust.
+
+---
+
 ## ACP 配置 / ACP config
 
 复制示例后按本机改：
