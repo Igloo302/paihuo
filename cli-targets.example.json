@@ -16,5 +16,11 @@
     "cmd": "grok",
     "args": ["-p", "{prompt}"],
     "extract": "last-line"
+  },
+  {
+    "name": "opencode",
+    "cmd": "opencode",
+    "args": ["run", "{prompt}"],
+    "extract": "last-line"
   }
 ]
