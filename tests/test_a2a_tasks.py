@@ -89,15 +89,29 @@ class TasksCase(A2aCase):
 
     def slow_end_of_turn(self):
         """Stretch the moment between the record of an outcome and an idle agent."""
-        real = self.mod.update_registry_session
+        real = self.mod.record_end
 
         def slow(sid, fields):
-            entry = real(sid, fields)
-            if fields.get("activity") == "waiting_for_input":
-                time.sleep(0.3)
-            return entry
+            real(sid, fields)
+            time.sleep(0.3)
 
-        self.mod.update_registry_session = slow
+        self.mod.record_end = slow
+
+    def full_disk(self):
+        """No outcome can be written until the returned function is called."""
+
+        def over(data):
+            return [e for e in data["sessions"].values() if e["activity"] != "processing"]
+
+        real, before = self.mod.save_registry, len(over(self.mod.load_registry()))
+
+        def full(data):
+            if len(over(data)) > before:
+                raise OSError("disk full")
+            real(data)
+
+        self.mod.save_registry = full
+        return lambda: setattr(self.mod, "save_registry", real)
 
     def ids(self, target, **params):
         return [task["id"] for task in self.ok(target, "ListTasks", params)["tasks"]]
@@ -712,17 +726,62 @@ class CancelTest(TasksCase):
         done = self.finished("acp:slow-second", second["id"])
         self.assertEqual(self.state(done), "COMPLETED")
 
+    def before_the_stop(self, func):
+        """Call func after a cancel has seen that the task is running."""
+        real = self.mod.find_a2a_task
+
+        def find(*args):
+            found = real(*args)
+            self.mod.find_a2a_task = real
+            func()
+            return found
+
+        self.mod.find_a2a_task = find
+
     def test_a_task_that_ends_first_is_not_canceled(self):
-        task = self.send("acp:quiet-tool", at_once=True)
-        real = self.mod.acp_stop
+        task = self.send("acp:quiet-tool", contextId="c", at_once=True)
 
-        def slow(sid):
+        def end():
             self.finished("acp:quiet-tool", task["id"])
-            return real(sid)
+            self.wait(task["id"])
 
-        self.mod.acp_stop = slow
+        self.before_the_stop(end)
         self.fails(-32002, "acp:quiet-tool", "CancelTask", {"id": task["id"]})
         self.assertEqual(self.state(self.task("acp:quiet-tool", task["id"])), "COMPLETED")
+        # Nor does its session end.
+        second = self.send("acp:quiet-tool", contextId="c")
+        self.assertEqual(second["id"], task["id"] + ".2")
+
+    def test_the_next_task_is_not_canceled_instead(self):
+        first = self.send("acp:slow-second", contextId="c")
+        second = self.send("acp:slow-second", contextId="c", at_once=True)
+        tasks = []
+
+        def go_on():
+            self.finished("acp:slow-second", second["id"])
+            self.wait(first["id"])
+            tasks.append(self.send("acp:slow-second", contextId="c", at_once=True))
+
+        self.before_the_stop(go_on)
+        self.fails(-32002, "acp:slow-second", "CancelTask", {"id": second["id"]})
+        self.assertEqual(self.state(tasks[0]), "WORKING")
+        done = self.finished("acp:slow-second", tasks[0]["id"])
+        self.assertEqual(self.text(done), "RESULT: ok 3")
+
+    def test_a_task_whose_end_is_being_recorded_is_not_canceled(self):
+        real, ending = self.mod.record_end, threading.Event()
+
+        def slow(sid, fields):
+            ending.set()
+            time.sleep(0.4)
+            real(sid, fields)
+
+        self.mod.record_end = slow
+        task = self.send("acp:ok", contextId="c", at_once=True)
+        self.assertTrue(ending.wait(5))
+        self.fails(-32002, "acp:ok", "CancelTask", {"id": task["id"]})
+        self.assertEqual(self.state(self.task("acp:ok", task["id"])), "COMPLETED")
+        self.assertEqual(self.send("acp:ok", contextId="c")["id"], task["id"] + ".2")
 
     def test_a_conversation_goes_on_in_a_new_session(self):
         first = self.send("acp:cancellable", contextId="c", at_once=True)
@@ -823,8 +882,105 @@ class CleanupTest(TasksCase):
         self.assertEqual(self.task("acp:echo", first["id"]), first)
 
 
+class UnrecordedEndTest(TasksCase):
+    """registry.json could not be written when a turn ended."""
+
+    def lost(self, target, text="hello"):
+        """A task that is over but not on record, and a way to repair the disk."""
+        repair = self.full_disk()
+        task = self.send(target, text, contextId="c")
+        self.assertEqual(self.state(task), "WORKING")
+        self.until(lambda: self.mod.UNRECORDED)
+        return task["id"], repair
+
+    def test_it_is_recorded_as_soon_as_that_works(self):
+        for target, state in (
+            ("acp:ok", "COMPLETED"),
+            ("acp:crash-in-turn", "FAILED"),
+            ("cli:echo", "COMPLETED"),
+            ("cli:fail", "FAILED"),
+        ):
+            sid, repair = self.lost(target)
+            with self.assertRaises(OSError):
+                self.mod.record_ends()
+            self.assertEqual(self.state(self.task(target, sid)), "WORKING")
+            repair()
+            self.mod.record_ends()
+            self.assertEqual(self.state(self.task(target, sid)), state)
+            self.assertEqual(self.mod.UNRECORDED, [])
+
+    def test_the_regular_check_does_it(self):
+        sid, repair = self.lost("cli:echo")
+        repair()
+        self.mod.REAP_EVERY_SEC = 0.05
+        self.addCleanup(setattr, self.mod, "REAP_EVERY_SEC", 3600)
+        self.mod.start_acp_reaper(0)
+        task = self.finished("cli:echo", sid)
+        self.assertEqual(self.text(task), "working\nanswer to hello")
+
+    def test_what_happens_next_to_the_session_comes_second(self):
+        def cancel(target, sid):
+            self.fails(-32002, target, "CancelTask", {"id": sid})
+
+        def stop(_target, sid):
+            self.assertEqual(self.call("POST", "/stop", {"sid": sid})[0], 200)
+
+        def idle(_target, _sid):
+            self.mod.ACP_IDLE_TTL_SEC = 0
+            self.mod.reap_acp_idle()
+
+        def go_on(target, sid):
+            body = {"sid": sid, "text": "x"}
+            self.assertEqual(self.call("POST", "/send", body)[0], 200)
+            second = self.finished(target, sid + ".2")
+            self.assertEqual(self.text(second), "RESULT: ok 2")
+
+        for target, text, then in (
+            ("acp:ok", "RESULT: ok 1", cancel),
+            ("acp:ok", "RESULT: ok 1", stop),
+            ("acp:ok", "RESULT: ok 1", go_on),
+            ("acp:ok", "RESULT: ok 1", idle),
+            ("cli:echo", "working\nanswer to hello", cancel),
+            ("cli:echo", "working\nanswer to hello", stop),
+        ):
+            sid, repair = self.lost(target)
+            repair()
+            then(target, sid)
+            task = self.task(target, sid)
+            self.assertEqual((self.state(task), self.text(task)), ("COMPLETED", text), then)
+            self.mod.acp_stop(sid)
+            self.mod.forget_sessions([sid])
+
+    def test_a_canceled_task_that_was_over_keeps_its_conversation(self):
+        sid, repair = self.lost("acp:ok")
+        # Nothing true can be said yet; at least it does not say "working".
+        self.fails(-32603, "acp:ok", "CancelTask", {"id": sid})
+        repair()
+        self.fails(-32002, "acp:ok", "CancelTask", {"id": sid})
+        self.assertEqual(self.send("acp:ok", contextId="c")["id"], sid + ".2")
+
+    def test_a_failure_stays_one(self):
+        for how in ("/stop", "/archive"):
+            sid, repair = self.lost("cli:fail")
+            repair()
+            self.assertEqual(self.call("POST", how, {"sid": sid})[0], 200)
+            self.assertEqual(self.entry(sid)["activity"], "failed")
+            self.assertEqual(self.state(self.task("cli:fail", sid)), "FAILED")
+
+    def test_a_session_that_is_over_has_no_working_task(self):
+        for target, state in (("acp:ok", "CANCELED"), ("cli:echo", "COMPLETED")):
+            sid, repair = self.lost(target)
+            repair()
+            self.mod.UNRECORDED.clear()  # Whatever else may lose it.
+            self.call("POST", "/stop", {"sid": sid})
+            self.assertEqual(self.state(self.task(target, sid)), state)
+            self.assertNotIn(sid, self.send(target, contextId="c")["id"])
+
+
 class RestartTest(unittest.TestCase):
     """Runs the real main() in a child process."""
+
+    until = TasksCase.until
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="paihuo-test-")
@@ -896,8 +1052,7 @@ class RestartTest(unittest.TestCase):
         for thread in threads:
             thread.start()
         for target in ("acp:hang", "cli:sleep", "acp:deaf"):
-            while not self.rpc(target, "ListTasks", {})["tasks"]:
-                time.sleep(0.05)
+            self.until(lambda: self.rpc(target, "ListTasks", {})["tasks"])
         self.assertEqual(self.end(proc, signal.SIGTERM), 0)
         for thread in threads:
             thread.join(10)

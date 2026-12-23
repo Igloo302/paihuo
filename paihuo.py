@@ -59,6 +59,7 @@ CLEANUP_EVERY_SEC = 60 * 60
 DAY_SEC = 24 * 60 * 60
 KEEP_DAYS_MAX = 999999999
 REGISTRY_THREAD_LOCK = threading.Lock()
+UNRECORDED = []  # (sid, fields) of each turn whose end is not in registry.json yet
 LOCK_PATH = os.path.join(BASE_DIR, "paihuo.lock")
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
 CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
@@ -374,8 +375,12 @@ def with_registry(mutator):
                     data = empty_registry()
             else:
                 data = empty_registry()
+            ended = list(UNRECORDED)
+            for sid, fields in ended:
+                change_entry(data, sid, fields)
             result = mutator(data)
             save_registry(data)
+            del UNRECORDED[: len(ended)]
             return result
         finally:
             try:
@@ -970,17 +975,32 @@ def merge_local_sessions_stdout(stdout):
     return json.dumps(data, ensure_ascii=False)
 
 
-def update_registry_session(sid, fields):
-    def mutate(data):
-        entry = data["sessions"].get(sid)
-        # A session stopped while it was still starting was never recorded.
-        if isinstance(entry, dict):
-            entry.update(fields)
-            if "result" in fields:
-                track_a2a_turn(sid, entry)
-        return entry
+def change_entry(data, sid, fields):
+    entry = data["sessions"].get(sid)
+    # A session stopped while it was still starting was never recorded.
+    if isinstance(entry, dict):
+        entry.update(fields)
+        if "activity" in fields:
+            track_a2a_turn(sid, entry)
+    return entry
 
-    return with_registry(mutate)
+
+def update_registry_session(sid, fields):
+    return with_registry(lambda data: change_entry(data, sid, fields))
+
+
+def record_end(sid, fields):
+    """Record how a turn ended: now, or with the next write that works.
+
+    If it got lost, the turn would seem to run until paihuo is restarted.
+    """
+    UNRECORDED.append((sid, fields))
+    record_ends()
+
+
+def record_ends():
+    if UNRECORDED:
+        with_registry(lambda data: None)
 
 
 def acp_log_path(sid):
@@ -1504,6 +1524,7 @@ class AcpClient(object):
             self.tool_since_text = False
             self.open_tools.clear()
         try:
+            record_ends()  # The end of the last turn needs the log it left.
             if self.yields:
                 keep_a2a_log(self.sid)
             with open_private(acp_log_path(self.sid), os.O_TRUNC):
@@ -1555,7 +1576,7 @@ class AcpClient(object):
         a lost session has to have left its slot.
         """
         try:
-            update_registry_session(self.sid, self._outcome(fields))
+            record_end(self.sid, self._outcome(fields))
         except OSError as exc:
             sys.stderr.write("cannot record %s: %s\n" % (self.sid, exc))
         finally:
@@ -1711,9 +1732,16 @@ class AcpClient(object):
             finally:
                 self.write_lock.release()
 
-    def stop(self, reason=""):
-        """End the session. A turn cut short for `reason` is recorded as failed."""
+    def stop(self, reason="", turn=None):
+        """End the session. A turn cut short for `reason` is recorded as failed.
+
+        With `turn`, the turn_done of one turn, it does nothing if the agent has
+        finished that turn: an idle session would end, and its memory with it.
+        """
         with self.lock:
+            if turn is not None:
+                if turn is not self.turn_done or self.duration is not None:
+                    return
             self.closed = True
             busy = self.activity == "processing"
             if self.stop_fields is None:
@@ -1802,6 +1830,7 @@ def drop_live_acp(sid):
 
 def settle_entry(sid, **fields):
     """Mark a finished session as expired; a failed one stays failed."""
+    record_ends()
     entry = registry_session(sid) or {}
     fields["expired"] = True
     if entry.get("activity") != "failed":
@@ -1824,6 +1853,7 @@ def acp_reaper_loop(keep_days):
         time.sleep(REAP_EVERY_SEC)
         try:
             reap_acp_idle()
+            record_ends()
             if keep_days and time.monotonic() - cleaned >= CLEANUP_EVERY_SEC:
                 cleaned = time.monotonic()
                 remove_old_sessions(keep_days)
@@ -2458,7 +2488,7 @@ def run_cli_job(sid, target, prompt, cwd):
         proc = job["proc"]
         fields["duration_sec"] = job["duration"]
         fields["process_exit_code"] = proc.returncode if proc is not None else None
-        update_registry_session(sid, dict(fields, expired=True, settled=True))
+        record_end(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
     finally:
@@ -3192,10 +3222,19 @@ def a2a_get_task(target, params, old):
 
 def a2a_cancel(target, params, old):
     task_id = a2a_get(params, "id", str, needed=True)
+    with ACP_LIVE_LOCK:
+        client = ACP_LIVE.get(task_id.partition(".")[0])
+    # Before the look at the task: later it could be the turn after this one.
+    turn = client and client.turn_done
     sid, number, entry = find_a2a_task(target, task_id)
     running = a2a_turns(entry)[number - 1]["state"] == "working"
-    if running:  # Only then: an idle session would end, and its memory with it.
-        (acp_stop if target.startswith("acp:") else cli_stop)(sid)
+    if running:
+        if client:
+            client.stop(turn=turn)
+            turn.wait()
+        else:
+            (acp_stop if target.startswith("acp:") else cli_stop)(sid)
+        record_ends()
         sid, number, entry = find_a2a_task(target, task_id)
     state = a2a_turns(entry)[number - 1]["state"]
     if not running or state in ("completed", "failed"):
