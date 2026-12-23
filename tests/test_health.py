@@ -60,6 +60,7 @@ class HealthTest(ServerCase):
                 "a2a": 0,
                 "grokbot": grokbot,
                 "gemini": gemini,
+                "nodes": 0,
             },
             "island": state,
         }
@@ -217,22 +218,26 @@ class HealthTest(ServerCase):
     def test_a_bad_targets_file_counts_as_empty(self):
         row = {"name": "a", "permission": "work", "extract": "last-line"}
         bad_home = json.dumps([dict(row, cmd="~a\0b/c")])
-        for name in ("ACP_TARGETS_PATH", "CLI_TARGETS_PATH", "A2A_TARGETS_PATH"):
+        for name, kind in (
+            ("ACP_TARGETS_PATH", "acp"),
+            ("CLI_TARGETS_PATH", "cli"),
+            ("A2A_TARGETS_PATH", "a2a"),
+            ("NODES_PATH", "nodes"),
+        ):
             path = getattr(self.mod, name)
             for text in ("", "{", '{"a": 1}', "[" * 200000, bad_home):
                 with open(path, "w") as fh:
                     fh.write(text)
-                self.check_empty(name, text[:40])
+                self.check_empty(kind, text[:40])
             # It cannot even be created.
             setattr(self.mod, name, os.path.join(self.dir, "gone", "targets.json"))
-            self.check_empty(name, "missing folder")
+            self.check_empty(kind, "missing folder")
             setattr(self.mod, name, path)
             with open(path, "w") as fh:
                 fh.write("[]")
 
-    def check_empty(self, name, what):
-        targets = self.health()["targets"]
-        self.assertEqual(targets[name[:3].lower()], 0, (name, what))
+    def check_empty(self, kind, what):
+        self.assertEqual(self.health()["targets"][kind], 0, (kind, what))
 
 
 if __name__ == "__main__":

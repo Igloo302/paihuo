@@ -5,6 +5,8 @@ import json
 import os
 import socket
 import stat
+import threading
+import time
 import unittest
 import urllib.request
 
@@ -85,6 +87,25 @@ class HttpTest(ServerCase):
         with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
             self.assertEqual(sock.recv(1), b"")
 
+    def test_a_large_request_with_a_wrong_key_still_sees_its_401(self):
+        body = {"target": "acp:mock", "text": "x" * 900000}
+        for _ in range(10):
+            self.assertEqual(self.call("POST", "/start", body, key="wrong")[0], 401)
+
+    def test_a_wrong_key_is_refused_before_the_body_is_there(self):
+        for length in ("Content-Length: 10", "Transfer-Encoding: chunked"):
+            head = "POST /start HTTP/1.1\r\nHost: x\r\n%s\r\n\r\n" % length
+            answer = b""
+            with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+                sock.sendall(head.encode("ascii"))
+                while not answer.endswith(b"}"):
+                    piece = sock.recv(1000)
+                    self.assertTrue(piece, answer)
+                    answer += piece
+                self.assertEqual(sock.recv(1), b"")
+            self.assertIn(b" 401 ", answer.splitlines()[0])
+            self.assertTrue(answer.endswith(b'{"error": "unauthorized"}'))
+
     def test_unknown_run_is_404(self):
         self.assertEqual(self.call("GET", "/wait?run=typo&timeout=1")[0], 404)
 
@@ -96,6 +117,53 @@ class HttpTest(ServerCase):
         self.assertFalse(payload["timed_out"])
         [row] = payload["sessions"]
         self.assertEqual((row["sid"], row["activity"]), ("isl-000001", "missing"))
+
+    def test_requests_that_wait_share_the_questions_to_island(self):
+        log = os.path.join(self.dir, "island.log")
+        row = {"sid": "isl-000001", "activity": "processing"}
+        self.fake_island(
+            "import time\nwith open(%r, 'a') as fh:\n    fh.write('x')\n"
+            "time.sleep(0.3)\nprint(json.dumps({'sessions': [%r]}))\n" % (log, row)
+        )
+        self.mod.WAIT_POLL_SEC = 1
+        self.mod.record_dispatch("isl-000001", "claude", "batch")
+        for query in ("sid=isl-000001", "run=batch"):
+            path = "/wait?timeout=2&" + query
+            answers = self.together(20, lambda: self.call("GET", path))
+            for status, payload in answers:
+                self.assertEqual((status, payload["timed_out"]), (200, True), payload)
+            # Each request looks twice at least.
+            self.assertLess(os.path.getsize(log), 30, query)
+            os.unlink(log)
+
+    def test_a_wait_does_not_get_an_answer_from_before_it_began(self):
+        """It may come after a /send, and the old answer does not know of that."""
+        running, go_on, count = threading.Event(), threading.Event(), []
+
+        def run_island(*_args, **_options):
+            count.append(1)
+            number = len(count)
+            if number == 1:
+                running.set()
+                go_on.wait(20)
+            row = {"sid": "isl-000001", "activity": "done", "duration_sec": number}
+            return 0, json.dumps({"sessions": [row]}), "", False
+
+        self.mod.run_island = run_island
+        answers = {}
+
+        def wait(name):
+            answers[name] = self.mod.exec_wait_sid("isl-000001", 5)[1]["duration_sec"]
+
+        threads = [threading.Thread(target=wait, args=(name,)) for name in "ab"]
+        threads[0].start()
+        self.assertTrue(running.wait(20))
+        threads[1].start()
+        time.sleep(0.2)
+        go_on.set()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(answers, {"a": 1, "b": 2})
 
     def test_run_wait_matches_short_island_sids(self):
         self.fake_island(

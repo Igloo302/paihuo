@@ -1,0 +1,12 @@
+[
+  {
+    "name": "tokyo",
+    "url": "https://tokyo.example.ts.net/",
+    "token_file": "~/.config/paihuo/tokyo.key"
+  },
+  {
+    "name": "office",
+    "url": "http://127.0.0.1:8978/",
+    "token_env": "PAIHUO_OFFICE_KEY"
+  }
+]
