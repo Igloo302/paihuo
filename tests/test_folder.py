@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -70,6 +71,33 @@ class DefaultFolderTest(FolderCase):
             for folder in (app, app + "/", "~/code/app", " ~/code/app "):
                 self.assertRunsIn(folder, app, target)
         self.assertRunsIn(self.at_home("code", "app", ".cache"), app + "/.cache")
+
+    def test_a_link_that_cannot_be_read_is_refused(self):
+        link = self.at_home("code", "link")
+        os.symlink(self.at_home(".ssh"), link)
+        try:
+            os.chmod(link, 0, follow_symlinks=False)
+        except (NotImplementedError, OSError):
+            self.skipTest("links have no mode of their own here")
+        for folder in ("~/code/link", "~/code/link/keys"):
+            for target in KINDS:
+                self.assertEqual(self.refusal(folder, target), (400, MISSING))
+
+    def test_an_endless_path_is_refused_at_once(self):
+        began = time.monotonic()
+        self.assertEqual(self.refusal("~/code" + "/a" * 400000), (400, MISSING))
+        self.assertLess(time.monotonic() - began, 5)
+
+    def test_a_given_folder_does_not_need_the_workspace(self):
+        os.symlink(os.path.join(self.dir, "gone"), self.mod.WORKSPACE_DIR)
+        self.assertRunsIn("~/code/app", self.at_home("code", "app"))
+
+    def test_the_workspace_is_recorded_as_a_resolved_path(self):
+        os.symlink(self.at_home("code", "app"), self.mod.WORKSPACE_DIR)
+        sid = self.start("cli:cwd")
+        self.wait(sid)
+        entry = self.mod.load_registry()["sessions"][sid]
+        self.assertEqual(entry["folder"], self.at_home("code", "app"))
 
     def test_without_a_folder_a_task_runs_in_the_workspace(self):
         workspace = os.path.join(self.dir, "workspace")
@@ -184,6 +212,14 @@ class ListedFolderTest(FolderCase):
                 # Listing it would not help, so the text does not say so.
                 error = self.assertForbidden(folder, target)
                 self.assertNotIn("PAIHUO_FOLDERS", error)
+
+    def test_the_folder_above_paihuo_is_found_through_a_link(self):
+        real = os.path.join(self.home, "code", "app", "paihuo")
+        shutil.copytree(self.dir, real)
+        os.symlink(real, self.at_home("link"))
+        self.mod.BASE_DIR = self.at_home("link")
+        self.assertForbidden("~/code/app")
+        self.assertForbidden("~/code/app/paihuo/logs")
 
     def test_other_spellings_of_paihuos_own_folder_are_refused_too(self):
         parent, name = os.path.split(self.dir)

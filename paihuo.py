@@ -1770,6 +1770,10 @@ def stop_all(reason):
         thread.join()
 
 
+FOLDER_MAX_CHARS = 4096
+NO_FOLDER = "folder must be an existing directory"
+
+
 def read_folder_roots():
     """PAIHUO_FOLDERS as a list of resolved paths, or None if unset or empty."""
     raw = os.environ.get("PAIHUO_FOLDERS")
@@ -1829,6 +1833,15 @@ def exposes_paihuo(path):
     )
 
 
+def has_link(path):
+    while not os.path.islink(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return True
+
+
 def folder_problem(path):
     """Why no task may run in this resolved path: (status, error), or None.
 
@@ -1845,26 +1858,33 @@ def folder_problem(path):
             "folder is not allowed: paihuo starts nothing in its own folder, "
             "except in workspace/, or in a folder above it"
         )
-    if not os.path.isdir(path):
-        return 400, "folder must be an existing directory"
+    # realpath() keeps a link it may not read, but the system still follows it.
+    if not os.path.isdir(path) or has_link(path):
+        return 400, NO_FOLDER
     return None
 
 
 def agent_folder(folder):
     """Returns (resolved directory to run in, None) or (None, (status, payload))."""
-    os.makedirs(WORKSPACE_DIR, 0o700, exist_ok=True)
+    try:
+        os.makedirs(WORKSPACE_DIR, 0o700, exist_ok=True)
+    except OSError:
+        if folder is None:
+            raise
     if folder is None:
         # Not BASE_DIR: api-key.txt and the logs would be inside the agent's project.
-        return WORKSPACE_DIR, None
+        return os.path.realpath(WORKSPACE_DIR), None
     try:
         path = os.path.expanduser(folder.strip())
-        if os.path.isabs(path):
+        if len(path) > FOLDER_MAX_CHARS:
+            problem = 400, NO_FOLDER
+        elif os.path.isabs(path):
             path = os.path.realpath(path)
             problem = folder_problem(path)
         else:
             problem = 400, "folder must be an absolute path or begin with ~"
-    except ValueError:  # It holds a NUL byte.
-        problem = 400, "folder must be an existing directory"
+    except (OSError, ValueError):  # A link it may not read, or a NUL byte.
+        problem = 400, NO_FOLDER
     if problem:
         return None, (problem[0], {"error": problem[1]})
     return path, None
