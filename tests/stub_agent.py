@@ -155,6 +155,15 @@ def main():
                 error["data"] = {"details": "余额不足"}
                 send(dict(reply, error=error))
                 continue
+            if mode == "bad-text-error":
+                error = {"code": -32603, "message": "cut off \ud83d"}
+                send(dict(reply, error=error))
+                continue
+            if mode == "result-then-error":
+                chunk("RESULT: all good\n")
+                error = {"code": -32603, "message": "rate limited"}
+                send(dict(reply, error=error))
+                continue
             if mode == "hang":
                 continue
             if mode == "cancellable":

@@ -76,10 +76,27 @@ class RestartTest(unittest.TestCase):
         found = self.call("GET", "/show?sid=%s&extract=result" % idle)[1]
         self.assertEqual(found["result"], "ok 1")
 
-    def test_sigterm_ends_the_agents_and_exits_cleanly(self):
+    @staticmethod
+    def children(pid):
+        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
+        pairs = [row.split() for row in rows.splitlines()]
+        return [int(child) for child, parent in pairs if int(parent) == pid]
+
+    def test_a_signal_ends_the_agents_and_paihuo_exits_cleanly(self):
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum):
+                self.check_exit(signum)
+
+    def check_exit(self, signum):
         proc = self.boot()
-        sids = [self.start("acp:hang"), self.start("cli:sleep")]
-        self.assertEqual(self.end(proc, signal.SIGTERM), 0)
+        # Neither of them ends by itself when paihuo goes away.
+        sids = [self.start("acp:deaf"), self.start("cli:sleep")]
+        agents = self.children(proc.pid)
+        self.assertEqual(len(agents), 2)
+        self.assertEqual(self.end(proc, signum), 0)
+        for pid in agents:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
         with open(os.path.join(self.dir, "registry.json")) as fh:
             sessions = json.load(fh)["sessions"]
         for sid in sids:
@@ -88,14 +105,17 @@ class RestartTest(unittest.TestCase):
 
     def test_a_second_instance_leaves_the_first_ones_sessions_alone(self):
         self.boot()
-        sid = self.start("acp:hang")
+        busy, idle = self.start("acp:hang"), self.start("acp:ok")
+        self.call("GET", "/wait?sid=%s&timeout=5" % idle)
         code = "import paihuo; paihuo.PORT = %d; paihuo.main()" % self.port
         second = subprocess.run(
             [sys.executable, "-c", code], cwd=self.dir, capture_output=True, timeout=15
         )
         self.assertNotEqual(second.returncode, 0)
-        payload = self.call("GET", "/wait?sid=%s&timeout=1" % sid)[1]
+        payload = self.call("GET", "/wait?sid=%s&timeout=1" % busy)[1]
         self.assertEqual(payload["activity"], "processing")
+        status, payload = self.call("POST", "/send", {"sid": idle, "text": "x"})
+        self.assertEqual(status, 200, payload)
 
 
 if __name__ == "__main__":

@@ -14,21 +14,45 @@ class LifecycleTest(ServerCase):
         self.assertEqual(self.wait(sid), "waiting_for_input")
         self.assertEqual(self.result(sid)["result"], "mock acp ok")
 
-    def test_wait_right_after_send_waits_for_the_new_turn(self):
-        sid = self.start("slow-second")
+    def test_a_new_turn_has_begun_when_send_returns(self):
+        sid = self.start("ok")
         self.wait(sid)
         self.assertEqual(self.result(sid)["result"], "ok 1")
-        self.call("POST", "/send", {"sid": sid, "text": "again"})
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        run_prompt = self.mod.AcpClient.run_prompt
+
+        def held(client, text):
+            gate.wait(10)
+            run_prompt(client, text)
+
+        self.mod.AcpClient.run_prompt = held
+        body = {"sid": sid, "text": "again"}
+        self.assertEqual(self.call("POST", "/send", body)[0], 200)
+        payload = self.call("GET", "/wait?sid=%s&timeout=1" % sid)[1]
+        self.assertTrue(payload["timed_out"], payload)
+        self.assertEqual(self.call("POST", "/send", body)[0], 409)
+        gate.set()
         self.wait(sid)
         self.assertEqual(self.result(sid)["result"], "ok 2")
 
-    def test_only_one_of_two_simultaneous_sends_is_accepted(self):
+    def test_only_one_of_many_simultaneous_sends_is_accepted(self):
         sid = self.start("slow-second")
         self.wait(sid)
         codes = self.together(
-            2, lambda: self.call("POST", "/send", {"sid": sid, "text": "x"})[0]
+            6, lambda: self.call("POST", "/send", {"sid": sid, "text": "x"})[0]
         )
-        self.assertEqual(sorted(codes), [200, 409])
+        self.assertEqual(sorted(codes), [200] + [409] * 5)
+
+    def test_ending_a_failed_session_does_not_turn_it_into_a_success(self):
+        for path in ("/stop", "/archive"):
+            sid = self.start("result-then-error")
+            self.assertEqual(self.wait(sid), "failed")
+            for _ in range(2):
+                self.assertEqual(self.call("POST", path, {"sid": sid})[0], 200)
+            self.assertEqual(self.wait(sid), "failed", path)
+            self.assertIn("FAIL", self.result(sid)["result"], path)
+            self.assertIn("rate limited", self.result(sid)["result"], path)
 
     def test_stop_returns_once_the_agent_acknowledges(self):
         self.mod.ACP_CANCEL_WAIT_SEC = 20
@@ -48,12 +72,55 @@ class LifecycleTest(ServerCase):
             self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 410
         )
 
+    def test_a_session_that_is_being_stopped_takes_no_more_requests(self):
+        self.mod.ACP_CANCEL_WAIT_SEC = 1.5
+        sid = self.start("hang")
+        stops = []
+
+        def stop():
+            stops.append(self.call("POST", "/stop", {"sid": sid})[0])
+
+        threads = [threading.Thread(target=stop) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+            time.sleep(0.3)
+        self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 410)
+        self.assertEqual(self.wait(sid), "done")
+        self.assertEqual(self.result(sid)["result"], "FAIL stopped")
+        for thread in threads:
+            thread.join()
+        self.assertEqual(stops, [200, 200])
+        self.assertEqual(self.result(sid)["result"], "FAIL stopped")
+
+    def test_a_timed_out_session_has_left_its_slot_when_wait_returns(self):
+        self.mod.ACP_MAX_CONCURRENT = 1
+        self.mod.ACP_TURN_SILENCE_SEC = 0.5
+        self.mod.ACP_CANCEL_WAIT_SEC = 1.5
+        self.assertEqual(self.wait(self.start("hang")), "failed")
+        self.assertEqual(self.mod.ACP_LIVE, {})
+        self.mod.ACP_TURN_SILENCE_SEC = 60
+        self.start("ok")
+
+    def test_nothing_starts_while_paihuo_is_stopping(self):
+        self.mod.stop_all("test")
+        for target in ("acp:ok", "cli:echo"):
+            status, payload = self.call("POST", "/start", {"target": target, "text": "x"})
+            self.assertEqual((status, payload["error"]), (503, "paihuo is stopping"))
+
+    def test_an_error_with_broken_text_is_recorded(self):
+        sid = self.start("bad-text-error")
+        self.assertEqual(self.wait(sid), "failed")
+        entry = self.mod.load_registry()["sessions"][sid]
+        self.assertEqual(entry["activity"], "failed")
+        self.assertIn("cut off", self.result(sid)["result"])
+
     def test_stopping_an_idle_session_does_not_wait_for_a_turn(self):
+        self.mod.ACP_CANCEL_WAIT_SEC = 20
         sid = self.start("ok")
         self.wait(sid)
         began = time.monotonic()
         self.call("POST", "/stop", {"sid": sid})
-        self.assertLess(time.monotonic() - began, 2)
+        self.assertLess(time.monotonic() - began, 10)
 
     def test_concurrent_starts_respect_the_limit(self):
         codes = self.together(
@@ -137,7 +204,7 @@ class LifecycleTest(ServerCase):
 
     def test_stop_also_ends_children_that_ignore_sigterm(self):
         sid = self.start("stubborn-child")
-        self.wait(sid)
+        self.wait(sid, timeout=30)
         pid = int(self.result(sid)["result"])
         os.kill(pid, 0)
         self.call("POST", "/stop", {"sid": sid})

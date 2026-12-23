@@ -144,16 +144,16 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | GET | `/pending` | `attention` 非空的会话 / sessions with non-empty `attention` |
 | GET | `/usage` | Island `usage` |
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
-| GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required |
-| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；`run` 里从 Island 消失超过 15s 的会话记为 `missing` |
+| GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
+| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing` / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing` |
 | GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` |
-| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。ACP / CLI 的 `limit` 按行计，`0` 不返回条目 |
+| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。ACP / CLI 的 `limit` 按行计，`0` 不返回条目 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. For ACP / CLI, `limit` counts lines; `0` returns none |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里 |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里 / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored` |
 | POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400 |
-| POST | `/archive` | `sid`；ACP / CLI 会结束进程并从列表隐藏，日志保留 |
-| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，状态记为 `done` |
+| POST | `/archive` | `sid`；ACP / CLI 会结束进程并从列表隐藏，日志保留 / ACP and CLI: end the process, hide the session, keep its log |
+| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，状态记为 `done`，已失败的保持 `failed` / ACP and CLI: end the process group; the session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；ACP / CLI 会话返回 400 |
 
 `report: true` 时会在任务末尾追加：做完最后一行输出 `RESULT: <一句话结论>`，失败输出 `RESULT: FAIL <原因>`。
@@ -164,9 +164,9 @@ ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` �
 
 If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again. When all 4 slots are taken, a new `/start` ends the failed session that has been idle for longest.
 
-`stdout` 最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
+`/sessions`、`/pending`、`/targets` 的 `stdout` 不截断。其他响应最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
 
-`stdout` holds at most 6000 characters. `/show` first empties `markdown` (`markdown_truncated`), then drops the oldest items (`truncated`), so the JSON always parses; page with `limit` / `offset`. Other Island output is cut off and the response has `"truncated": true`.
+The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere it holds at most 6000 characters. `/show` first empties `markdown` (`markdown_truncated`), then drops the oldest items (`truncated`), so the JSON always parses; page with `limit` / `offset`. Other Island output is cut off and the response has `"truncated": true`.
 
 ---
 

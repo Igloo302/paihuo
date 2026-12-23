@@ -31,6 +31,13 @@ class HttpTest(ServerCase):
         ):
             self.assertEqual(self.call("GET", path)[0], 400, path[:40])
 
+    def test_a_clipped_start_response_is_flagged(self):
+        self.fake_island("print(json.dumps({'sid': 'isl-000001', 'x': 'y' * 9000}))\n")
+        body = {"target": "claude", "text": "x"}
+        payload = self.call("POST", "/start", body)[1]
+        self.assertEqual(payload["sid"], "isl-000001")
+        self.assertTrue(payload["truncated"])
+
     def test_very_large_numbers_are_capped(self):
         self.fake_island("print(json.dumps(args))\n")
         big = "9" * 30

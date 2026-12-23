@@ -41,6 +41,8 @@ MODES = (
     "auth",
     "rpc-error",
     "wrapped-error",
+    "result-then-error",
+    "bad-text-error",
     "crash-with-child",
     "exit-after",
     "deaf",

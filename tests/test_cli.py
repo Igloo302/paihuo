@@ -1,6 +1,8 @@
 """One-shot CLI targets."""
 
+import json
 import os
+import sys
 import time
 import unittest
 
@@ -22,8 +24,21 @@ class CliTest(ServerCase):
         self.assertEqual(self.wait(sid), "failed")
         self.assertEqual(self.result(sid)["result"], "FAIL exit 4")
 
+    def test_odd_json_ends_the_session(self):
+        script = "import sys; print(eval(sys.argv[1]))"
+        target = {"name": "odd", "cmd": sys.executable, "extract": "json-field:out"}
+        target["args"] = ["-c", script, "{prompt}"]
+        with open(os.path.join(self.dir, "cli-targets.json"), "w") as fh:
+            json.dump([target], fh)
+        sid = self.start("cli:odd", text="r'{\"out\": \"ok \\ud83d\"}'")
+        self.assertEqual(self.wait(sid, timeout=5), "done")
+        self.assertEqual(self.result(sid)["result"], "ok \ufffd")
+        sid = self.start("cli:odd", text="'[' * 200000")
+        self.assertEqual(self.wait(sid, timeout=5), "failed")
+        self.assertEqual(self.result(sid)["result"], "FAIL extract")
+
     def test_a_timeout_ends_the_command_and_keeps_its_output(self):
-        self.mod.CLI_TURN_HARD_SEC = 0.5
+        self.mod.CLI_TURN_HARD_SEC = 3
         sid = self.start("cli:sleep")
         self.assertEqual(self.wait(sid), "failed")
         self.assertIn("FAIL timeout", self.result(sid)["result"])

@@ -62,6 +62,7 @@ ACP_CUT_SHORT = ("refusal", "max_tokens", "max_turn_requests")
 ACP_LIVE = {}
 ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
+STOPPING = threading.Event()
 
 
 def resolve_acp_exec_path(value):
@@ -260,7 +261,7 @@ def save_registry(data):
     payload = _normalize_registry(data)
     tmp_path = REGISTRY_PATH + ".tmp"
     with open_private(tmp_path, os.O_TRUNC) as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
+        fh.write(clean_text(json.dumps(payload, ensure_ascii=False, indent=2)))
         fh.write("\n")
         fh.flush()
         os.fsync(fh.fileno())
@@ -887,6 +888,14 @@ def extract_result_from_text(text):
     return found
 
 
+def result_from_log(entry):
+    """Whether a RESULT: line in the log counts more than the stored result."""
+    stored = str(entry.get("result") or "")
+    # An ACP turn can fail after its RESULT: line; an exit code cannot.
+    failed = stored.startswith("FAIL") and stored != "FAIL stopped"
+    return is_cli_entry(entry) or not failed
+
+
 def pick_permission_option(options, permission):
     if permission == "work":
         wanted = ("allow_once", "allow_always")
@@ -1080,7 +1089,7 @@ class AcpClient(object):
         """End a session that takes no more turns and free its slot."""
         self.kill()
         try:
-            settle_acp_entry(self.sid)
+            settle_entry(self.sid)
         finally:
             drop_live_acp(self.sid)
 
@@ -1342,26 +1351,28 @@ class AcpClient(object):
                 "expired": True,
             }
         try:
-            self._finish_turn(fields)
             if lost:
                 self._cancel()
                 self.kill()
-                drop_live_acp(self.sid)
-            elif self.eof:
+            self._finish_turn(fields, lost)
+            if self.eof and not lost:
                 self.retire()
         finally:
             turn_done.set()
 
-    def _finish_turn(self, fields):
+    def _finish_turn(self, fields, lost):
         """Record the outcome, then publish it.
 
-        /wait reads self.activity, so the registry has to be written first.
+        /wait reads self.activity, so the registry has to be written first, and
+        a lost session has to have left its slot.
         """
         try:
             update_registry_session(self.sid, self.stop_fields or fields)
         except OSError as exc:
             sys.stderr.write("cannot record %s: %s\n" % (self.sid, exc))
         finally:
+            if lost:
+                drop_live_acp(self.sid)
             with self.lock:
                 self.activity = (self.stop_fields or fields)["activity"]
                 self.last_active = time.monotonic()
@@ -1480,13 +1491,14 @@ class AcpClient(object):
     def stop(self, reason=""):
         """End the session. A turn cut short for `reason` is recorded as failed."""
         with self.lock:
+            self.closed = True
             busy = self.activity == "processing"
-            self.stop_fields = {"activity": "done", "expired": True}
-            if busy:
-                self.stop_fields["result"] = "FAIL " + (reason or "stopped")
-            if busy and reason:
-                self.stop_fields["activity"] = "failed"
-            self.activity = self.stop_fields["activity"]
+            if self.stop_fields is None:
+                failed = self.activity == "failed" or (busy and reason)
+                activity = "failed" if failed else "done"
+                self.stop_fields = {"activity": activity, "expired": True}
+                if busy:
+                    self.stop_fields["result"] = "FAIL " + (reason or "stopped")
         if busy:
             self._cancel()
         self.kill()
@@ -1496,6 +1508,8 @@ class AcpClient(object):
             update_registry_session(self.sid, self.stop_fields)
         finally:
             drop_live_acp(self.sid)
+            with self.lock:
+                self.activity = self.stop_fields["activity"]
 
     def close_if_failed(self):
         """Close the session to new turns if its last turn failed."""
@@ -1522,6 +1536,8 @@ def admit_live_acp(client):
     new work: the one idle for longest makes room.
     """
     with ACP_LIVE_LOCK:
+        if STOPPING.is_set():
+            return False
         retired = None
         if len(ACP_LIVE) >= ACP_MAX_CONCURRENT:
             by_age = sorted(ACP_LIVE.values(), key=lambda c: c.last_active)
@@ -1535,6 +1551,12 @@ def admit_live_acp(client):
     return True
 
 
+def no_slot(kind):
+    if STOPPING.is_set():
+        return 503, {"error": "paihuo is stopping"}
+    return 429, {"error": kind + " concurrency limit"}
+
+
 def get_live_acp(sid):
     real = resolve_acp_sid(sid) or sid
     with ACP_LIVE_LOCK:
@@ -1546,7 +1568,7 @@ def drop_live_acp(sid):
         ACP_LIVE.pop(sid, None)
 
 
-def settle_acp_entry(sid):
+def settle_entry(sid):
     """Mark a finished session as expired; a failed one stays failed."""
     entry = registry_session(sid) or {}
     fields = {"expired": True}
@@ -1600,7 +1622,8 @@ def recover_sessions():
 
 
 def stop_all(reason):
-    """End every ACP session and CLI job, side by side."""
+    """End every ACP session and CLI job, side by side, and start no more."""
+    STOPPING.set()
     with ACP_LIVE_LOCK:
         clients = list(ACP_LIVE.values())
     with CLI_LIVE_LOCK:
@@ -1636,7 +1659,7 @@ def start_acp_session(name, text, run, folder):
     sid = "acp-" + str(uuid.uuid4())
     client = AcpClient(sid, target, cwd)
     if not admit_live_acp(client):
-        return 429, {"error": "acp concurrency limit"}
+        return no_slot("acp")
     try:
         client.start_process()
         client.initialize_and_new()
@@ -1717,7 +1740,7 @@ def acp_stop(sid):
     if client is not None:
         client.stop()
     else:
-        update_registry_session(real, {"activity": "done"})
+        settle_entry(real)
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
 
@@ -1985,7 +2008,10 @@ def cli_outcome(job, target, code, stdout, stderr, timed_out):
             "activity": "failed",
             "result": "FAIL timeout after %ss" % CLI_TURN_HARD_SEC,
         }
-    conclusion = extract_cli_conclusion(stdout, target)
+    try:
+        conclusion = extract_cli_conclusion(stdout, target)
+    except RecursionError:
+        conclusion = None
     if code != 0:
         return {
             "activity": "failed",
@@ -2015,8 +2041,8 @@ def start_cli_session(name, text, run, folder):
         "done": threading.Event(),
     }
     with CLI_LIVE_LOCK:
-        if len(CLI_LIVE) >= CLI_MAX_CONCURRENT:
-            return 429, {"error": "cli concurrency limit"}
+        if STOPPING.is_set() or len(CLI_LIVE) >= CLI_MAX_CONCURRENT:
+            return no_slot("cli")
         CLI_LIVE[sid] = job
     extra = {
         "kind": "cli",
@@ -2079,7 +2105,7 @@ def cli_stop(sid):
     if real is None:
         return None
     if not stop_cli_job(real):
-        update_registry_session(real, {"activity": "done"})
+        settle_entry(real)
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
 
@@ -2159,11 +2185,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _start_response(self, args, target, run):
         code, stdout, stderr, timed_out = run_island(args, clip_output=False)
-        payload = {
-            "exit_code": code,
-            "stdout": clip(stdout),
-            "stderr": clip(stderr),
-        }
+        payload = clipped_payload(code, stdout, stderr)
         if timed_out:
             payload["error"] = "timeout"
             self._send_json(504, payload)
@@ -2255,8 +2277,7 @@ class Handler(BaseHTTPRequestHandler):
             entry = registry_session(local_sid) or {}
             stored = entry.get("result")
             found = None
-            # A turn can fail after its RESULT: line; an exit code cannot.
-            if entry.get("activity") != "failed" or is_cli_entry(entry):
+            if result_from_log(entry):
                 found = extract_result_from_text(read_acp_log(local_sid))
             if found is None and isinstance(stored, str) and stored:
                 found = stored
@@ -2771,14 +2792,19 @@ def main():
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     recover_sessions()
     start_acp_reaper()
-    signal.signal(signal.SIGTERM, _exit_on_signal)
+    # nohup ignores SIGHUP, and that has to stay so.
+    signals = [signal.SIGTERM, signal.SIGHUP]
+    signals = [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
+    for signum in signals:
+        signal.signal(signum, _exit_on_signal)
     sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, PORT))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for signum in signals:
+            signal.signal(signum, signal.SIG_IGN)
         httpd.server_close()
         stop_all("paihuo stopped")
 
