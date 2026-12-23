@@ -117,15 +117,14 @@ class HealthTest(ServerCase):
         self.assertFalse(os.path.exists(self.gate))
 
     def test_an_island_that_hangs_leaves_no_process_behind(self):
-        self.mod.HEALTH_ISLAND_SEC = 0.5
+        self.mod.HEALTH_ISLAND_SEC = 3
         pid_file = os.path.join(self.dir, "child-pid")
-        self.island(
-            "import subprocess\n"
-            "child = subprocess.Popen(['sleep', '30'])\n"
-            "with open(%r, 'w') as fh:\n"
-            "    fh.write(str(child.pid))\n"
-            "child.wait()\n" % pid_file
-        )
+        # A shell, because Python may need more than a second to start under load.
+        path = os.path.join(self.dir, "hanging-island")
+        with open(path, "w") as fh:
+            fh.write("#!/bin/sh\nsleep 30 &\necho $! > '%s'\nwait\n" % pid_file)
+        os.chmod(path, 0o755)
+        self.mod.ISLAND = path
         self.assertEqual(self.health(), self.expected("error", None))
         with open(pid_file) as fh:
             pid = int(fh.read())
