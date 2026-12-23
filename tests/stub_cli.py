@@ -51,11 +51,11 @@ def main():
             time.sleep(0.02)
         write_bytes(after)
     elif mode == "late-output":
-        # A child outlives the command and writes once the gate file is there.
-        gate, before, after = json.loads(prompt)
+        # A child outlives the command and copies the gate file once it is there.
+        gate, before = json.loads(prompt)
         print(before, flush=True)
         wait = "n=0; while [ ! -e \"$0\" ] && [ $n -lt 300 ]; do n=$((n+1)); sleep 0.05; done; "
-        subprocess.Popen(["/bin/sh", "-c", wait + "printf '%s\\n' \"$1\"", gate, after])
+        subprocess.Popen(["/bin/sh", "-c", wait + 'cat "$0"', gate])
     elif mode == "late-child":
         print("parent done", flush=True)
         subprocess.Popen(["/bin/sh", "-c", "sleep 0.2; echo RESULT: from the child"])

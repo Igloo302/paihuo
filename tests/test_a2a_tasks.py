@@ -571,12 +571,15 @@ class OutcomeTest(TasksCase):
             ("cli:late", "the answer \u6d3b", "\u6d3b"),
             ("cli:late", "", "server ready"),
         ):
-            task = self.send(target, json.dumps([gate, before, after]))
+            task = self.send(target, json.dumps([gate, before]))
             if before:
                 self.assertIn("the answer", self.text(task))
             else:
                 self.assertEqual(self.reason(task), "FAIL extract")
-            open(gate, "w").close()
+            # In a file: Linux allows no argument of more than 128 KB.
+            with open(gate + ".new", "w", encoding="utf-8") as fh:
+                fh.write(after + "\n")
+            os.rename(gate + ".new", gate)
             log = self.mod.acp_log_path(task["id"])
             size = len((before + after).encode()) + 2
             self.until(lambda: os.path.getsize(log) == size)
