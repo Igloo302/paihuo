@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Smoke test: start the real paihuo.py and send one task through it.
+
+    python3 tests/smoke.py
+
+It runs a copy in a temporary folder on a free port, so a paihuo that is
+already running, its key and its sessions are not touched.
+"""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+START_SEC = 15
+MOCK = {
+    "name": "mock",
+    "cmd": sys.executable,
+    "args": ["examples/mock_acp.py"],
+    "permission": "work",
+}
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def request(url, key=None, body=None):
+    """Returns (status, payload); the payload is None unless it is JSON."""
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    try:
+        return status, json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return status, None
+
+
+def check(name, ok, got):
+    print("%s  %s" % ("ok  " if ok else "FAIL", name))
+    if not ok:
+        raise SystemExit("got: %r" % (got,))
+
+
+def wait_until_up(proc, base):
+    deadline = time.monotonic() + START_SEC
+    while time.monotonic() < deadline and proc.poll() is None:
+        try:
+            return request(base + "/health")[0]
+        except OSError:
+            time.sleep(0.1)
+    return None
+
+
+def run(proc, folder, base):
+    status = wait_until_up(proc, base)
+    check("the server starts and /health answers", status == 200, status)
+
+    for path, body in (("/sessions", None), ("/start", {})):
+        status = request(base + path, body=body)[0]
+        check("%s without a key is 401" % path, status == 401, status)
+
+    with open(os.path.join(folder, "api-key.txt")) as fh:
+        key = fh.read().strip()
+    status, reply = request(base + "/sessions", key)
+    ok = status == 200 and reply.get("island") == "missing"
+    check("/sessions works without Vibe Island", ok, (status, reply))
+
+    task = {"target": "acp:mock", "text": "smoke test", "report": True}
+    status, reply = request(base + "/start", key, task)
+    sid = (reply or {}).get("sid")
+    check("/start sends a task to the mock agent", bool(sid), (status, reply))
+
+    status, reply = request(base + "/wait?timeout=30&sid=" + sid, key)
+    ok = status == 200 and reply.get("activity") == "waiting_for_input"
+    check("/wait sees it finish", ok, (status, reply))
+
+    status, reply = request(base + "/show?extract=result&sid=" + sid, key)
+    ok = status == 200 and reply.get("result") == "mock acp ok"
+    check("/show returns its result", ok, (status, reply))
+
+    proc.terminate()
+    code = proc.wait(timeout=30)
+    check("the server stops cleanly", code == 0, code)
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="paihuo-smoke-") as folder:
+        shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+        shutil.copytree(
+            os.path.join(ROOT, "examples"), os.path.join(folder, "examples")
+        )
+        with open(os.path.join(folder, "acp-targets.json"), "w") as fh:
+            json.dump([MOCK], fh)
+        port = free_port()
+        # An empty home folder: no Vibe Island, whatever this machine has.
+        env = dict(os.environ, HOME=folder, PAIHUO_PORT=str(port))
+        env.pop("PAIHUO_KEEP_DAYS", None)
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(folder, "paihuo.py")], cwd=folder, env=env
+        )
+        try:
+            run(proc, folder, "http://127.0.0.1:%d" % port)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    print("smoke test passed")
+
+
+if __name__ == "__main__":
+    main()

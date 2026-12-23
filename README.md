@@ -310,6 +310,14 @@ Standard library only. The tests need no Island CLI and start no real agent.
 python3 -m unittest discover -t . -s tests
 ```
 
+冒烟测试会真正启动一份 `paihuo.py`，派一个任务给 `examples/mock_acp.py`，几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
+
+The smoke test starts a real copy of `paihuo.py` and sends one task to `examples/mock_acp.py`; it takes a few seconds. It runs in a temporary folder on a free port and leaves your own paihuo alone.
+
+```bash
+python3 tests/smoke.py
+```
+
 ---
 
 ## License
