@@ -189,13 +189,19 @@ def island_installed():
     return os.path.exists(ISLAND)
 
 
+TOKEN_ENV_NAMES = set()
+
+
 def child_env():
     """The environment for what paihuo starts: without the tokens of A2A targets.
 
     A local agent may print its environment, and that would end up in its log.
+    A name stays on the list while paihuo runs: the config may be broken for a
+    moment, or no longer have the entry, and the variable is still set.
     """
-    tokens = [item.get("token_env") for item in read_a2a_entries()]
-    return {name: value for name, value in os.environ.items() if name not in tokens}
+    found = [item.get("token_env") for item in read_a2a_entries()]
+    TOKEN_ENV_NAMES.update(name for name in found if isinstance(name, str))
+    return {k: v for k, v in os.environ.items() if k not in TOKEN_ENV_NAMES}
 
 
 def run_in_own_group(cmd, timeout, **options):
@@ -2413,6 +2419,8 @@ def _load_bridge_module(name):
 
 grokbot_desktop = _load_bridge_module("grokbot_desktop")
 gemini_web = _load_bridge_module("gemini_web")
+if grokbot_desktop is not None:
+    grokbot_desktop.child_env = child_env
 
 GROKBOT_TARGET = "grokbot:desktop"
 GROKBOT_TURN_HARD_SEC = 600

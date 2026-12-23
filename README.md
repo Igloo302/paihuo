@@ -66,9 +66,9 @@ KEY=$(cat api-key.txt)
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
 ```
 
-Island 会话需要已安装 Vibe Island CLI。不用 Island 时，配好要用的那类目标即可（`acp-targets.json`、`cli-targets.json`、`a2a-targets.json`）：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回 ACP、CLI 和 A2A 部分，并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
+Island 会话需要已安装 Vibe Island CLI。不用 Island 时，配好要用的那类目标即可（`acp-targets.json`、`cli-targets.json`、`a2a-targets.json`）：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回本地部分（ACP、CLI、A2A、`grokbot:desktop`、`gemini:web`），并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
 
-Island sessions need the Vibe Island CLI. Without Island, set up just the kind of target you use (`acp-targets.json`, `cli-targets.json` or `a2a-targets.json`): `/sessions`, `/pending` and `/targets` then return the ACP, CLI and A2A part and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
+Island sessions need the Vibe Island CLI. Without Island, set up just the kind of target you use (`acp-targets.json`, `cli-targets.json` or `a2a-targets.json`): `/sessions`, `/pending` and `/targets` then return the local part (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`) and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
 
 用 `npx` 的 ACP 目标首次启动要先下载，可能超过 30 秒的启动时限。先在终端里手动跑一次即可。
 
@@ -150,9 +150,9 @@ Callers on the tailnet still need the Bearer key, except for `/health` and the A
 
 ### 清理旧会话（可选 / optional）
 
-默认保留全部 ACP / CLI / A2A 会话记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的 ACP / CLI / A2A 会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log` 和经 A2A 入口启动的会话的 `logs/<sid>.<n>.md` 一并删除，无法恢复。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
+默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log` 和经 A2A 入口启动的会话的 `logs/<sid>.<n>.md` 一并删除，无法恢复。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、`grokbot:desktop` 和 `gemini:web` 的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
 
-By default every ACP, CLI and A2A session and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. ACP, CLI and A2A sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log` and the `logs/<sid>.<n>.md` of sessions that came in through the A2A server are deleted for good. Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target counts as over whenever no turn is running, although it could still take a `/send`.
+By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log` and the `logs/<sid>.<n>.md` of sessions that came in through the A2A server are deleted for good. Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, `grokbot:desktop` or `gemini:web` counts as over whenever no turn is running, although it could still take a `/send`.
 
 ```bash
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py

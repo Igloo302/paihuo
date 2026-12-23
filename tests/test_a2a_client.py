@@ -530,6 +530,26 @@ class TokenTest(RemoteCase):
         # The target itself still has it.
         self.assertEqual(self.wait(self.start("a2a:far")), "waiting_for_input")
 
+    def test_grok_bot_does_not_get_the_tokens(self):
+        self.token(TOKEN)
+        self.token("plain", "PAIHUO_TEST_PLAIN")
+        self.agent(token_env="PAIHUO_TEST_TOKEN")
+        bridge = self.mod.grokbot_desktop
+        with mock.patch.object(bridge.subprocess, "Popen") as started:
+            bridge._start_app()
+        given = started.call_args[1]["env"]
+        mine = [name for name in given if name.startswith("PAIHUO_TEST_")]
+        self.assertEqual(mine, ["PAIHUO_TEST_PLAIN"])
+
+    def test_a_broken_config_does_not_give_the_tokens_away(self):
+        self.token(TOKEN)
+        self.agent(token_env="PAIHUO_TEST_TOKEN")
+        self.assertNotIn("PAIHUO_TEST_TOKEN", list(self.mod.child_env()))
+        for broken in ("[{,]", "[]"):
+            with open(self.mod.A2A_TARGETS_PATH, "w") as fh:
+                fh.write(broken)
+            self.assertNotIn("PAIHUO_TEST_TOKEN", list(self.mod.child_env()), broken)
+
     def test_a_token_that_json_writes_in_another_way(self):
         self.token('a"b\\c-0123')
         stub = self.agent(token_env="PAIHUO_TEST_TOKEN")
