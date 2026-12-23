@@ -115,6 +115,7 @@ def main():
         # An empty home folder: no Vibe Island, whatever this machine has.
         env = dict(os.environ, HOME=folder, PAIHUO_PORT=str(port))
         env.pop("PAIHUO_KEEP_DAYS", None)
+        env.pop("PAIHUO_FOLDERS", None)
         proc = subprocess.Popen(
             [sys.executable, os.path.join(folder, "paihuo.py")], cwd=folder, env=env
         )

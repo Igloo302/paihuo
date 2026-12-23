@@ -139,6 +139,10 @@ def main():
         elif method == "session/new":
             if mode == "slow-start":
                 time.sleep(0.5)
+            if mode == "cwd" and msg["params"]["cwd"] != os.getcwd():
+                error = {"code": -32602, "message": "cwd is not where I run"}
+                send(dict(reply, error=error))
+                continue
             if mode == "auth":
                 error = {"code": -32000, "message": "Authentication required"}
                 send(dict(reply, error=error))

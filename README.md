@@ -155,6 +155,28 @@ PAIHUO_KEEP_DAYS=30 python3 paihuo.py
 
 With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if the value is not a whole number of days. Running sessions, Island sessions and other files in `logs/` are never removed. Afterwards `/show` and `/wait` return 404 for that `sid`, and `/wait?run=` does too once every session of the run is gone. If a log cannot be deleted, the session stays listed and is tried again next time.
 
+### 允许的工作目录（可选 / optional）
+
+`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。
+
+The `folder` of `/start` is the directory an ACP or CLI task runs in. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials.
+
+要用别的目录，设置环境变量 `PAIHUO_FOLDERS`，多个目录用 `:` 隔开，每个写绝对路径或以 `~` 开头。列出的目录和它下面的所有目录都可以用，包括隐藏目录。设置后默认范围不再生效，用户目录里要用的也得列出来。
+
+To use other directories, set the environment variable `PAIHUO_FOLDERS`. Separate them with `:`; each one is an absolute path or begins with `~`. A listed directory can be used, and so can everything below it, hidden directories included. The list replaces the default, so also list what you need from your home directory.
+
+```bash
+PAIHUO_FOLDERS=~/code:/Volumes/Work python3 paihuo.py
+```
+
+用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。有一项是相对路径、是空的或不是现有目录时，paihuo 报错并拒绝启动。
+
+With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if an entry is relative, empty or not an existing directory.
+
+无论怎么设置，`paihuo.py` 所在的目录、它里面的一切和它的各级上级目录始终会被拒绝，因为 `api-key.txt`、`registry.json` 和 `logs/` 在那里；只有 `workspace/` 和它下面的目录不受这条限制。所以 paihuo 放在 `~/code/paihuo` 时，`folder` 不能是 `~/code`，但可以是 `~/code/app`。符号链接按它指向的真实目录判断，任务也在真实目录里运行。
+
+Whatever you set, the directory that holds `paihuo.py`, everything in it and every directory above it are refused, because `api-key.txt`, `registry.json` and `logs/` are there. Only `workspace/` and what is below it are exempt from this rule. So with paihuo in `~/code/paihuo`, `folder` cannot be `~/code`, but it can be `~/code/app`. A symbolic link counts as the real directory it leads to, and the task runs in that real directory.
+
 ---
 
 ## API
@@ -176,7 +198,7 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束。ACP / CLI 的 `limit` 按行计，`0` 不返回条目 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For ACP / CLI, `limit` counts lines; `0` returns none |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里 / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored` |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
 | POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400 |
 | POST | `/archive` | `sid`；ACP / CLI 会结束进程并从列表隐藏，日志保留 / ACP and CLI: end the process, hide the session, keep its log |
 | POST | `/stop` | `sid`；ACP / CLI 会结束进程组，状态记为 `done`，已失败的保持 `failed` / ACP and CLI: end the process group; the session becomes `done`, a failed one stays `failed` |
@@ -222,9 +244,9 @@ Copy the example and edit it for this machine:
 cp acp-targets.example.json acp-targets.json
 ```
 
-`/start` 不带 `folder` 时，ACP 和 CLI 目标在 `workspace/` 里运行，不会在存放 `api-key.txt` 的目录里运行。
+`/start` 不带 `folder` 时，ACP 和 CLI 目标在 `workspace/` 里运行，不会在存放 `api-key.txt` 的目录里运行。要改某个项目的代码，就把 `folder` 设为项目目录，例如 `"folder": "~/code/app"`。哪些目录可以用，见上面的「允许的工作目录」。
 
-Without `folder`, `/start` runs ACP and CLI targets in `workspace/`, not in the directory that holds `api-key.txt`.
+Without `folder`, `/start` runs ACP and CLI targets in `workspace/`, not in the directory that holds `api-key.txt`. To work on the code of a project, set `folder` to its directory, for example `"folder": "~/code/app"`. `PAIHUO_FOLDERS`, described above, decides which directories can be used.
 
 每项字段：`name`、`cmd`、`args`（字符串数组）、`permission`（`work` 或 `readonly`），以及可选的 `timeout`。`cmd` 和 `args` 里带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值，相对于 `paihuo.py` 所在目录解析；其他值原样传给 agent，如果是文件名，就相对于它的运行目录，所以请写成 `./agent.toml`。`/start` 的 `target` 写成 `acp:mock`、`acp:claude-acp`、`acp:codex-acp`。
 
@@ -320,6 +342,8 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - `registry.json`, `logs/`, and process logs contain session text. Keep them out of git.
 - ACP agent 和 CLI 以你的用户身份运行，能读到你能读的文件，包括 `api-key.txt`。不信任的不要接入。
 - ACP agents and CLIs run as your user and can read what you can, `api-key.txt` included. Do not connect one you do not trust.
+- `folder` 的检查和 `PAIHUO_FOLDERS` 只限制任务从哪个目录开始，不是沙箱：agent 和 CLI 启动后，仍能读写你有权限的其他文件。
+- The `folder` check and `PAIHUO_FOLDERS` only limit where a task starts. They are not a sandbox: once started, an agent or CLI can still read and change other files that you can.
 - Tailscale Serve 只适合作为 Tailnet 内的可选入口。禁止 Funnel，禁止把服务暴露到公网。
 - Tailscale Serve is an optional tailnet-only front. Do not use Funnel, and do not expose the service publicly.
 - `work` 档 ACP 目标能在本机执行写操作。只给信任的 agent 开 `work`。

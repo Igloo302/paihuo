@@ -58,6 +58,7 @@ CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
 TARGET_TIMEOUT_MAX_SEC = 86400
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 WORKSPACE_DIR = os.path.join(BASE_DIR, "workspace")
+FOLDER_ROOTS = None  # None: the home folder without its private parts.
 ACP_LINE_MAX = 16_000_000
 ACP_TURN_MAX = 2_000_000
 ACP_TURN_HARD_SEC = 600
@@ -1791,23 +1792,133 @@ def stop_all(reason):
         thread.join()
 
 
+FOLDER_MAX_CHARS = 4096
+NO_FOLDER = "folder must be an existing directory"
+
+
+def read_folder_roots():
+    """PAIHUO_FOLDERS as a list of resolved paths, or None if unset or empty."""
+    raw = os.environ.get("PAIHUO_FOLDERS")
+    if not raw:
+        return None
+    roots = []
+    for item in raw.split(os.pathsep):
+        path = os.path.expanduser(item)
+        if not os.path.isabs(path) or not os.path.isdir(path):
+            raise SystemExit(
+                "PAIHUO_FOLDERS must list existing folders, each absolute or "
+                "beginning with ~, not %r" % item
+            )
+        roots.append(os.path.realpath(path))
+    return roots
+
+
+def same_file(path, other):
+    try:
+        return os.path.samefile(path, other)
+    except OSError:
+        return False
+
+
+def names_below(root, path):
+    """The names that lead from root to path; None if path is not inside root.
+
+    Compares files, not strings: macOS usually ignores case in names.
+    """
+    names = []
+    while not same_file(root, path):
+        path, name = os.path.split(path)
+        if not name:
+            return None
+        names.insert(0, name)
+    return names
+
+
+def in_folder_roots(path):
+    if FOLDER_ROOTS is not None:
+        return any(names_below(root, path) is not None for root in FOLDER_ROOTS)
+    home = os.path.expanduser("~")
+    names = names_below(home, path)
+    # Hidden folders and Library hold credentials, and home holds them all.
+    if not names or names[0].startswith("."):
+        return False
+    return not same_file(os.path.join(home, names[0]), os.path.join(home, "Library"))
+
+
+def exposes_paihuo(path):
+    """True inside BASE_DIR, except in the workspace, and in every folder above it."""
+    if names_below(path, os.path.realpath(BASE_DIR)) is not None:
+        return True
+    names = names_below(BASE_DIR, path)
+    return names is not None and not same_file(
+        os.path.join(BASE_DIR, names[0]), WORKSPACE_DIR
+    )
+
+
+def has_link(path):
+    while not os.path.islink(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return True
+
+
+def folder_problem(path):
+    """Why no task may run in this resolved path: (status, error), or None.
+
+    Whether the path exists comes last, so that nobody learns it about a folder
+    that is not allowed.
+    """
+    if not in_folder_roots(path):
+        return 403, (
+            "folder is not allowed: to allow it, list it in PAIHUO_FOLDERS "
+            "and restart paihuo (see README)"
+        )
+    if exposes_paihuo(path):
+        return 403, (
+            "folder is not allowed: paihuo starts nothing in its own folder, "
+            "except in workspace/, or in a folder above it"
+        )
+    # realpath() keeps a link it may not read, but the system still follows it.
+    if not os.path.isdir(path) or has_link(path):
+        return 400, NO_FOLDER
+    return None
+
+
 def agent_folder(folder):
-    """The directory to run in, or None if `folder` does not exist."""
-    if isinstance(folder, str) and folder.strip():
-        path = os.path.abspath(os.path.expanduser(folder.strip()))
-        return path if os.path.isdir(path) else None
-    # Not BASE_DIR: api-key.txt and the logs would be inside the agent's project.
-    os.makedirs(WORKSPACE_DIR, 0o700, exist_ok=True)
-    return WORKSPACE_DIR
+    """Returns (resolved directory to run in, None) or (None, (status, payload))."""
+    try:
+        os.makedirs(WORKSPACE_DIR, 0o700, exist_ok=True)
+    except OSError:
+        if folder is None:
+            raise
+    if folder is None:
+        # Not BASE_DIR: api-key.txt and the logs would be inside the agent's project.
+        return os.path.realpath(WORKSPACE_DIR), None
+    try:
+        path = os.path.expanduser(folder.strip())
+        if len(path) > FOLDER_MAX_CHARS:
+            problem = 400, NO_FOLDER
+        elif os.path.isabs(path):
+            path = os.path.realpath(path)
+            problem = folder_problem(path)
+        else:
+            problem = 400, "folder must be an absolute path or begin with ~"
+    except (OSError, ValueError):  # A link it may not read, or a NUL byte.
+        problem = 400, NO_FOLDER
+    if problem:
+        return None, (problem[0], {"error": problem[1]})
+    return path, None
 
 
 def start_acp_session(name, text, run, folder):
     target = find_acp_target(name)
     if target is None:
         return 400, {"error": "unknown acp target"}
-    cwd = agent_folder(folder)
-    if cwd is None:
-        return 400, {"error": "folder must be an existing directory"}
+    cwd, refusal = agent_folder(folder)
+    if refusal:
+        return refusal
     sid = "acp-" + str(uuid.uuid4())
     client = AcpClient(sid, target, cwd)
     if not admit_live_acp(client):
@@ -1821,6 +1932,7 @@ def start_acp_session(name, text, run, folder):
             run,
             extra={
                 "kind": "acp",
+                "folder": cwd,
                 "activity": "processing",
                 "result": "",
                 "preview": text[:80],
@@ -2229,9 +2341,9 @@ def start_cli_session(name, text, run, folder):
     target = find_cli_target(name)
     if target is None:
         return 400, {"error": "unknown cli target"}
-    cwd = agent_folder(folder)
-    if cwd is None:
-        return 400, {"error": "folder must be an existing directory"}
+    cwd, refusal = agent_folder(folder)
+    if refusal:
+        return refusal
     sid = "cli-" + str(uuid.uuid4())
     job = {
         "proc": None,
@@ -2246,6 +2358,7 @@ def start_cli_session(name, text, run, folder):
         CLI_LIVE[sid] = job
     extra = {
         "kind": "cli",
+        "folder": cwd,
         "activity": "processing",
         "result": "",
         "preview": text[:80],
@@ -3086,8 +3199,10 @@ def listen(port):
 
 
 def main():
+    global FOLDER_ROOTS
     keep_days = read_keep_days()
     port = listen_port()
+    FOLDER_ROOTS = read_folder_roots()
     _lock = lock_folder()
     ensure_logs_dir()
     ensure_acp_targets_file()

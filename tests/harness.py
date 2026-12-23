@@ -13,6 +13,7 @@ import unittest
 import uuid
 
 os.environ.pop("PAIHUO_PORT", None)  # Tests pick their own port.
+os.environ.pop("PAIHUO_FOLDERS", None)  # And their own folders.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")

@@ -222,9 +222,6 @@ class LifecycleTest(ServerCase):
         self.wait(sid)
         cwd = self.result(sid)["result"]
         self.assertNotIn("api-key.txt", os.listdir(cwd))
-        sid = self.start("cwd", folder=self.dir)
-        self.wait(sid)
-        self.assertEqual(self.result(sid)["result"], self.dir)
 
     def test_a_failing_disk_does_not_leak_agents_or_slots(self):
         sid = self.start("ok")
