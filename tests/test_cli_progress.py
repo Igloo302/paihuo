@@ -160,7 +160,7 @@ class CliProgressTest(ServerCase):
         sid = self.start("cli:late-child")
         self.assertEqual(self.wait(sid), "done")
         entry = self.mod.load_registry()["sessions"][sid]
-        self.assertEqual(entry["result"], "RESULT: from the child")
+        self.assertEqual(entry["result"], "from the child")
 
     def test_a_removed_stderr_log_does_not_fail_the_session(self):
         sid = self.start_parts(b"first\n", b"the end\n")

@@ -47,6 +47,9 @@ REPORT_SUFFIX = "做完最后一行输出 RESULT: <一句话结论>，失败输�
 RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
 SHOW_EXTRACT_LIMIT = 50
 UINT = re.compile(r"[0-9]{1,4000}")
+ISO_TIME = re.compile(
+    r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?"
+)
 LOCAL_SID = re.compile(r"(?:acp|cli)-[0-9a-z-]+")
 CLEANUP_EVERY_SEC = 60 * 60
 DAY_SEC = 24 * 60 * 60
@@ -254,6 +257,38 @@ def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def created_sec(value):
+    """createdAt as epoch seconds, or None if it cannot be read.
+
+    ISO 8601, UTC without an offset, or a number in seconds or milliseconds.
+    """
+    if isinstance(value, str):
+        match = ISO_TIME.fullmatch(value)
+        if match is None:
+            return None
+        day, clock, fraction, offset = match.groups()
+        try:
+            at = datetime.strptime(day + clock + (offset or "Z"), "%Y-%m-%d%H:%M:%S%z")
+        except ValueError:
+            return None
+        return at.timestamp() + float(fraction or 0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not abs(value) < 1e15:  # NaN is not smaller either.
+        return None
+    return value / 1000 if abs(value) >= 1e11 else value
+
+
+def newest_first(rows):
+    """Rows without a readable createdAt keep their order and come last."""
+
+    def key(row):
+        created = created_sec(row["createdAt"])
+        return float("-inf") if created is None else created
+
+    return sorted(rows, key=key, reverse=True)
+
+
 def time_spent(began, duration=None):
     """The duration once it is known, until then the seconds since `began`."""
     if duration is not None:
@@ -357,10 +392,13 @@ def record_dispatch(sid, target, run, extra=None):
     return with_registry(mutate)
 
 
-def owned_sids():
-    data = load_registry()
-    sessions = data.get("sessions") or {}
-    return set(sid for sid in sessions if isinstance(sid, str) and sid)
+def owned_targets():
+    """The target of every session that was started through paihuo, by sid."""
+    return {
+        sid: entry.get("target") if isinstance(entry, dict) else None
+        for sid, entry in load_registry()["sessions"].items()
+        if sid
+    }
 
 
 def run_sids(run):
@@ -434,12 +472,13 @@ def extract_result_from_show(stdout):
 
 def simplify_sessions_stdout(stdout):
     data, rows = parse_sessions_rows(stdout)
-    owned = owned_sids()
+    owned = owned_targets()
     simplified = []
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("session row is not an object")
         sid = row.get("sid")
+        mine = isinstance(sid, str) and sid in owned
         simplified.append(
             {
                 "sid": sid,
@@ -449,7 +488,11 @@ def simplify_sessions_stdout(stdout):
                 "project": row.get("project"),
                 "preview": {"user": _preview_user(row.get("preview"))},
                 "createdAt": row.get("createdAt"),
-                "mine": isinstance(sid, str) and sid in owned,
+                "mine": mine,
+                "kind": "island",
+                "target": owned[sid] if mine else None,
+                "result": None,
+                **details({}),
             }
         )
     payload = {"sessions": simplified}
@@ -849,13 +892,16 @@ def live_state(sid):
 
 
 def local_state(sid, entry):
+    """activity, result and details; the result is None as long as there is none."""
     state = live_state(sid)
     if state is not None:
         return state
     if entry.get("activity") == "processing":
         # It ended after `entry` was read; the outcome is recorded before that.
         entry = registry_session(sid) or entry
-    return dict(details(entry), activity=entry.get("activity") or "done")
+    activity = entry.get("activity") or "done"
+    result = conclusion(sid, entry) if activity != "processing" else None
+    return dict(details(entry), activity=activity, result=result)
 
 
 def local_row(sid, entry):
@@ -863,20 +909,21 @@ def local_row(sid, entry):
     preview = entry.get("preview") or ""
     if not isinstance(preview, str):
         preview = str(preview)
+    folder = str(entry.get("folder") or "")
     state = local_state(sid, entry)
     return {
         "sid": sid,
-        "agent": {"name": entry.get("target") or kind},
+        "agent": entry.get("target") or kind,
         "activity": state["activity"],
         "attention": "",
-        "project": "",
+        "project": os.path.basename(folder.rstrip("/")),
         "preview": {"user": preview[:80]},
         "createdAt": entry.get("at"),
         "mine": True,
         "kind": kind,
-        "expired": bool(entry.get("expired")),
-        "duration_sec": state["duration_sec"],
-        "process_exit_code": state["process_exit_code"],
+        "target": entry.get("target"),
+        "result": state["result"] or "",
+        **details(state),
     }
 
 
@@ -904,22 +951,9 @@ def merge_local_sessions_stdout(stdout):
     if not isinstance(rows, list):
         raise ValueError("sessions is not a list")
     seen = {row.get("sid") for row in rows if isinstance(row, dict)}
-    for row in local_session_rows():
-        if row["sid"] in seen:
-            continue
-        rows.append(
-            {
-                "sid": row["sid"],
-                "agent": _agent_name(row["agent"]),
-                "activity": row["activity"],
-                "attention": row["attention"],
-                "project": row["project"],
-                "preview": row["preview"],
-                "createdAt": row["createdAt"],
-                "mine": True,
-            }
-        )
-    data["sessions"] = rows
+    local = [row for row in local_session_rows() if row["sid"] not in seen]
+    # The registry is in starting order, and its times have whole seconds only.
+    data["sessions"] = newest_first(rows + local[::-1])
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -972,6 +1006,21 @@ def result_from_log(entry):
         return stored == CLI_NO_EXTRACT or not ended
     # An agent that is asked to stop may still give a RESULT: line.
     return stored == FAIL_STOPPED
+
+
+def conclusion(sid, entry):
+    """The final result of a session that is over, or None if it gave none.
+
+    It is settled once, when the turn or the job ends. So /sessions does not have
+    to read every log, and a child that outlives its command cannot change it.
+    """
+    stored = entry.get("result")
+    if entry.get("settled") or not result_from_log(entry):
+        return stored
+    found = extract_result_from_text(read_acp_log(sid))
+    if found is None:
+        found = extract_result_from_text(stored)
+    return (stored or None) if found is None else found
 
 
 def pick_permission_option(options, permission):
@@ -1059,6 +1108,7 @@ class AcpClient(object):
         self.began = time.monotonic()
         self.duration = None
         self.exit_code = None
+        self.result = None
         self.next_id = 1
         self.pending = {}
         self.lock = threading.Lock()
@@ -1397,6 +1447,7 @@ class AcpClient(object):
             running = self.activity == "processing"
             return {
                 "activity": self.activity,
+                "result": None if running else self.result,
                 "duration_sec": time_spent(self.began, self.duration),
                 "process_exit_code": None if running else self.exit_code,
             }
@@ -1431,6 +1482,7 @@ class AcpClient(object):
                     "activity": "processing",
                     "expired": False,
                     "result": "",
+                    "settled": False,
                     "duration_sec": None,
                 },
             )
@@ -1483,11 +1535,16 @@ class AcpClient(object):
 
     def _outcome(self, fields):
         """What to record about the latest turn. A /stop has the last word."""
-        return dict(
+        fields = dict(
             self.stop_fields or fields,
             duration_sec=self.duration,
             process_exit_code=self.exit_code,
         )
+        if "result" in fields:
+            result = conclusion(self.sid, fields)
+            self.result = fields["result"] = result and clean_text(result)
+            fields["settled"] = True
+        return fields
 
     def _end_turn(self):
         """Stop the clock of the turn, unless that has been done."""
@@ -1745,15 +1802,23 @@ def recover_sessions():
     """Settle sessions whose process went away with the previous paihuo."""
 
     def mutate(data):
-        for entry in data["sessions"].values():
-            if not is_local_entry(entry) or entry.get("expired"):
+        for sid, entry in data["sessions"].items():
+            if not is_local_entry(entry):
                 continue
-            entry["expired"] = True
-            if entry.get("activity") == "processing":
-                entry["activity"] = "failed"
-                entry["result"] = "FAIL paihuo restarted"
-            elif entry.get("activity") != "failed":
-                entry["activity"] = "done"
+            if not entry.get("expired"):
+                entry["expired"] = True
+                if entry.get("activity") == "processing":
+                    entry["activity"] = "failed"
+                    entry["result"] = "FAIL paihuo restarted"
+                elif entry.get("activity") != "failed":
+                    entry["activity"] = "done"
+            if not entry.get("settled"):
+                # Cut off just now, or left by a version that did not settle it.
+                try:
+                    entry["result"] = conclusion(sid, entry)
+                except (OSError, ValueError) as exc:
+                    sys.stderr.write("cannot read the log of %r: %s\n" % (sid, exc))
+                entry["settled"] = True
 
     with_registry(mutate)
 
@@ -2317,6 +2382,7 @@ def wait_for_group(job, proc):
 def cli_job_state(job):
     return {
         "activity": job["activity"],
+        "result": None,
         "duration_sec": time_spent(job["began"], job["duration"]),
         "process_exit_code": None,
     }
@@ -2330,12 +2396,13 @@ def run_cli_job(sid, target, prompt, cwd):
             code, timed_out = run_cli_process(sid, job, target, prompt, cwd)
             stdout, stderr = read_acp_log(sid), read_cli_stderr(sid)
             fields = cli_outcome(job, target, code, stdout, stderr, timed_out)
+            fields["result"] = conclusion(sid, dict(fields, kind="cli"))
         except OSError as exc:
             fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
         proc = job["proc"]
         fields["duration_sec"] = job["duration"]
         fields["process_exit_code"] = proc.returncode if proc is not None else None
-        update_registry_session(sid, dict(fields, expired=True))
+        update_registry_session(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
     finally:
@@ -2748,16 +2815,13 @@ class Handler(BaseHTTPRequestHandler):
     def _show_extract_result(self, sid):
         local_sid = resolve_local_sid(sid)
         if local_sid:
-            running = live_state(local_sid) is not None
             entry = registry_session(local_sid) or {}
-            stored = entry.get("result")
-            found = None
+            state = local_state(local_sid, entry)
+            found = state["result"]
             # The last line of a command that still runs may be half written.
-            unfinished = running and is_cli_entry(entry)
-            if not unfinished and result_from_log(entry):
+            unfinished = is_cli_entry(entry) and live_state(local_sid) is not None
+            if state["activity"] == "processing" and not unfinished:
                 found = extract_result_from_text(read_acp_log(local_sid))
-            if found is None and isinstance(stored, str) and stored:
-                found = stored
             self._send_json(
                 200,
                 {
@@ -2765,7 +2829,7 @@ class Handler(BaseHTTPRequestHandler):
                     "found": found is not None,
                     "result": found if found is not None else "",
                     "stderr": "",
-                    **details(local_state(local_sid, entry)),
+                    **details(state),
                 },
             )
             return

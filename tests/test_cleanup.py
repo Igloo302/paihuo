@@ -64,6 +64,7 @@ class Store(object):
             "at": at,
             "activity": "done",
             "result": "fine",
+            "settled": True,
             "expired": True,
         }
         self.edit_registry(sid, dict(entry, **fields), run)

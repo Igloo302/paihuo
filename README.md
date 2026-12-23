@@ -188,8 +188,8 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | 方法 | 路径 | 说明 / Notes |
 | --- | --- | --- |
 | GET | `/health` | 无鉴权，返回版本号和各类目标的数量 / no auth, returns the version and the number of targets of each kind |
-| GET | `/sessions` | 会话列表，含 ACP 与 CLI / session list, including ACP and CLI |
-| GET | `/pending` | `attention` 非空的会话 / sessions with non-empty `attention` |
+| GET | `/sessions` | Island、ACP、CLI 的会话合成一张列表，新的在前；字段见下文 / Island, ACP and CLI sessions in one list, newest first; see below for the fields |
+| GET | `/pending` | `attention` 非空的会话，顺序和字段同 `/sessions` / sessions with non-empty `attention`, with the order and fields of `/sessions` |
 | GET | `/usage` | Island `usage` |
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
@@ -240,6 +240,33 @@ The response of `/wait` (with `run=`, every row in it) and of `/show` has two mo
 不知道的值是 `null`：Island 会话、没能启动的命令、被 paihuo 重启打断的会话、旧版本留下的记录。`exit_code` 是另一回事：它是 paihuo 或 Island 命令本身的状态。
 
 A value that is not known is `null`: Island sessions, commands that could not be started, sessions cut off by a restart of paihuo, and records of an older version. `exit_code` is something else: the status of paihuo or of the Island command.
+
+`/sessions` 和 `/pending` 的每一行，不论来自 Island、ACP 还是 CLI，字段都相同：
+
+Every row of `/sessions` and `/pending` has the same fields, whether it comes from Island, ACP or CLI:
+
+| 字段 / Field | 含义 / Meaning |
+| --- | --- |
+| `sid` | 会话编号 / session ID |
+| `kind` | `island`、`acp` 或 `cli` / `island`, `acp` or `cli` |
+| `target` | `/start` 用的目标，例如 `cli:codex`；不是由 paihuo 启动的 Island 会话是 `null` / the target given to `/start`, such as `cli:codex`; `null` for an Island session that paihuo did not start |
+| `agent` | agent 名称，ACP / CLI 与 `target` 相同 / name of the agent; for ACP / CLI the same as `target` |
+| `activity` | 状态：`processing`、`waiting_for_input`、`done`、`failed` 等 / the state: `processing`, `waiting_for_input`, `done`, `failed` and so on |
+| `attention` | Island 会话在等你处理的事；ACP / CLI 是空字符串 / what an Island session needs from you; `""` for ACP / CLI |
+| `result` | 结论行，与结束后 `/show?extract=result` 的结果相同；还在运行或没有结论时是空字符串。Island 会话是 `null`，要用 `/show` 查 / the conclusion line, the same as `/show?extract=result` gives after the end; `""` while it runs or if there is none. `null` for Island sessions: ask `/show` |
+| `duration_sec`、`process_exit_code` | 见上表 / see the table above |
+| `project` | 项目名。ACP / CLI 是运行目录的最后一级，没有记录目录时是空字符串 / name of the project. For ACP / CLI the last part of the folder it runs in, `""` if none was recorded |
+| `preview` | `{"user": "..."}`，一小段预览文字，最多 80 字符 / `{"user": "..."}`, a short preview text of at most 80 characters |
+| `createdAt` | 开始时间。ACP / CLI 用 ISO 8601（UTC），Island 的值原样返回 / start time. ISO 8601 in UTC for ACP / CLI; the value from Island is passed on unchanged |
+| `mine` | 是否由 paihuo 启动 / whether paihuo started it |
+
+列表按 `createdAt` 从新到旧排列。读不出时间的行保持原来的顺序，排在最后。
+
+The list is sorted by `createdAt`, newest first. Rows whose time cannot be read keep their order and come last.
+
+ACP / CLI 会话的结论在这一轮或这个任务结束时定下，之后写进日志的内容不会改变它。
+
+The result of an ACP or CLI session is settled when its turn or job ends. Text written to the log later does not change it.
 
 `/sessions`、`/pending`、`/targets` 的 `stdout` 不截断。其他响应最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
 
@@ -293,9 +320,9 @@ Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder
 
 `/show` returns what has been written so far while the command runs, and the output is kept after a timeout or `/stop`. A command that buffers its output, or prints only at the end, shows nothing until then. `codex exec` is one of these; its progress is in `logs/<sid>.stderr.log`. If a log file cannot be opened, the command is not started and the session becomes `failed`.
 
-命令退出后，paihuo 最多再等 1 秒，让它的子进程写完最后几行，然后结束会话。留在后台的子进程不会被结束，之后的输出仍可能写进日志。
+命令退出后，paihuo 最多再等 1 秒，让它的子进程写完最后几行，然后结束会话。留在后台的子进程不会被结束，之后的输出仍可能写进日志，但不会改变结论。
 
-When the command exits, paihuo waits up to 1 second for its child processes to write their last lines, then ends the session. Child processes left in the background are not ended; they may still write to the log.
+When the command exits, paihuo waits up to 1 second for its child processes to write their last lines, then ends the session. Child processes left in the background are not ended; they may still write to the log, but that does not change the result.
 
 prompt 以 `-` 开头、又放在参数最前面时，paihuo 会在前面补一个空格，免得 CLI 把它当成选项。`--prompt={prompt}` 这类参数不变。
 
