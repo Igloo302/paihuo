@@ -69,9 +69,8 @@ class HttpTest(ServerCase):
         self.mod.record_dispatch("isl-000001", "claude", "batch")
         payload = self.call("GET", "/wait?run=batch&timeout=5")[1]
         self.assertFalse(payload["timed_out"])
-        self.assertEqual(
-            payload["sessions"], [{"sid": "isl-000001", "activity": "missing"}]
-        )
+        [row] = payload["sessions"]
+        self.assertEqual((row["sid"], row["activity"]), ("isl-000001", "missing"))
 
     def test_run_wait_matches_short_island_sids(self):
         self.fake_island(

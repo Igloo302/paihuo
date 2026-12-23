@@ -193,9 +193,9 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | GET | `/usage` | Island `usage` |
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
-| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing` / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing` |
+| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. Every session comes with its duration and exit code, see below |
 | GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` |
-| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束。ACP / CLI 的 `limit` 按行计，`0` 不返回条目 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For ACP / CLI, `limit` counts lines; `0` returns none |
+| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束。ACP / CLI 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For ACP / CLI, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
 | POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
@@ -227,6 +227,19 @@ When `report` is true, the task text gets a suffix asking the agent to end with 
 ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`；但 4 个名额用满时，新的 `/start` 会先结束闲置最久的失败会话。
 
 If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again. When all 4 slots are taken, a new `/start` ends the failed session that has been idle for longest.
+
+`/wait` 的响应（用 `run=` 时是其中每一行）和 `/show` 的响应带有两个字段：
+
+The response of `/wait` (with `run=`, every row in it) and of `/show` has two more fields:
+
+| 字段 / Field | 含义 / Meaning |
+| --- | --- |
+| `duration_sec` | 秒数，一位小数。CLI 从启动命令算到命令退出，ACP 是最近一轮的耗时。还在运行时，是到目前为止的时间 / seconds with one decimal. For CLI, from the launch of the command to its exit; for ACP, the time of the latest turn. While it runs, the time so far |
+| `process_exit_code` | 进程的退出码，被信号结束时是负数，例如 `-15`；还在运行时是 `null`。CLI 在超时或 `/stop` 之后也有。ACP 只有 agent 自己退出时才有，由 paihuo 结束的（超时、`/stop`、闲置回收、paihuo 停止）是 `null` / the exit code of the process, negative if a signal ended it, such as `-15`; `null` while it runs. A CLI session also has it after a timeout or `/stop`. An ACP session has it only if the agent exited by itself; if paihuo ended the agent (timeout, `/stop`, idle session, paihuo stopping), it is `null` |
+
+不知道的值是 `null`：Island 会话、没能启动的命令、被 paihuo 重启打断的会话、旧版本留下的记录。`exit_code` 是另一回事：它是 paihuo 或 Island 命令本身的状态。
+
+A value that is not known is `null`: Island sessions, commands that could not be started, sessions cut off by a restart of paihuo, and records of an older version. `exit_code` is something else: the status of paihuo or of the Island command.
 
 `/sessions`、`/pending`、`/targets` 的 `stdout` 不截断。其他响应最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
 
