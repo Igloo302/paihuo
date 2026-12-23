@@ -332,8 +332,12 @@ def time_spent(began, duration=None):
 
 
 def details(row):
-    """The two numbers that go with every session. An Island row has neither."""
-    return {key: row.get(key) for key in ("duration_sec", "process_exit_code")}
+    """What goes with every session: two numbers, which an Island row does not
+    have, and `attention` if the session needs something."""
+    found = {key: row.get(key) for key in ("duration_sec", "process_exit_code")}
+    if attention_nonempty(row.get("attention")):
+        found["attention"] = row["attention"]
+    return found
 
 
 def truthy(value):
@@ -3297,7 +3301,12 @@ def gemini_stop(sid):
 
 
 MCP_SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
-MCP_DEFAULT_VERSION = "2025-03-26"
+MCP_DEFAULT_VERSION = MCP_SUPPORTED_VERSIONS[0]
+MCP_WAIT_DEFAULT_SEC = 45  # Many clients give up on a tool after 60.
+# Pages that may call /mcp: those of this computer. See Handler._mcp_admits().
+MCP_LOCAL_ORIGIN = re.compile(
+    r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", re.IGNORECASE
+)
 MCP_SERVER_INFO = {"name": "paihuo", "version": VERSION}
 
 MCP_TOOLS = [
@@ -3359,7 +3368,13 @@ MCP_TOOLS = [
         "name": "wait",
         "description": (
             "Wait until a session (sid) or all sessions in a run finish "
-            "(waiting_for_input, done, or failed) or until timeout."
+            "(waiting_for_input, done, or failed) or until timeout. "
+            "If timed_out is true, call wait again: the task is still running. "
+            "Keep timeout below the limit of your client for one tool call. "
+            "If attention is input-required, the agent asks something: "
+            "read it with show and answer with send. "
+            "Any other attention means that the session waits for the user in "
+            "Vibe Island: tell the user instead of only waiting again."
         ),
         "inputSchema": {
             "type": "object",
@@ -3374,7 +3389,7 @@ MCP_TOOLS = [
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Max seconds to wait (1-600, default 120).",
+                    "description": "Max seconds to wait (1-600, default 45).",
                     "minimum": 1,
                     "maximum": WAIT_MAX_SEC,
                 },
@@ -3408,6 +3423,51 @@ MCP_TOOLS = [
                     "type": "string",
                     "enum": ["result"],
                     "description": "Set to 'result' to extract only the final RESULT: line.",
+                },
+            },
+            "required": ["sid"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "send",
+        "description": (
+            "Send another message to a session: continue the conversation after its turn, "
+            "or answer the question of an A2A agent. Then call wait again. "
+            "CLI sessions take no further messages."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sid": {
+                    "type": "string",
+                    "description": "Session id.",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "The message or the answer.",
+                },
+                "steer": {
+                    "type": "boolean",
+                    "description": "Vibe Island sessions only: passed on to Island as --steer.",
+                },
+            },
+            "required": ["sid", "text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "stop",
+        "description": (
+            "Stop what a session is doing and end it. ACP, CLI and A2A sessions "
+            "cannot be continued afterwards."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sid": {
+                    "type": "string",
+                    "description": "Session id.",
                 },
             },
             "required": ["sid"],
@@ -3738,6 +3798,54 @@ def exec_show(sid, limit=None, offset=0, extract=""):
     return exec_show_response(sid, limit, offset)
 
 
+def exec_island(args, timeout=TIMEOUT_SEC):
+    code, stdout, stderr, timed_out = run_island(
+        args, timeout=timeout, clip_output=False
+    )
+    payload = clipped_payload(code, stdout, stderr)
+    if timed_out:
+        payload["error"] = "timeout"
+        return 504, payload
+    return 200, payload
+
+
+def exec_send(body):
+    sid = body.get("sid")
+    text = body.get("text")
+    if not isinstance(sid, str) or not sid.strip():
+        return 400, {"error": "sid required"}
+    if not isinstance(text, str) or text == "":
+        return 400, {"error": "text required"}
+    sid = sid.strip()
+    for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send):
+        reply = send(sid, text)
+        if reply is not None:
+            return reply
+    # Not before: the clean-up may just have removed the session.
+    problem = local_sid_error(sid)
+    if problem is not None:
+        return problem
+    args = ["send", sid, text]
+    if truthy(body.get("steer")):
+        args.append("--steer")
+    return exec_island(args)
+
+
+def exec_stop(body):
+    sid = body.get("sid")
+    if not isinstance(sid, str) or not sid.strip():
+        return 400, {"error": "sid required"}
+    sid = sid.strip()
+    problem = local_sid_error(sid)
+    if problem is not None:
+        return problem
+    for stop in (acp_stop, cli_stop, remote_stop, grokbot_stop, gemini_stop):
+        reply = stop(sid)
+        if reply is not None:
+            return reply
+    return exec_island(["stop", sid])
+
+
 def _mcp_error(req_id, code, message, data=None):
     err = {"code": code, "message": message}
     if data is not None:
@@ -3749,29 +3857,25 @@ def _mcp_result(req_id, result):
     return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
 
-def _mcp_tool_result(status, payload, unwrap_stdout=False):
+def _unwrapped(payload):
+    """The JSON object in `stdout`, together with the fields next to it."""
+    try:
+        data = json.loads(payload["stdout"])
+    except ValueError:
+        return payload
+    if not isinstance(data, dict):
+        return payload
+    rest = {k: v for k, v in payload.items() if k not in ("exit_code", "stdout")}
+    if not rest.get("stderr"):
+        rest.pop("stderr", None)
+    return dict(data, **rest)
+
+
+def _mcp_tool_result(status, payload, unwrap_stdout=False, check_exit=True):
     is_error = status >= 400
-    if isinstance(payload, dict):
-        if payload.get("error"):
-            is_error = True
-        elif (
-            isinstance(payload.get("exit_code"), int)
-            and payload.get("exit_code") != 0
-        ):
-            is_error = True
-    out = payload
-    if (
-        not is_error
-        and unwrap_stdout
-        and isinstance(payload, dict)
-        and isinstance(payload.get("stdout"), str)
-    ):
-        try:
-            parsed = json.loads(payload["stdout"])
-            if isinstance(parsed, (dict, list)):
-                out = parsed
-        except (ValueError, json.JSONDecodeError, TypeError):
-            pass
+    if check_exit and (payload.get("error") or payload.get("exit_code")):
+        is_error = True
+    out = _unwrapped(payload) if unwrap_stdout and not is_error else payload
     text = json.dumps(out, ensure_ascii=False)
     return {
         "content": [{"type": "text", "text": text}],
@@ -3787,7 +3891,11 @@ def _mcp_call_tool(name, arguments):
 
     if name == "targets":
         status, payload = exec_targets()
-        return _mcp_tool_result(status, payload, unwrap_stdout=True), None
+        # The exit code is that of Island; our own targets are there anyway.
+        result = _mcp_tool_result(
+            status, payload, unwrap_stdout=True, check_exit=False
+        )
+        return result, None
 
     if name == "start":
         status, payload = exec_start(arguments)
@@ -3802,7 +3910,7 @@ def _mcp_call_tool(name, arguments):
             return _mcp_tool_result(400, {"error": "sid or run required"}), None
         timeout_raw = arguments.get("timeout")
         if timeout_raw is None or timeout_raw == "":
-            timeout_s = WAIT_DEFAULT_SEC
+            timeout_s = MCP_WAIT_DEFAULT_SEC
         else:
             timeout_s, err = _parse_int_arg(
                 timeout_raw, "timeout", min_val=1, max_val=WAIT_MAX_SEC
@@ -3840,6 +3948,14 @@ def _mcp_call_tool(name, arguments):
         status, payload = exec_show(sid, limit=limit, offset=offset, extract=extract)
         return _mcp_tool_result(status, payload, unwrap_stdout=(not extract)), None
 
+    if name == "send":
+        status, payload = exec_send(arguments)
+        return _mcp_tool_result(status, payload), None
+
+    if name == "stop":
+        status, payload = exec_stop(arguments)
+        return _mcp_tool_result(status, payload), None
+
     return None, (-32602, "Unknown tool: %s" % name)
 
 
@@ -3849,6 +3965,8 @@ def handle_mcp_message(msg):
     has_id = "id" in msg
     req_id = msg.get("id")
     method = msg.get("method")
+    if "method" not in msg and ("result" in msg or "error" in msg):
+        return None  # A response, although we never ask the client anything.
     if not isinstance(method, str):
         return _mcp_error(req_id if has_id else None, -32600, "Invalid Request")
     params = msg.get("params")
@@ -3894,6 +4012,15 @@ def handle_mcp_message(msg):
         return _mcp_result(req_id, result)
 
     return _mcp_error(req_id, -32601, "Method not found: %s" % method)
+
+
+def answer_mcp_message(msg):
+    """handle_mcp_message(), but an unexpected error becomes an answer too."""
+    try:
+        return handle_mcp_message(msg)
+    except Exception:
+        sys.stderr.write(traceback.format_exc())
+        return _mcp_error(msg.get("id"), -32603, "Internal error")
 
 
 def ask_island_health():
@@ -5650,12 +5777,9 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _read_json(self):
-        length = int(self.headers.get("Content-Length") or "0")
-        if length <= 0:
-            return {}
-        if length > BODY_MAX:
+        raw = self._body()
+        if raw is None:
             raise ValueError("body too large")
-        raw = self.rfile.read(length)
         if not raw:
             return {}
         data = json.loads(raw.decode("utf-8"), parse_int=short_int)
@@ -5664,15 +5788,8 @@ class Handler(BaseHTTPRequestHandler):
         return clean_strings(data)
 
     def _island_response(self, args, timeout=TIMEOUT_SEC):
-        code, stdout, stderr, timed_out = run_island(
-            args, timeout=timeout, clip_output=False
-        )
-        payload = clipped_payload(code, stdout, stderr)
-        if timed_out:
-            payload["error"] = "timeout"
-            self._send_json(504, payload)
-            return
-        self._send_json(200, payload)
+        status, payload = exec_island(args, timeout)
+        self._send_json(status, payload)
 
     def _merged_response(self, args, empty, merge):
         status, payload = exec_merged(args, empty, merge)
@@ -5722,25 +5839,50 @@ class Handler(BaseHTTPRequestHandler):
         status, payload = exec_wait_run(run, timeout_s)
         self._send_json(status, payload)
 
+    def _mcp_admits(self):
+        """Refuse a web page of another site; without Origin it is no web page.
+
+        In DNS rebinding a page of http://evil.example gives that name our
+        address, and Host and Origin agree. So they count only with https: we
+        speak plain HTTP, and the name needs a certificate at a proxy that you
+        run, such as Tailscale Serve, which passes on the Host of the client.
+        """
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host") or ""
+        if (
+            origin is None
+            or MCP_LOCAL_ORIGIN.fullmatch(origin)
+            or (host and origin.lower() == "https://" + host.lower())
+        ):
+            return True
+        self._send_json(403, _mcp_error(None, -32600, "Origin not allowed"))
+        return False
+
     def _handle_mcp_post(self):
-        try:
-            length = int(self.headers.get("Content-Length") or "0")
-        except ValueError:
-            self._send_json(400, _mcp_error(None, -32700, "Invalid Content-Length"))
+        raw = self._body()
+        if not self._mcp_admits():
             return
-        if length <= 0:
-            self._send_json(400, _mcp_error(None, -32700, "Empty body"))
-            return
-        if length > 1_000_000:
+        if raw is None:
             self._send_json(413, _mcp_error(None, -32600, "Body too large"))
             return
-        raw = self.rfile.read(length)
+        if not raw:
+            problem = "Empty or incomplete body"
+            self._send_json(400, _mcp_error(None, -32700, problem))
+            return
         try:
             data = json.loads(raw.decode("utf-8"), parse_int=short_int)
-        except (ValueError, UnicodeDecodeError):
+            data = _clean_json_strings(data)
+        except (ValueError, RecursionError):
             self._send_json(400, _mcp_error(None, -32700, "Parse error"))
             return
-        data = _clean_json_strings(data)
+        # A newer client may name its own version until initialize has told it ours.
+        first = isinstance(data, dict) and data.get("method") == "initialize"
+        version = self.headers.get("MCP-Protocol-Version")
+        if not first and version not in (None,) + MCP_SUPPORTED_VERSIONS:
+            problem = "Unsupported MCP-Protocol-Version; supported: "
+            problem += ", ".join(MCP_SUPPORTED_VERSIONS)
+            self._send_json(400, _mcp_error(None, -32600, problem))
+            return
 
         if isinstance(data, list):
             if not data:
@@ -5748,7 +5890,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             responses = []
             for item in data:
-                resp = handle_mcp_message(item)
+                resp = answer_mcp_message(item)
                 if resp is not None:
                     responses.append(resp)
             if not responses:
@@ -5761,7 +5903,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, _mcp_error(None, -32600, "Invalid Request"))
             return
 
-        resp = handle_mcp_message(data)
+        resp = answer_mcp_message(data)
         if resp is None:
             self._send(202, b"", None)
             return
@@ -5787,7 +5929,7 @@ class Handler(BaseHTTPRequestHandler):
         https = self.headers.get("X-Forwarded-Proto") == "https"
         return ("https://" if https else "http://") + host
 
-    def _a2a_body(self):
+    def _body(self):
         """The whole request body, or None if it is too large.
 
         It is read before anything is refused: a client that is still sending
@@ -5809,7 +5951,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _a2a_call_response(self, path, query):
-        body = self._a2a_body()
+        body = self._body()
         if not self._authorized():
             self._unauthorized()
             return
@@ -5886,6 +6028,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path in ("/mcp", "/mcp/"):
+            if not self._mcp_admits():
+                return
             self._send_json(
                 405,
                 {"error": "SSE stream not supported on GET; use POST /mcp"},
@@ -6047,27 +6191,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/send":
-            sid = body.get("sid")
-            text = body.get("text")
-            if not isinstance(sid, str) or not sid.strip():
-                self._send_json(400, {"error": "sid required"})
-                return
-            if not isinstance(text, str) or text == "":
-                self._send_json(400, {"error": "text required"})
-                return
-            sid = sid.strip()
-            for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send):
-                reply = send(sid, text)
-                if reply is not None:
-                    self._send_json(*reply)
-                    return
-            # Not before: the clean-up may just have removed the session.
-            if self._bad_local_sid(sid):
-                return
-            args = ["send", sid, text]
-            if truthy(body.get("steer")):
-                args.append("--steer")
-            self._island_response(args)
+            status, payload = exec_send(body)
+            self._send_json(status, payload)
             return
 
         if path == "/archive":
@@ -6085,7 +6210,12 @@ class Handler(BaseHTTPRequestHandler):
             self._island_response(["archive", sid.strip()])
             return
 
-        if path in ("/stop", "/resume", "/restart"):
+        if path == "/stop":
+            status, payload = exec_stop(body)
+            self._send_json(status, payload)
+            return
+
+        if path in ("/resume", "/restart"):
             sid = body.get("sid")
             if not isinstance(sid, str) or not sid.strip():
                 self._send_json(400, {"error": "sid required"})
@@ -6093,13 +6223,7 @@ class Handler(BaseHTTPRequestHandler):
             sid = sid.strip()
             if self._bad_local_sid(sid):
                 return
-            if path == "/stop":
-                for stop in (acp_stop, cli_stop, remote_stop, grokbot_stop, gemini_stop):
-                    reply = stop(sid)
-                    if reply is not None:
-                        self._send_json(*reply)
-                        return
-            elif resolve_acp_sid(sid):
+            if resolve_acp_sid(sid):
                 self._send_json(400, {"error": "acp session cannot resume or restart"})
                 return
             elif resolve_cli_sid(sid):
@@ -6131,7 +6255,8 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorized():
                 self._unauthorized()
                 return
-            self._send(204, b"", None)
+            if self._mcp_admits():
+                self._send(204, b"", None)
             return
         self._method_not_allowed()
 
