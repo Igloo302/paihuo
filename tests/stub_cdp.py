@@ -1,0 +1,406 @@
+"""A DevTools port for the tests. It plays Grok Bot, or a Chrome with Gemini in it.
+
+No script is run here. The stub knows each script of the two bridges by a piece
+of its text and answers as the page would; an unknown script is an error.
+"""
+
+import base64
+import hashlib
+import json
+import re
+import struct
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote, urlparse
+
+GEMINI_START = "https://gemini.google.com/app"
+SEND_BUTTON = {"x": 100, "y": 100, "disabled": False}
+
+
+class Dropped(Exception):
+    """The connection is closed without an answer."""
+
+
+class PageError(Exception):
+    """The script throws."""
+
+
+class StubDevTools(object):
+    """The browser. Set the times and faults of its pages before they are used."""
+
+    def __init__(self, port=0):
+        self.log = []  # (what happened, id of the tab or bot, text)
+        self.pages = {}  # id -> page, in the order of opening
+        self.chats = {}  # address of a Gemini conversation -> its answers
+        self.load_sec = 0  # until a new page can be used
+        self.http = True  # False: no /json, as in a Chrome set in chrome://inspect
+        self.open_sec = 0  # until Grok Bot has loaded a conversation
+        self.key_sec = 0  # from the sending to the key that Grok Bot returns for it
+        self.history_sec = 0  # from the Gemini editor to the first earlier message
+        self.history_polls = 0  # so many polls before one more of them shows up
+        self.answer_sec = 0  # None: it answers until it is stopped
+        self.busy_after_sec = 0  # until an answer shows that it can be stopped
+        self.reply = "answer %d\nRESULT: ok %d"
+        self.sends = True  # False: a prompt gets lost
+        self.types = True  # False: the editor takes no text
+        # One for each of the next polls, and for each prompt that Grok Bot has
+        # just sent: an exception or None.
+        self.faults = []
+        self.frozen = False  # the pages accept connections and answer nothing
+        self.count = 0
+        self.lock = threading.RLock()
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("Upgrade"):
+                    if stub.frozen:
+                        time.sleep(60)
+                    stub.talk(self)
+                elif not stub.http:
+                    self.send_error(404)
+                elif self.path == "/json/version":
+                    self.reply({"Browser": "Stub", "webSocketDebuggerUrl": stub.ws()})
+                elif self.path == "/json/list":
+                    self.reply([stub.row(page) for page in list(stub.pages.values())])
+                else:
+                    self.send_error(404)
+
+            def do_PUT(self):
+                path, _mark, url = self.path.partition("?")
+                if path != "/json/new" or not stub.http:
+                    return self.send_error(404)
+                return self.reply(stub.row(stub.open_tab(unquote(url))))
+
+            def reply(self, data):
+                body = json.dumps(data).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self.httpd.daemon_threads = True
+        self.port = self.httpd.server_address[1]
+        threading.Thread(
+            target=self.httpd.serve_forever, args=(0.05,), daemon=True
+        ).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    # What a test asks or does.
+
+    def happened(self, *kinds):
+        """The log without the names of tabs, only of these kinds."""
+        return [(kind, text) for kind, _where, text in self.log if kind in kinds]
+
+    def add_grok_bot(self):
+        page = self.pages["grok"] = GrokBot(self)
+        return page
+
+    def open_tab(self, url):
+        self.count += 1
+        page = self.pages["tab%d" % self.count] = GeminiTab(self, self.count, url)
+        self.log.append(("OPEN", page.id, url))
+        return page
+
+    def next_answer(self):
+        self.count += 1
+        return self.reply.replace("%d", str(self.count))
+
+    # DevTools.
+
+    def ws(self, path="browser/stub"):
+        return "ws://127.0.0.1:%d/devtools/%s" % (self.port, path)
+
+    def row(self, page):
+        address = self.ws("page/" + page.id)
+        return dict(page.row(), id=page.id, webSocketDebuggerUrl=address)
+
+    def talk(self, handler):
+        """Serve one WebSocket until it is closed."""
+        key = handler.headers["Sec-WebSocket-Key"]
+        accept = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode())
+        handler.wfile.write(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            b"Connection: Upgrade\r\nSec-WebSocket-Accept: "
+            + base64.b64encode(accept.digest())
+            + b"\r\n\r\n"
+        )
+        handler.close_connection = True
+        page_id = handler.path.rpartition("/")[2]
+        lock = threading.Lock()
+
+        def answer(message):
+            reply = {"id": message["id"]}
+            try:
+                where = message.get("sessionId") or page_id
+                reply["result"] = self.do(where, message["method"], message["params"])
+            except PageError as exc:
+                reply["result"] = {"exceptionDetails": {"text": str(exc)}}
+            except Dropped:
+                handler.connection.shutdown(2)
+                return
+            data = json.dumps(reply).encode("utf-8")
+            size = len(data)
+            if size < 126:
+                head = struct.pack("!BB", 0x81, size)
+            else:
+                head = struct.pack("!BBQ", 0x81, 127, size)
+            try:
+                with lock:
+                    handler.wfile.write(head + data)
+            except OSError:
+                pass  # The bridge has hung up.
+
+        while True:
+            try:
+                message = read_message(handler.rfile)
+            except (OSError, struct.error):
+                return
+            if message is None:
+                return
+            if not self.frozen:
+                # A script that waits does not hold up the ones after it.
+                threading.Thread(target=answer, args=(message,), daemon=True).start()
+
+    def do(self, where, method, params):
+        if method == "Target.getTargets":
+            rows = [dict(p.row(), targetId=p.id) for p in self.pages.values()]
+            return {"targetInfos": rows}
+        if method == "Target.createTarget":
+            return {"targetId": self.open_tab(params["url"]).id}
+        if method == "Target.attachToTarget":
+            return {"sessionId": params["targetId"]}
+        page = self.pages.get(where)
+        if page is None:
+            raise Dropped()
+        if method == "Runtime.evaluate":
+            return {"result": {"value": page.evaluate(params["expression"])}}
+        if method.startswith("Input."):
+            page.input(method[6:], params)
+        return {}
+
+    def fault(self):
+        """What goes wrong now, if anything."""
+        fault = self.faults.pop(0) if self.faults else None
+        if fault is not None:
+            raise fault
+
+
+def read_message(stream):
+    """The next text message of the client, or None at the end."""
+    opcode, size = struct.unpack("!BB", stream.read(2))
+    size &= 0x7F
+    if size == 126:
+        size = struct.unpack("!H", stream.read(2))[0]
+    elif size == 127:
+        size = struct.unpack("!Q", stream.read(8))[0]
+    mask = stream.read(4)
+    data = bytes(b ^ mask[i % 4] for i, b in enumerate(stream.read(size)))
+    return json.loads(data.decode("utf-8")) if opcode & 0x0F == 1 else None
+
+
+class Page(object):
+    """What both have in common: one answer at a time, which can be stopped."""
+
+    def __init__(self, stub, name):
+        self.stub = stub
+        self.id = name
+        self.ready_at = time.monotonic() + stub.load_sec
+        self.began = None  # when the running answer began
+
+    def ready(self, after=0):
+        return time.monotonic() >= self.ready_at + after
+
+    def begin(self, where, prompt):
+        with self.stub.lock:
+            self.stub.log.append(("SEND", where, prompt))
+            self.began = time.monotonic()
+            self.text = self.stub.next_answer()
+
+    def busy(self):
+        """Whether an answer is running and shows it. Ends one that is complete."""
+        with self.stub.lock:
+            if self.began is None:
+                return False
+            ran, limit = time.monotonic() - self.began, self.stub.answer_sec
+            if limit is not None and ran >= limit:
+                self.end(self.text)
+                return False
+            return ran >= self.stub.busy_after_sec
+
+    def end(self, text):
+        self.began = None
+        self.answers().append(text)
+
+    def stop(self, where):
+        with self.stub.lock:
+            if not self.busy():
+                return False
+            self.stub.log.append(("STOP", where, ""))
+            self.end("cut off")
+            return True
+
+
+class GeminiTab(Page):
+    def __init__(self, stub, number, url):
+        super().__init__(stub, "tab%d" % number)
+        bare = urlparse(url).path in ("", "/")
+        self.url = GEMINI_START if bare else url  # Gemini goes there itself.
+        self.draft = ""
+        self.polls = 0  # since the first earlier message has shown up
+
+    def row(self):
+        return {"type": "page", "url": self.url}
+
+    def answers(self):
+        return self.stub.chats.setdefault(self.url, [])
+
+    def visit(self, url):
+        """The user opens something else here. A running answer ends out of sight."""
+        with self.stub.lock:
+            if self.began is not None:
+                self.end(self.text)
+            self.url = url
+
+    def input(self, what, params):
+        if what == "insertText":
+            self.type(params["text"])
+        elif what == "dispatchMouseEvent" and params["type"] == "mouseReleased":
+            if params["x"] == SEND_BUTTON["x"] and self.stub.sends and self.draft:
+                prompt, self.draft = self.draft, ""
+                if self.url == GEMINI_START:
+                    self.url += "/chat-" + self.id
+                self.begin(self.id, prompt)
+
+    def type(self, text):
+        self.stub.log.append(("TYPE", self.id, text))
+        if self.stub.types:
+            self.draft += text
+
+    def evaluate(self, script):
+        url = urlparse(self.url)
+        host = re.search(r'location\.host === "([^"]*)" && ', script)
+        path = re.search(r'location\.pathname\.endsWith\("([^"]*)"\) && ', script)
+        if host and url.netloc != host.group(1):
+            return False
+        if path and not url.path.endswith(path.group(1)):
+            return False
+        if 'state: "loading"' in script:
+            state = "ready" if self.ready() else "loading"
+            return {"state": state, "href": self.url}
+        if 'querySelectorAll("model-response")' in script:
+            self.stub.fault()
+            return self.snapshot()
+        if "ed.scrollIntoView" in script:
+            return {"x": 1, "y": 1}
+        if 'execCommand("selectAll"' in script:
+            if self.draft:
+                self.stub.log.append(("DELETE", self.id, self.draft))
+            self.draft = ""
+            return None
+        if 'execCommand("insertText"' in script:
+            self.type(json.loads(script[script.rindex('("') + 1 : -1]))
+            return None
+        if "button.send-button" in script:
+            return SEND_BUTTON
+        if "b.click()" in script:
+            return self.stop(self.id)
+        if "ed.innerText" in script:
+            return self.draft
+        raise PageError("unknown script: " + script)
+
+    def snapshot(self):
+        busy = self.busy()
+        if self.ready(self.stub.history_sec):
+            self.polls += 1
+        shown = [
+            text
+            for number, text in enumerate(self.answers())
+            if self.polls > number * self.stub.history_polls
+        ]
+        if busy:
+            shown.append("half of it")
+        return {
+            "url": self.url,
+            "count": len(shown),
+            "responses": [{"text": text, "images": []} for text in shown],
+            "busy": busy,
+            "editorText": self.draft,
+        }
+
+
+class GrokBot(Page):
+    """One window. Its bots share the running answer."""
+
+    def __init__(self, stub):
+        super().__init__(stub, "grok")
+        self.entries = {"b1": [], "b2": []}  # keys of prompts, texts of answers
+        self.sending = {}
+
+    def row(self):
+        return {"type": "page", "url": "file:///app.asar/renderer/index.html"}
+
+    def answers(self):
+        return self.entries[self.bot]
+
+    def evaluate(self, script):
+        names = dict(re.findall(r'(?:const|let) (\w+) = ("(?:[^"\\]|\\.)*")', script))
+        names = {name: json.loads(value) for name, value in names.items()}
+        if script.startswith("JSON.stringify({s:"):
+            return json.dumps({"s": 2 if self.ready() else 0, "b": 1})
+        if script.endswith("!== null"):
+            return self.ready()
+        if "s.off = true" in script:
+            token = re.search(r's\.token !== "(\w+)"', script).group(1)
+            send = self.sending.get(token, {"sent": False})
+            send["off"] = True
+            return send["sent"]
+        if not self.ready():
+            raise PageError("Couldn't reach Grok Bot stores. Is the app signed in?")
+        if "journal.sendPrompt(" in script:
+            return self.send(names["id"], names["prompt"], script)
+        if "roster.interruptAgentRun(" in script:
+            return self.stop(names["id"])
+        if ".findIndex(" in script:
+            self.stub.fault()
+            return self.poll(names["id"], names["key"])
+        if "rows().map(" in script:
+            return [{"id": "b1", "name": "Grok Bot"}, {"id": "b2", "name": "Foo"}]
+        raise PageError("unknown script: " + script)
+
+    def send(self, bot, prompt, script):
+        found = re.search(r'token: "(\w+)"', script)
+        send = {"off": False, "sent": False}
+        self.sending[found.group(1) if found else ""] = send
+        time.sleep(self.stub.open_sec)
+        if send["off"] and "if (send.off) return" in script:
+            return ""
+        send["sent"] = True
+        key = "key-%d" % len(self.stub.log)
+        self.bot = bot
+        if self.stub.sends:
+            self.entries[bot].append(key)
+            self.begin(bot, prompt)
+        time.sleep(self.stub.key_sec)
+        self.stub.fault()
+        return key
+
+    def poll(self, bot, key):
+        busy = self.busy()
+        entries = self.entries[bot]
+        found = key in entries
+        replies = entries[entries.index(key) + 1 :] if found else []
+        return {
+            "busy": busy,
+            "needsInput": False,
+            "found": found,
+            "replies": [{"key": t, "streaming": False, "text": t} for t in replies],
+        }

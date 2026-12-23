@@ -88,7 +88,7 @@ def run(proc, folder, base):
     status, reply = wait_until_up(proc, base)
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
-    counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 1, "gemini": 1}
+    counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 0, "gemini": 1}
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
     for path, body in (("/sessions", None), ("/start", {})):
@@ -165,6 +165,9 @@ def main():
         env = dict(os.environ, HOME=folder, PAIHUO_PORT=str(port))
         env.pop("PAIHUO_KEEP_DAYS", None)
         env.pop("PAIHUO_FOLDERS", None)
+        # No program is there, and nothing answers on the port.
+        env.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
+        env.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
         proc = subprocess.Popen(
             [sys.executable, os.path.join(folder, "paihuo.py")], cwd=folder, env=env
         )

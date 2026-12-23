@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -18,7 +19,16 @@ import urllib.request
 from urllib.parse import urlparse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CDP_PORT = int(os.environ.get("GEMINI_CDP_PORT") or os.environ.get("CHROME_CDP_PORT") or "9222")
+
+
+def _port(name, default):
+    raw = os.environ.get(name) or default
+    if not re.fullmatch("[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535:
+        raise SystemExit("%s must be a number from 1 to 65535, not %.40r" % (name, raw))
+    return int(raw)
+
+
+CDP_PORT = _port("GEMINI_CDP_PORT", "9222")
 CHROME_BIN = os.environ.get("GEMINI_CHROME_BIN") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 CHROME_PROFILE = os.environ.get("GEMINI_CHROME_PROFILE") or os.path.join(
     BASE_DIR, "chrome-profile"
@@ -27,19 +37,47 @@ GEMINI_URL = os.environ.get("GEMINI_WEB_URL") or "https://gemini.google.com/app"
 SETTLE_SEC = 5
 TURN_HARD_SEC = 600
 LOAD_TIMEOUT_SEC = 30
+HISTORY_SETTLE_SEC = 2
+POLL_SEC = 1
+POLL_TRIES = 5  # so many failed polls in a row end the turn
+SEND_CHECK_SEC = 8
+STOP_TRY_SEC = 4  # less than paihuo waits for the end of a turn
+STOP_AGAIN_SEC = 0.3
 DEVTOOLS_ACTIVE_PORT_PATHS = (
     os.path.expanduser("~/Library/Application Support/Google/Chrome/DevToolsActivePort"),
     os.path.expanduser("~/.config/google-chrome/DevToolsActivePort"),
 )
+# A proxy from the environment is of no use for a port of this computer.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class GeminiWebError(Exception):
     pass
 
 
+class Stopped(GeminiWebError):
+    """The stop_event of the turn is set."""
+
+
+def _pause(stop_event, seconds=0):
+    """Sleep, but raise Stopped as soon as the turn is to end."""
+    if stop_event is None:
+        time.sleep(seconds)
+    elif stop_event.wait(seconds):
+        raise Stopped("stopped")
+
+
+def missing():
+    """Why this bridge cannot be used on this computer, or an empty string."""
+    names = ("GEMINI_CDP_PORT", "GEMINI_CDP_WS_URL")
+    if os.path.exists(CHROME_BIN) or any(map(os.environ.get, names)):
+        return ""
+    return "Chrome not found: %s, and neither %s nor %s is set" % ((CHROME_BIN,) + names)
+
+
 def _http_json(url, method="GET", timeout=3):
     req = urllib.request.Request(url, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with OPENER.open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", "replace")
         return json.loads(raw) if raw.strip() else None
 
@@ -80,6 +118,15 @@ def get_version(port=None):
     return data if isinstance(data, dict) else None
 
 
+def _port_is_open(port):
+    """Whether a program listens there. Chrome leaves its port file when it ends."""
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    except (OSError, OverflowError):
+        return False
+    return True
+
+
 def _validate_loopback_ws(url):
     parsed = urlparse(url)
     if parsed.scheme != "ws":
@@ -106,7 +153,7 @@ def cdp_status(port=None):
             "ws_url": ver.get("webSocketDebuggerUrl") or "",
         }
     active_port, active_ws = _read_devtools_active_port()
-    if active_port and active_ws:
+    if active_port and active_ws and _port_is_open(active_port):
         return {
             "ok": True,
             "mode": "active_port",
@@ -120,9 +167,14 @@ def launch_profile_chrome(port=None, profile_dir=None, timeout=20):
     """Launch a dedicated Chrome instance with a persistent user-data-dir (never touches default profile)."""
     port = CDP_PORT if port is None else port
     profile_dir = CHROME_PROFILE if profile_dir is None else profile_dir
-    st = cdp_status(port)
-    if st.get("ok"):
-        return {"port": st["port"], "launched": False, "mode": st["mode"]}
+    # Not cdp_status(): that would take the everyday Chrome for this one.
+    if get_version(port):
+        return {"port": port, "launched": False, "mode": "http"}
+    if _port_is_open(port):
+        raise GeminiWebError(
+            "port %s is in use, perhaps by the everyday Chrome. "
+            "Set GEMINI_CDP_PORT to another port" % port
+        )
     if not os.path.exists(CHROME_BIN):
         raise GeminiWebError("Chrome binary not found: %s" % CHROME_BIN)
     os.makedirs(profile_dir, mode=0o700, exist_ok=True)
@@ -145,9 +197,8 @@ def launch_profile_chrome(port=None, profile_dir=None, timeout=20):
     )
     deadline = time.time() + timeout
     while time.time() < deadline:
-        st = cdp_status(port)
-        if st.get("ok"):
-            return {"port": st["port"], "launched": True, "mode": st["mode"]}
+        if get_version(port):
+            return {"port": port, "launched": True, "mode": "http"}
         time.sleep(0.25)
     raise GeminiWebError("Chrome started but debug port %s never opened" % port)
 
@@ -195,7 +246,8 @@ class _WS(object):
             self.close()
             raise
 
-    def send_text(self, text):
+    def send_text(self, text, timeout=30):
+        self.sock.settimeout(timeout)
         payload = text.encode("utf-8")
         header = bytearray([0x81])
         n = len(payload)
@@ -222,6 +274,18 @@ class _WS(object):
         out = self._rx[:n]
         self._rx = self._rx[n:]
         return out
+
+    def wait(self, timeout):
+        """Whether something to read has come within this time."""
+        if not self._rx:
+            self.sock.settimeout(timeout)
+            try:
+                self._rx = self.sock.recv(4096)
+            except socket.timeout:
+                return False
+            if not self._rx:
+                raise GeminiWebError("CDP websocket closed")
+        return True
 
     def recv_text(self, timeout=None):
         if timeout is not None:
@@ -265,24 +329,31 @@ class _WS(object):
 
 
 class CDP(object):
-    def __init__(self, ws, session_id=None):
+    """Every call raises Stopped as soon as the stop_event is set."""
+
+    def __init__(self, ws, session_id=None, stop_event=None):
         self.ws = ws
         self.session_id = session_id
+        self.stop_event = stop_event
         self.next_id = 0
 
     def send(self, method, params=None, timeout=30, session_id=None):
+        _pause(self.stop_event)
         self.next_id += 1
         msg_id = self.next_id
         payload = {"id": msg_id, "method": method, "params": params or {}}
         use_sid = self.session_id if session_id is None else session_id
         if use_sid:
             payload["sessionId"] = use_sid
-        self.ws.send_text(json.dumps(payload))
+        self.ws.send_text(json.dumps(payload), timeout)
         deadline = time.time() + timeout
         while True:
             remaining = deadline - time.time()
             if remaining <= 0:
                 raise GeminiWebError("%s timed out" % method)
+            _pause(self.stop_event)
+            if not self.ws.wait(min(remaining, 0.2)):
+                continue
             raw = self.ws.recv_text(timeout=remaining)
             try:
                 msg = json.loads(raw)
@@ -330,13 +401,42 @@ def _create_tab_http(port, url):
     return None
 
 
+def _on_gemini(url):
+    return urlparse(url or "").netloc == urlparse(GEMINI_URL).netloc
+
+
+def _conversation(url):
+    """Its path without the number of the account (/u/1). Empty for the start page."""
+    path, start = (
+        re.sub(r"^/u/\d+(?=/)", "", urlparse(item or "").path).rstrip("/")
+        for item in (url, GEMINI_URL)
+    )
+    return "" if path in (start, "/app") else path  # The bare host leads to /app.
+
+
+def _shows(url, tab_url):
+    """Whether a tab at this address still shows the conversation of tab_url.
+
+    As long as that is the start page, any page of Gemini may be the conversation.
+    """
+    chat = _conversation(tab_url)
+    return _on_gemini(url) and (not chat or _conversation(url) == chat)
+
+
+def _still(url, tab_url):
+    """The address, but an error if the user has opened something else there."""
+    if not _shows(url, tab_url):
+        raise GeminiWebError("the Gemini tab shows another site or conversation now")
+    return url
+
+
 def _find_tab(pages, id_key, target_id, tab_url):
     """The tab of this conversation. Any other one may hold the user's own work."""
     for page in pages:
-        if target_id and page.get(id_key) == target_id:
+        if target_id and page.get(id_key) == target_id and _shows(page.get("url"), tab_url):
             return page
     # The bare start page is no conversation, so its address identifies no tab.
-    if tab_url and tab_url.rstrip("/") != GEMINI_URL.rstrip("/"):
+    if _conversation(tab_url):
         for page in pages:
             if page.get("url") == tab_url:
                 return page
@@ -349,7 +449,7 @@ def _url_to_open(target_id, tab_url, create_new):
     return tab_url or GEMINI_URL
 
 
-def connect_tab(target_id=None, tab_url=None, create_new=False, port=None):
+def connect_tab(target_id=None, tab_url=None, create_new=False, port=None, stop_event=None):
     """Connect to the tab of a conversation, or open one, via HTTP or browser WS."""
     port = CDP_PORT if port is None else port
     st = cdp_status(port)
@@ -368,7 +468,7 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None):
             open_url = _url_to_open(target_id, tab_url, create_new)
             chosen = _create_tab_http(st["port"], open_url)
         if chosen and chosen.get("webSocketDebuggerUrl"):
-            cdp = CDP(_WS(chosen["webSocketDebuggerUrl"]))
+            cdp = CDP(_WS(chosen["webSocketDebuggerUrl"]), stop_event=stop_event)
             try:
                 cdp.send("Page.enable", timeout=5)
             except Exception:
@@ -379,7 +479,7 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None):
     browser_ws = st.get("ws_url")
     if not browser_ws:
         raise GeminiWebError("Chrome debug port reachable, but no WebSocket URL available")
-    cdp = CDP(_WS(browser_ws))
+    cdp = CDP(_WS(browser_ws), stop_event=stop_event)
     try:
         infos = (cdp.send("Target.getTargets", timeout=10, session_id="") or {}).get("targetInfos") or []
         pages = [t for t in infos if isinstance(t, dict) and t.get("type") == "page"]
@@ -411,8 +511,17 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None):
         raise
 
 
-def _wait_ready(cdp, timeout=LOAD_TIMEOUT_SEC):
-    deadline = time.time() + timeout
+def _reconnect(cdp, target_id, port):
+    """Connect to the same tab again."""
+    fresh, _target_id = connect_tab(
+        target_id=target_id, port=port, stop_event=cdp.stop_event
+    )
+    cdp.close()
+    cdp.ws, cdp.session_id = fresh.ws, fresh.session_id
+
+
+def _wait_ready(cdp):
+    deadline = time.time() + LOAD_TIMEOUT_SEC
     while time.time() < deadline:
         st = cdp.eval(
             r"""(() => {
@@ -433,14 +542,14 @@ def _wait_ready(cdp, timeout=LOAD_TIMEOUT_SEC):
         )
         if isinstance(st, dict):
             state = st.get("state")
-            if state == "ready":
+            if state == "ready" and _on_gemini(st.get("href")):
                 return st.get("href") or GEMINI_URL
             if state in ("login", "signed_out"):
                 raise GeminiWebError(
                     "Gemini web is not signed in in Chrome (%s). Please sign in to gemini.google.com in Chrome."
                     % (st.get("href") or "")
                 )
-        time.sleep(0.4)
+        _pause(cdp.stop_event, 0.4)
     raise GeminiWebError("Timed out waiting for Gemini web editor to load")
 
 
@@ -482,10 +591,65 @@ def _snapshot_responses(cdp):
     )
 
 
-def _send_prompt(cdp, prompt):
-    before = _snapshot_responses(cdp) or {}
-    before_count = int(before.get("count") or 0)
+def _poll(cdp, target_id, port):
+    """A snapshot. The page may reload: only errors in a row are the end."""
+    failed = 0
+    while True:
+        try:
+            if failed:
+                _reconnect(cdp, target_id, port)
+            snap = _snapshot_responses(cdp)
+            if isinstance(snap, dict):
+                return snap
+            raise GeminiWebError("the Gemini page returned nothing")
+        except Stopped:
+            raise
+        except Exception:
+            failed += 1
+            if failed >= POLL_TRIES:
+                raise
+        _pause(cdp.stop_event, POLL_SEC)
 
+
+def _history(cdp, conversation, reopened):
+    """A snapshot with all earlier answers, before the prompt.
+
+    A conversation that was opened again has its editor first and its messages
+    later. An earlier answer that comes after the prompt would pass for the new one.
+    In the tab that was open all the time, a stop may have left no answer.
+    """
+    deadline = time.time() + LOAD_TIMEOUT_SEC
+    count, since = -1, 0.0
+    while True:
+        snap = _snapshot_responses(cdp) or {}
+        found = int(snap.get("count") or 0)
+        if not conversation:
+            return snap
+        if found != count or snap.get("busy"):
+            count, since = found, time.time()
+        elif (count or not reopened) and time.time() - since >= HISTORY_SETTLE_SEC:
+            return snap
+        if time.time() >= deadline:
+            break
+        _pause(cdp.stop_event, 0.3)
+    if snap.get("busy"):
+        raise GeminiWebError("Gemini is still at work on an earlier message")
+    raise GeminiWebError("the earlier messages of the conversation did not load")
+
+
+def _editor_text(cdp):
+    return cdp.eval(
+        r"""(() => {
+          const ed = document.querySelector(
+            'rich-textarea .ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]'
+          );
+          return ed ? (ed.innerText || "").trim() : "";
+        })()""",
+        timeout=10,
+    )
+
+
+def _type_prompt(cdp, prompt):
     rect = cdp.eval(
         r"""(() => {
           const ed = document.querySelector(
@@ -520,19 +684,10 @@ def _send_prompt(cdp, prompt):
     )
     # Insert text via CDP Input.insertText (safe for multiline prompts)
     cdp.send("Input.insertText", {"text": prompt}, timeout=15)
-    time.sleep(0.35)
+    _pause(cdp.stop_event, 0.35)
 
     # Verify text is in editor; fallback to execCommand if empty
-    in_ed = cdp.eval(
-        r"""(() => {
-          const ed = document.querySelector(
-            'rich-textarea .ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]'
-          );
-          return ed ? (ed.innerText || "").trim() : "";
-        })()""",
-        timeout=10,
-    )
-    if not in_ed:
+    if not _editor_text(cdp):
         cdp.eval(
             r"""((txt) => {
               const ed = document.querySelector(
@@ -546,8 +701,12 @@ def _send_prompt(cdp, prompt):
             % json.dumps(prompt),
             timeout=10,
         )
-        time.sleep(0.3)
+        _pause(cdp.stop_event, 0.3)
+        if not _editor_text(cdp):
+            raise GeminiWebError("the prompt could not be typed into the editor")
 
+
+def _submit_prompt(cdp, before_count, target_id, port):
     # Click send button
     btn = cdp.eval(
         r"""(() => {
@@ -568,13 +727,13 @@ def _send_prompt(cdp, prompt):
         cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13})
 
     # Wait briefly to confirm submission took effect
-    deadline = time.time() + 8
+    deadline = time.time() + SEND_CHECK_SEC
     while time.time() < deadline:
-        snap = _snapshot_responses(cdp) or {}
+        snap = _poll(cdp, target_id, port)
         if int(snap.get("count") or 0) > before_count or snap.get("busy") or not snap.get("editorText"):
-            return before_count
-        time.sleep(0.3)
-    return before_count
+            return
+        _pause(cdp.stop_event, 0.3)
+    raise GeminiWebError("the prompt was not sent: it is still in the editor")
 
 
 def extract_result(text):
@@ -598,33 +757,43 @@ def _format_reply(resp):
     return text, imgs
 
 
-def _click_stop_button(cdp):
+def _click_stop_button(cdp, tab_url, timeout):
+    """False if there is none, or if the tab shows something else by now."""
     return bool(
         cdp.eval(
-            r"""(() => {
+            "location.host === %s && location.pathname.endsWith(%s) && "
+            % (json.dumps(urlparse(GEMINI_URL).netloc), json.dumps(_conversation(tab_url)))
+            + r"""(() => {
               const b = document.querySelector(
                 'button[aria-label*="停止"], button[aria-label*="Stop"], button.stop-button, button[mattooltip*="停止"], button[mattooltip*="Stop"]'
               );
               if (b && b.offsetParent !== null) { b.click(); return true; }
               return false;
             })()""",
-            timeout=10,
+            timeout=timeout,
         )
     )
 
 
-def interrupt(target_id, port=None):
-    if not target_id:
-        return False
-    cdp = None
-    try:
-        cdp, _ = connect_tab(target_id=target_id, create_new=False, port=port)
-        return _click_stop_button(cdp)
-    except Exception:
-        return False
-    finally:
-        if cdp is not None:
-            cdp.close()
+def _stop_answer(cdp, target_id, tab_url, port):
+    """Press the stop button until it is gone, for a few seconds at most.
+
+    It takes a moment until the page shows it after a prompt was sent.
+    """
+    cdp.stop_event = None
+    deadline = time.time() + STOP_TRY_SEC
+    pressed, quiet, lost = False, 0, False
+    while quiet < (2 if pressed else 7) and time.time() < deadline:
+        try:
+            if lost:
+                _reconnect(cdp, target_id, port)
+            busy = _click_stop_button(cdp, tab_url, max(0.1, deadline - time.time()))
+            lost = False
+        except Exception:
+            busy, lost = False, True
+        pressed = pressed or busy
+        quiet = 0 if busy else quiet + 1
+        time.sleep(STOP_AGAIN_SEC)
 
 
 def run_turn(
@@ -640,55 +809,52 @@ def run_turn(
 ):
     timeout = TURN_HARD_SEC if timeout is None else timeout
     settle = SETTLE_SEC if settle is None else settle
-    if stop_event is not None and stop_event.is_set():
+    cdp, sent = None, False
+    real_target_id = target_id or ""
+    current_url = tab_url or ""
+    last_text = ""
+    last_images = []
+
+    def outcome(status):
         return {
-            "status": "stopped",
-            "target_id": target_id or "",
-            "url": tab_url or "",
-            "text": "",
-            "images": [],
-            "result": None,
+            "status": status,
+            "target_id": real_target_id,
+            "url": current_url,
+            "text": last_text,
+            "images": last_images,
+            "result": extract_result(last_text),
         }
-    cdp, real_target_id = connect_tab(
-        target_id=target_id,
-        tab_url=tab_url,
-        create_new=(create_new and not target_id and not tab_url),
-        port=port,
-    )
+
     try:
+        _pause(stop_event)
+        cdp, real_target_id = connect_tab(
+            target_id=target_id,
+            tab_url=tab_url,
+            create_new=(create_new and not target_id and not tab_url),
+            port=port,
+            stop_event=stop_event,
+        )
         if on_started is not None:
             on_started({"target_id": real_target_id})
-        if stop_event is not None and stop_event.is_set():
-            return {
-                "status": "stopped",
-                "target_id": real_target_id,
-                "url": tab_url or "",
-                "text": "",
-                "images": [],
-                "result": None,
-            }
-        current_url = _wait_ready(cdp, timeout=LOAD_TIMEOUT_SEC)
-        before_count = _send_prompt(cdp, prompt)
+        current_url = _still(_wait_ready(cdp), tab_url)
+        snap = _history(
+            cdp,
+            conversation=(target_id or tab_url) and _conversation(current_url),
+            reopened=real_target_id != target_id,
+        )
+        _still(snap.get("url"), current_url)
+        before_count = int(snap.get("count") or 0)
+        _type_prompt(cdp, prompt)
+        sent = True
+        _submit_prompt(cdp, before_count, real_target_id, port)
         t0 = time.time()
         last_change = 0.0
-        last_text = ""
-        last_images = []
         while True:
-            if stop_event is not None and stop_event.is_set():
-                try:
-                    _click_stop_button(cdp)
-                except Exception:
-                    pass
-                return {
-                    "status": "stopped",
-                    "target_id": real_target_id,
-                    "url": current_url,
-                    "text": last_text,
-                    "images": last_images,
-                    "result": extract_result(last_text),
-                }
-            snap = _snapshot_responses(cdp) or {}
-            current_url = snap.get("url") or current_url
+            snap = _poll(cdp, real_target_id, port)
+            known, current_url = _conversation(current_url), _still(snap.get("url"), current_url)
+            if on_started is not None and _conversation(current_url) and not known:
+                # Not only at the end: an error would not return it.
+                on_started({"target_id": real_target_id, "url": current_url})
             responses = snap.get("responses") or []
             new_resps = responses[before_count:] if len(responses) > before_count else []
             text = ""
@@ -713,30 +879,23 @@ def run_turn(
                 if last_change == 0.0:
                     last_change = time.time()
                 elif (time.time() - last_change) >= settle:
-                    return {
-                        "status": "done",
-                        "target_id": real_target_id,
-                        "url": current_url,
-                        "text": last_text,
-                        "images": last_images,
-                        "result": extract_result(last_text),
-                    }
+                    return outcome("done")
 
             if (time.time() - t0) >= timeout:
-                return {
-                    "status": "timeout",
-                    "target_id": real_target_id,
-                    "url": current_url,
-                    "text": last_text,
-                    "images": last_images,
-                    "result": extract_result(last_text),
-                }
-            if stop_event is not None:
-                stop_event.wait(1)
-            else:
-                time.sleep(1)
+                _stop_answer(cdp, real_target_id, current_url, port)
+                return outcome("timeout")
+            _pause(stop_event, POLL_SEC)
+    except Stopped:
+        if sent:
+            _stop_answer(cdp, real_target_id, current_url, port)
+        return outcome("stopped")
+    except Exception:
+        if sent:
+            _stop_answer(cdp, real_target_id, current_url, port)
+        raise
     finally:
-        cdp.close()
+        if cdp is not None:
+            cdp.close()
 
 
 def main():
