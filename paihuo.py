@@ -41,6 +41,10 @@ REPORT_SUFFIX = "做完最后一行输出 RESULT: <一句话结论>，失败输�
 RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
 SHOW_EXTRACT_LIMIT = 50
 UINT = re.compile(r"[0-9]{1,4000}")
+LOCAL_SID = re.compile(r"(?:acp|cli)-[0-9a-z-]+")
+CLEANUP_EVERY_SEC = 60 * 60
+DAY_SEC = 24 * 60 * 60
+KEEP_DAYS_MAX = 999999999
 REGISTRY_THREAD_LOCK = threading.Lock()
 LOCK_PATH = os.path.join(BASE_DIR, "paihuo.lock")
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
@@ -53,6 +57,7 @@ ACP_TURN_MAX = 2_000_000
 ACP_TURN_HARD_SEC = 600
 ACP_TURN_SILENCE_SEC = 120
 ACP_IDLE_TTL_SEC = 15 * 60
+REAP_EVERY_SEC = 15
 ACP_MAX_CONCURRENT = 4
 ACP_INIT_TIMEOUT_SEC = 30
 ACP_CANCEL_WAIT_SEC = 3
@@ -556,6 +561,8 @@ def lookup_session(sid):
     row = lookup_local_session_row(sid)
     if row is not None:
         return row, None, ""
+    if local_sid_error(sid):
+        return None, "missing", ""
     return lookup_island_session(sid)
 
 
@@ -886,11 +893,11 @@ def acp_stderr_path(sid):
 
 
 def read_acp_log(sid):
-    path = acp_log_path(sid)
-    if not os.path.exists(path):
+    try:
+        with open(acp_log_path(sid), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except FileNotFoundError:
         return ""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return fh.read()
 
 
 def extract_result_from_text(text):
@@ -1610,21 +1617,25 @@ def reap_acp_idle():
             client.retire()
 
 
-def acp_reaper_loop():
+def acp_reaper_loop(keep_days):
+    cleaned = time.monotonic()
     while True:
-        time.sleep(15)
+        time.sleep(REAP_EVERY_SEC)
         try:
             reap_acp_idle()
+            if keep_days and time.monotonic() - cleaned >= CLEANUP_EVERY_SEC:
+                cleaned = time.monotonic()
+                remove_old_sessions(keep_days)
         except Exception:
             pass
 
 
-def start_acp_reaper():
+def start_acp_reaper(keep_days):
     global ACP_REAPER_STARTED
     if ACP_REAPER_STARTED:
         return
     ACP_REAPER_STARTED = True
-    thread = threading.Thread(target=acp_reaper_loop, daemon=True)
+    thread = threading.Thread(target=acp_reaper_loop, args=(keep_days,), daemon=True)
     thread.start()
 
 
@@ -1643,6 +1654,100 @@ def recover_sessions():
                 entry["activity"] = "done"
 
     with_registry(mutate)
+
+
+def read_keep_days():
+    """PAIHUO_KEEP_DAYS as a number; 0 or unset keeps every session."""
+    raw = os.environ.get("PAIHUO_KEEP_DAYS") or "0"
+    if not is_uint(raw) or int(raw) > KEEP_DAYS_MAX:
+        raise SystemExit(
+            "PAIHUO_KEEP_DAYS must be a whole number of days from 0 to %d, not %.40r"
+            % (KEEP_DAYS_MAX, raw)
+        )
+    return int(raw)
+
+
+def is_over(sid, entry):
+    """A finished ACP or CLI session that nothing will write to again.
+
+    Its sid becomes a file name, so it has to look like one paihuo made.
+    """
+    return (
+        LOCAL_SID.fullmatch(sid) is not None
+        and is_local_entry(entry)
+        and bool(entry.get("expired"))
+        and live_activity(sid) is None
+    )
+
+
+def last_activity(sid, entry):
+    """Epoch seconds of the start or the last log write, whichever is later."""
+    try:
+        at = datetime.strptime(entry.get("at"), "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return float("inf")  # Unknown, so never old enough to remove.
+    times = [at.replace(tzinfo=timezone.utc).timestamp()]
+    for path in (acp_log_path(sid), acp_stderr_path(sid)):
+        try:
+            times.append(os.lstat(path).st_mtime)
+        except OSError:
+            pass
+    return max(times)
+
+
+def remove_logs(sid):
+    """Delete both logs of a session. False if one of them is still there."""
+    gone = True
+    for path in (acp_log_path(sid), acp_stderr_path(sid)):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            gone = False
+            sys.stderr.write("cannot remove old log: %s\n" % exc)
+    return gone
+
+
+def forget_sessions(sids):
+    """Drop sessions from the registry, and the runs that this leaves empty."""
+
+    def forgotten(item):
+        sid = item.get("sid") if isinstance(item, dict) else item
+        return isinstance(sid, str) and sid in sids
+
+    def mutate(data):
+        for sid in sids:
+            data["sessions"].pop(sid, None)
+        for run, bucket in list(data["runs"].items()):
+            if not isinstance(bucket, list) or not any(map(forgotten, bucket)):
+                continue
+            data["runs"][run] = [item for item in bucket if not forgotten(item)]
+            if not data["runs"][run]:
+                del data["runs"][run]
+
+    with_registry(mutate)
+
+
+def remove_old_sessions(keep_days):
+    """Remove finished sessions without activity in the last keep_days days.
+
+    The logs go first. If paihuo dies in between, the entry is still there and
+    the next pass removes it; the other way round nothing would find the logs.
+    """
+    oldest = time.time() - keep_days * DAY_SEC
+    old = [
+        sid
+        for sid, entry in load_registry()["sessions"].items()
+        if is_over(sid, entry) and last_activity(sid, entry) < oldest
+    ]
+    gone = {sid for sid in old if remove_logs(sid)}
+    if not gone:
+        return
+    try:
+        forget_sessions(gone)
+    except OSError as exc:
+        sys.stderr.write("cannot forget old sessions: %s\n" % exc)
 
 
 def stop_all(reason):
@@ -2366,6 +2471,8 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if self._bad_local_sid(sid):  # It was cleaned up just now.
+            return
         code, stdout, stderr, timed_out = run_island(
             ["show", sid, "--limit", str(SHOW_EXTRACT_LIMIT)],
             clip_output=False,
@@ -2407,6 +2514,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(
                 200, {"exit_code": 0, "stdout": local_stdout, "stderr": ""}
             )
+            return
+        if self._bad_local_sid(sid):  # It was cleaned up just now.
             return
         if offset and limit is None:
             limit = SHOW_DEFAULT_LIMIT
@@ -2889,6 +2998,7 @@ def listen(port):
 
 
 def main():
+    keep_days = read_keep_days()
     port = listen_port()
     _lock = lock_folder()
     ensure_logs_dir()
@@ -2896,7 +3006,9 @@ def main():
     ensure_cli_targets_file()
     httpd = listen(port)
     recover_sessions()
-    start_acp_reaper()
+    if keep_days:
+        remove_old_sessions(keep_days)
+    start_acp_reaper(keep_days)
     # nohup ignores SIGHUP, and that has to stay so.
     signals = [signal.SIGTERM, signal.SIGHUP]
     signals = [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
