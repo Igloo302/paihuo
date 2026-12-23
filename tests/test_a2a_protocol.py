@@ -1,5 +1,7 @@
 """A2A: the Agent Card, the JSON-RPC envelope and the checks of a message."""
 
+import contextlib
+import io
 import json
 import os
 import socket
@@ -187,13 +189,21 @@ class EnvelopeTest(A2aCase):
             self.assertEqual(self.text(reply["result"]["task"]), text.strip())
 
     def socket_reply(self, header, body, more=False):
-        """What comes back for a body sent as it is; `more`: it seems to go on."""
+        """What comes back for a body sent as it is; `more`: it seems to go on.
+
+        An answer may come, and the connection end, before all of it is sent.
+        """
         head = "POST /a2a/acp:ok/ HTTP/1.1\r\nAuthorization: Bearer %s\r\n%s\r\n"
+        got = []
         with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
-            sock.sendall((head % (self.mod.API_KEY, header)).encode() + body)
-            if not more:
-                sock.shutdown(socket.SHUT_WR)
-            return b"".join(iter(lambda: sock.recv(65536), b""))
+            with contextlib.suppress(OSError):
+                sock.sendall((head % (self.mod.API_KEY, header)).encode() + body)
+                if not more:
+                    sock.shutdown(socket.SHUT_WR)
+            with contextlib.suppress(ConnectionResetError):
+                for piece in iter(lambda: sock.recv(65536), b""):
+                    got.append(piece)
+        return b"".join(got)
 
     def test_the_chunks_are_read_as_the_standard_says(self):
         call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ListTasks"}).encode()
@@ -223,6 +233,12 @@ class EnvelopeTest(A2aCase):
         ):
             raw = self.socket_reply("Transfer-Encoding: chunked\r\n", body)
             self.assertIn(b"-32700", raw, body[:60])
+
+    def test_trailer_fields_are_read_too(self):
+        # What is left unread breaks the connection, and the answer may be lost.
+        stream = io.BytesIO(b"2\r\n{}\r\n0\r\nTrailer: x\r\nOther: y\r\n\r\nrest")
+        self.assertEqual(self.mod.read_chunks(stream), b"{}")
+        self.assertEqual(stream.read(), b"rest")
 
     def test_not_all_of_a_huge_body_is_read(self):
         self.mod.A2A_DROP_MAX = 2000000
