@@ -5,12 +5,14 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
 import unittest
 import uuid
 
+os.environ.pop("PAIHUO_PORT", None)  # Tests pick their own port.
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")
@@ -107,6 +109,12 @@ def load_module(path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def http_json(port, method, path, body=None, key=None, raw=None):

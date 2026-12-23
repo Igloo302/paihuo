@@ -26,7 +26,7 @@ paihuo  (127.0.0.1:8977)
   |-- Island CLI     ~/.vibe-island/bin/island --json ...
   |-- ACP agents     acp-targets.json  ->  stdio JSON-RPC
   |                    examples/mock_acp.py | claude-agent-acp | codex-acp
-  |-- headless CLI   cli-targets.json  ->  argv, no shell, 600s
+  |-- headless CLI   cli-targets.json  ->  argv, no shell, 600s by default
   |                    claude -p | codex exec | grok -p
   +-- local state    api-key.txt
                      registry.json
@@ -39,9 +39,9 @@ paihuo  (127.0.0.1:8977)
 
 `/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. A CLI target is a one-shot process: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion line.
 
-ACP 一轮最长 10 分钟；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。
+ACP 一轮默认最长 10 分钟，可用目标的 `timeout` 调整；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。
 
-An ACP turn may take 10 minutes. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP and CLI sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`.
+An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP and CLI sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`.
 
 ---
 
@@ -66,6 +66,18 @@ Island sessions need the Vibe Island CLI. ACP-only or CLI-only use just needs th
 用 `npx` 的 ACP 目标首次启动要先下载，可能超过 30 秒的启动时限。先在终端里手动跑一次即可。
 
 ACP targets that use `npx` download on first use, which can exceed the 30-second start limit. Run the command once in a terminal first.
+
+默认端口是 8977，可用环境变量 `PAIHUO_PORT` 改成 1 到 65535 之间的值；值无效时不会启动。监听地址固定为 `127.0.0.1`。用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。
+
+The default port is 8977. Set the environment variable `PAIHUO_PORT` to use another one, from 1 to 65535; paihuo does not start with a bad value. The address is always `127.0.0.1`. With launchd, add the variable to `EnvironmentVariables` in the plist.
+
+```bash
+PAIHUO_PORT=9000 python3 paihuo.py
+```
+
+一个目录只能运行一个 paihuo。需要同时运行两个时，给第二个单独一份目录，并用不同的端口。
+
+Only one paihuo can run in a folder. To run two at once, give the second one its own copy of the folder and another port.
 
 ### launchd（可选 / optional）
 
@@ -184,9 +196,13 @@ cp acp-targets.example.json acp-targets.json
 
 Without `folder`, `/start` runs ACP and CLI targets in `workspace/`, not in the directory that holds `api-key.txt`.
 
-每项字段：`name`、`cmd`、`args`（字符串数组）、`permission`（`work` 或 `readonly`）。`cmd` 和 `args` 里带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值，相对于 `paihuo.py` 所在目录解析；其他值原样传给 agent，如果是文件名，就相对于它的运行目录，所以请写成 `./agent.toml`。`/start` 的 `target` 写成 `acp:mock`、`acp:claude-acp`、`acp:codex-acp`。
+每项字段：`name`、`cmd`、`args`（字符串数组）、`permission`（`work` 或 `readonly`），以及可选的 `timeout`。`cmd` 和 `args` 里带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值，相对于 `paihuo.py` 所在目录解析；其他值原样传给 agent，如果是文件名，就相对于它的运行目录，所以请写成 `./agent.toml`。`/start` 的 `target` 写成 `acp:mock`、`acp:claude-acp`、`acp:codex-acp`。
 
-Each entry has `name`, `cmd`, `args` (string array), and `permission` (`work` or `readonly`). In `cmd` and `args`, a value that contains `/`, starts with `.` or `~`, or ends in `.py` `.js` `.mjs` `.cjs` `.sh` resolves against the directory that contains `paihuo.py`. Anything else is passed on unchanged, so a bare file name is relative to the folder the agent runs in: write `./agent.toml`. Start ACP with `target` set to `acp:mock`, `acp:claude-acp`, or `acp:codex-acp`.
+Each entry has `name`, `cmd`, `args` (string array), `permission` (`work` or `readonly`), and an optional `timeout`. In `cmd` and `args`, a value that contains `/`, starts with `.` or `~`, or ends in `.py` `.js` `.mjs` `.cjs` `.sh` resolves against the directory that contains `paihuo.py`. Anything else is passed on unchanged, so a bare file name is relative to the folder the agent runs in: write `./agent.toml`. Start ACP with `target` set to `acp:mock`, `acp:claude-acp`, or `acp:codex-acp`.
+
+`timeout` 是一轮的最长时间，单位为秒，取 1 到 86400 的整数，默认 600。它不改变 120 秒没有输出即失败的规则。值无效的条目会被跳过，与其他字段无效时一样。`/wait` 一次最多等 600 秒，任务更久时再调用一次即可。
+
+`timeout` is the time limit for one turn in whole seconds, from 1 to 86400, 600 by default. It does not change the rule about 120 seconds without output. An entry with a bad value is skipped, as with any other bad field. One `/wait` call lasts at most 600 seconds; for a longer job, call it again.
 
 `examples/mock_acp.py` 是无第三方依赖的 ACP v1 假 agent，用来自测权限往返和 `RESULT:` 行。
 
@@ -204,9 +220,9 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line` 或 `json-field:<path>`）。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`。进程以 argv 启动，不经过 shell；超时 600 秒后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论行。CLI 会话不能 `/send`。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line` 或 `json-field:<path>`），以及可选的 `timeout`（整个任务的秒数上限，取值规则同 ACP）。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论行。CLI 会话不能 `/send`。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), and `extract` (`last-line` or `json-field:<path>`). Start with `target` set to `cli:claude`, `cli:codex`, or `cli:grok`. The process is spawned with argv and no shell; after 600 seconds the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line` or `json-field:<path>`), and an optional `timeout` (the limit for the whole job, with the same values as for ACP). Start with `target` set to `cli:claude`, `cli:codex`, or `cli:grok`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
 
 运行中就能用 `/show` 查看已写出的输出，超时或 `/stop` 之后也会保留。命令自己缓冲输出或只在最后打印时，中途看不到内容；`codex exec` 就是这样，它的进度写在 `logs/<sid>.stderr.log`。日志文件打不开时，命令不会启动，会话记为 `failed`。
 
