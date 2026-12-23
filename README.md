@@ -12,7 +12,7 @@ A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, and headless C
 
 **English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` requires `Authorization: Bearer <key>`.
 
-依赖 / Requirements: macOS 或同类 Unix、Python 3 标准库、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`）。
+依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`）。
 
 ---
 

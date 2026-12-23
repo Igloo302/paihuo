@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+VERSION = "0.1.0"
 HOST = "127.0.0.1"
 PORT = 8977
 ISLAND = os.path.expanduser("~/.vibe-island/bin/island")
@@ -1314,7 +1315,7 @@ class AcpClient(object):
                     "fs": {"readTextFile": False, "writeTextFile": False},
                     "terminal": False,
                 },
-                "clientInfo": {"name": "paihuo", "version": "1.0"},
+                "clientInfo": {"name": "paihuo", "version": VERSION},
             },
             ACP_INIT_TIMEOUT_SEC,
         )
@@ -2295,7 +2296,7 @@ def name_ignored(payload, body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "paihuo/1.0"
+    server_version = "paihuo/" + VERSION
     sys_version = ""
     timeout = SOCKET_TIMEOUT_SEC  # socket reads and writes only, not /wait
     responded = False
