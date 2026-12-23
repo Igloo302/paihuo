@@ -26,7 +26,14 @@ class AcpOnlyTest(ServerCase):
         self.assertIn("acp:mock", [t["id"] for t in data["targets"]])
         self.assertEqual(payload["exit_code"], 7)
         self.assertIn("island is down", payload["stderr"])
-        self.assertNotIn("island", payload)
+        self.assertEqual(payload["island"], "error")
+
+    def test_unusable_island_output_is_passed_on_in_stderr(self):
+        self.fake_island("sys.stderr.write('helper v3')\nprint('not running')\nsys.exit(1)\n")
+        payload = self.rows("/sessions")[0]
+        self.assertEqual((payload["exit_code"], payload["island"]), (1, "error"))
+        self.assertIn("helper v3", payload["stderr"])
+        self.assertIn("not running", payload["stderr"])
 
     def test_island_rows_are_merged_with_acp_rows(self):
         self.fake_island(

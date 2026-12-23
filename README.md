@@ -59,9 +59,9 @@ KEY=$(cat api-key.txt)
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
 ```
 
-Island 会话需要已安装 Vibe Island CLI。只用 ACP 或 CLI 时，分别配好 `acp-targets.json`、`cli-targets.json` 即可：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回 ACP 和 CLI 部分，并带 `"island": "missing"`。
+Island 会话需要已安装 Vibe Island CLI。只用 ACP 或 CLI 时，分别配好 `acp-targets.json`、`cli-targets.json` 即可：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回 ACP 和 CLI 部分，并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
 
-Island sessions need the Vibe Island CLI. ACP-only or CLI-only use just needs the matching targets file: without Island, `/sessions`, `/pending` and `/targets` return the ACP and CLI part and add `"island": "missing"`.
+Island sessions need the Vibe Island CLI. ACP-only or CLI-only use just needs the matching targets file: without Island, `/sessions`, `/pending` and `/targets` return the ACP and CLI part and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
 
 用 `npx` 的 ACP 目标首次启动要先下载，可能超过 30 秒的启动时限。先在终端里手动跑一次即可。
 
@@ -147,7 +147,7 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；`run` 里从 Island 消失超过 15s 的会话记为 `missing` |
 | GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` |
-| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。ACP / CLI 的 `limit` 按行计 |
+| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。ACP / CLI 的 `limit` 按行计，`0` 不返回条目 |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
 | POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里 |
@@ -160,9 +160,9 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 
 When `report` is true, the task text gets a suffix asking the agent to end with `RESULT: <one-line conclusion>` or `RESULT: FAIL <reason>`.
 
-ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`。
+ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`；但 4 个名额用满时，新的 `/start` 会先结束闲置最久的失败会话。
 
-If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again.
+If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again. When all 4 slots are taken, a new `/start` ends the failed session that has been idle for longest.
 
 `stdout` 最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
 
@@ -184,9 +184,9 @@ cp acp-targets.example.json acp-targets.json
 
 Without `folder`, `/start` runs ACP and CLI targets in `workspace/`, not in the directory that holds `api-key.txt`.
 
-每项字段：`name`、`cmd`、`args`（字符串数组）、`permission`（`work` 或 `readonly`）。相对路径相对于 `paihuo.py` 所在目录解析。`/start` 的 `target` 写成 `acp:mock`、`acp:claude-acp`、`acp:codex-acp`。
+每项字段：`name`、`cmd`、`args`（字符串数组）、`permission`（`work` 或 `readonly`）。`cmd` 和 `args` 里带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值，相对于 `paihuo.py` 所在目录解析；其他值原样传给 agent，如果是文件名，就相对于它的运行目录，所以请写成 `./agent.toml`。`/start` 的 `target` 写成 `acp:mock`、`acp:claude-acp`、`acp:codex-acp`。
 
-Each entry has `name`, `cmd`, `args` (string array), and `permission` (`work` or `readonly`). Relative paths resolve against the directory that contains `paihuo.py`. Start ACP with `target` set to `acp:mock`, `acp:claude-acp`, or `acp:codex-acp`.
+Each entry has `name`, `cmd`, `args` (string array), and `permission` (`work` or `readonly`). In `cmd` and `args`, a value that contains `/`, starts with `.` or `~`, or ends in `.py` `.js` `.mjs` `.cjs` `.sh` resolves against the directory that contains `paihuo.py`. Anything else is passed on unchanged, so a bare file name is relative to the folder the agent runs in: write `./agent.toml`. Start ACP with `target` set to `acp:mock`, `acp:claude-acp`, or `acp:codex-acp`.
 
 `examples/mock_acp.py` 是无第三方依赖的 ACP v1 假 agent，用来自测权限往返和 `RESULT:` 行。
 

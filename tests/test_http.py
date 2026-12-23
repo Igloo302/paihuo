@@ -31,6 +31,16 @@ class HttpTest(ServerCase):
         ):
             self.assertEqual(self.call("GET", path)[0], 400, path[:40])
 
+    def test_very_large_numbers_are_capped(self):
+        self.fake_island("print(json.dumps(args))\n")
+        big = "9" * 30
+        payload = self.call("GET", "/earlier?limit=" + big)[1]
+        self.assertEqual(json.loads(payload["stdout"]), ["earlier", "--limit", "50"])
+        sid = self.start("mock")
+        self.wait(sid)
+        path = "/show?sid=%s&limit=%s" % (sid, big)
+        self.assertEqual(self.call("GET", path)[0], 200)
+
     def test_silent_connections_are_dropped(self):
         self.assertEqual(self.mod.Handler.timeout, self.mod.SOCKET_TIMEOUT_SEC)
         self.mod.Handler.timeout = 0.3

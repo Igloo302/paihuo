@@ -28,6 +28,9 @@ class ProtocolTest(ServerCase):
     def test_a_tool_update_inside_one_message_does_not_split_it(self):
         self.assertEqual(self.outcome("same-message")[1], "12 tests pass")
 
+    def test_a_tool_update_without_message_ids_does_not_split_the_text(self):
+        self.assertEqual(self.outcome("update-inside-text")[1], "fixed 3 of 5 bugs")
+
     def test_a_running_tool_is_not_silence(self):
         self.mod.ACP_TURN_SILENCE_SEC = 0.6
         for name in ("quiet-tool", "quiet-pending-tool"):
@@ -57,6 +60,12 @@ class ProtocolTest(ServerCase):
         self.assertEqual(status, 200, payload)
         self.assertEqual(self.wait(sid), "waiting_for_input")
         self.assertEqual(self.result(sid)["result"], "ok 2")
+
+    def test_the_details_of_an_agent_error_are_kept(self):
+        activity, result, sid = self.outcome("wrapped-error")
+        self.assertEqual(activity, "failed")
+        self.assertIn("Internal error", result)
+        self.assertIn("余额不足", result)
 
     def test_an_oversized_message_fails_the_turn_with_a_reason(self):
         self.mod.ACP_LINE_MAX = 2000000

@@ -86,6 +86,11 @@ def say(mode, turn):
         chunk("RESULT: 12 tests", messageId="a")
         update("tool_call_update", toolCallId="t", status="completed")
         chunk(" pass", messageId="a")
+    elif mode == "update-inside-text":
+        update("tool_call", toolCallId="t", title="build", status="in_progress")
+        chunk("RESULT: fixed ")
+        update("tool_call_update", toolCallId="t", status="completed")
+        chunk("3 of 5 bugs")
     elif mode in ("quiet-tool", "quiet-pending-tool"):
         status = "pending" if mode == "quiet-pending-tool" else "in_progress"
         update("tool_call", toolCallId="t", title="build", status=status)
@@ -142,6 +147,14 @@ def main():
             if mode == "deaf":
                 time.sleep(30)
         elif method == "session/prompt":
+            if mode == "crash-with-child":
+                subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+                os._exit(3)
+            if mode == "wrapped-error":
+                error = {"code": -32603, "message": "Internal error"}
+                error["data"] = {"details": "余额不足"}
+                send(dict(reply, error=error))
+                continue
             if mode == "hang":
                 continue
             if mode == "cancellable":

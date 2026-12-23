@@ -40,7 +40,7 @@ REGISTRY_PATH = os.path.join(BASE_DIR, "registry.json")
 REPORT_SUFFIX = "做完最后一行输出 RESULT: <一句话结论>，失败输出 RESULT: FAIL <原因>。"
 RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
 SHOW_EXTRACT_LIMIT = 50
-UINT = re.compile(r"[0-9]{1,9}")
+UINT = re.compile(r"[0-9]{1,4000}")
 REGISTRY_THREAD_LOCK = threading.Lock()
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
 CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
@@ -949,9 +949,10 @@ class AcpError(RuntimeError):
     def __init__(self, error):
         error = error if isinstance(error, dict) else {"message": error}
         self.code = error.get("code")
-        RuntimeError.__init__(
-            self, "acp error %s: %s" % (self.code, error.get("message"))
-        )
+        text = "acp error %s: %s" % (self.code, error.get("message"))
+        if error.get("data"):
+            text += " " + json.dumps(error["data"], ensure_ascii=False)
+        RuntimeError.__init__(self, text)
 
 
 class AcpClient(object):
@@ -1119,7 +1120,8 @@ class AcpClient(object):
         self._append_turn_text(text, update.get("messageId"))
 
     def _track_tool(self, update):
-        self.tool_since_text = True
+        if update.get("sessionUpdate") == "tool_call":
+            self.tool_since_text = True
         tool_id = update.get("toolCallId")
         if not isinstance(tool_id, str):
             return
@@ -1255,8 +1257,13 @@ class AcpClient(object):
     def _check_agent(self, waiter):
         """Raise if no response can come any more."""
         # The reader sets eof last, so a final response is never missed.
-        if self.eof and not waiter["event"].is_set():
+        # A child of the agent can keep the pipe open after the agent is gone.
+        gone = self.eof or (self._exited() and time.monotonic() - self.last_rx > 1)
+        if gone and not waiter["event"].is_set():
             raise RuntimeError(self.fault or "acp process exited")
+
+    def _exited(self):
+        return self.proc is not None and self.proc.poll() is not None
 
     def notify(self, method, params, timeout=None):
         self._send({"jsonrpc": "2.0", "method": method, "params": params}, timeout)
@@ -1385,7 +1392,7 @@ class AcpClient(object):
                 if isinstance(m, dict)
             ]
             return "\n".join([message] + hints)
-        if self.proc is None or not self.eof or self.fault:
+        if self.proc is None or self.fault or not (self.eof or self._exited()):
             return message
         try:
             self.proc.wait(timeout=1)
@@ -1490,6 +1497,14 @@ class AcpClient(object):
         finally:
             drop_live_acp(self.sid)
 
+    def close_if_failed(self):
+        """Close the session to new turns if its last turn failed."""
+        with self.lock:
+            if self.closed or self.activity != "failed":
+                return False
+            self.closed = True
+            return True
+
     def close_if_idle(self, now):
         """Close the session to new turns if it has been idle long enough."""
         with self.lock:
@@ -1501,12 +1516,23 @@ class AcpClient(object):
 
 
 def admit_live_acp(client):
-    """Take one of the ACP slots before the slow start, so starts cannot race."""
+    """Take one of the ACP slots before the slow start, so starts cannot race.
+
+    A session whose last turn failed can still be used, but not at the cost of
+    new work: the one idle for longest makes room.
+    """
     with ACP_LIVE_LOCK:
+        retired = None
         if len(ACP_LIVE) >= ACP_MAX_CONCURRENT:
-            return False
+            by_age = sorted(ACP_LIVE.values(), key=lambda c: c.last_active)
+            retired = next((c for c in by_age if c.close_if_failed()), None)
+            if retired is None:
+                return False
+            del ACP_LIVE[retired.sid]
         ACP_LIVE[client.sid] = client
-        return True
+    if retired is not None:
+        retired.retire()
+    return True
 
 
 def get_live_acp(sid):
@@ -2179,12 +2205,18 @@ class Handler(BaseHTTPRequestHandler):
                 },
             )
             return
+        payload = {"exit_code": code, "stderr": stderr}
         try:
-            merged = merge(stdout)
+            payload["stdout"] = merge(stdout)
         except (ValueError, TypeError):
-            merged = merge(nothing)
-            stderr = stderr or clip("unexpected island output: " + stdout)
-        self._send_json(200, {"exit_code": code, "stdout": merged, "stderr": stderr})
+            payload["stdout"] = merge(nothing)
+            if stdout.strip():
+                note = "unexpected island output: " + stdout
+                payload["stderr"] = clip("\n".join(filter(None, [stderr, note])))
+            payload["island"] = "error"
+        if code != 0:
+            payload["island"] = "error"
+        self._send_json(200, payload)
 
     def _sessions_response(self):
         self._merged_response(

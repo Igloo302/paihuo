@@ -64,6 +64,28 @@ class LifecycleTest(ServerCase):
         )
         self.assertEqual(sorted(codes), [200] * 4 + [429] * 4)
 
+    def test_a_failed_session_makes_room_for_a_new_one(self):
+        self.mod.ACP_MAX_CONCURRENT = 2
+        first, second = self.start("wrapped-error"), self.start("wrapped-error")
+        self.assertEqual([self.wait(first), self.wait(second)], ["failed"] * 2)
+        self.start("cancellable")
+        self.assertEqual(self.call("POST", "/send", {"sid": first, "text": "x"})[0], 410)
+        status, payload = self.call("POST", "/send", {"sid": second, "text": "x"})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(self.wait(second), "failed")
+        self.assertIn("余额不足", self.result(first)["result"])
+
+    def test_sessions_that_did_not_fail_keep_their_slot(self):
+        self.mod.ACP_MAX_CONCURRENT = 1
+        self.wait(self.start("mock"))
+        body = {"target": "acp:mock", "text": "x"}
+        self.assertEqual(self.call("POST", "/start", body)[0], 429)
+
+    def test_a_crash_is_noticed_while_a_child_holds_the_output_open(self):
+        sid = self.start("crash-with-child")
+        self.assertEqual(self.wait(sid, timeout=4), "failed")
+        self.assertIn("exit code 3", self.result(sid)["result"])
+
     def test_failed_starts_give_their_slot_back_and_say_why(self):
         for _ in range(5):
             status, payload = self.call(
