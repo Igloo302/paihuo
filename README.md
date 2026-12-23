@@ -12,7 +12,7 @@ A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, and headless C
 
 **English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` requires `Authorization: Bearer <key>`.
 
-依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`）。
+依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`、`opencode`）。
 
 ---
 
@@ -27,7 +27,7 @@ paihuo  (127.0.0.1:8977)
   |-- ACP agents     acp-targets.json  ->  stdio JSON-RPC
   |                    examples/mock_acp.py | claude-agent-acp | codex-acp
   |-- headless CLI   cli-targets.json  ->  argv, no shell, 600s by default
-  |                    claude -p | codex exec | grok -p
+  |                    claude -p | codex exec | grok -p | opencode run
   +-- local state    api-key.txt
                      registry.json
                      logs/<sid>.md
@@ -234,9 +234,9 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line` 或 `json-field:<path>`），以及可选的 `timeout`（整个任务的秒数上限，取值规则同 ACP）。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论行。CLI 会话不能 `/send`。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line` 或 `json-field:<path>`），以及可选的 `timeout`（整个任务的秒数上限，取值规则同 ACP）。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论行。CLI 会话不能 `/send`。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line` or `json-field:<path>`), and an optional `timeout` (the limit for the whole job, with the same values as for ACP). Start with `target` set to `cli:claude`, `cli:codex`, or `cli:grok`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line` or `json-field:<path>`), and an optional `timeout` (the limit for the whole job, with the same values as for ACP). Start with `target` set to `cli:claude`, `cli:codex`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
 
 运行中就能用 `/show` 查看已写出的输出，超时或 `/stop` 之后也会保留。命令自己缓冲输出或只在最后打印时，中途看不到内容；`codex exec` 就是这样，它的进度写在 `logs/<sid>.stderr.log`。日志文件打不开时，命令不会启动，会话记为 `failed`。
 
@@ -254,9 +254,22 @@ If a prompt begins with `-` and comes first in its argument, paihuo puts a space
 
 If the exit code is not 0, the result always begins with `FAIL`. A conclusion that already begins with `FAIL` is kept. Otherwise the result is `FAIL exit <code>: <reason>`, where the reason is the extracted conclusion, else the last non-empty stderr line; with neither, only the code is given. It is one line of at most 300 characters. A command that cannot be started gives `FAIL cannot start: <system error>`.
 
-示例里的三条命令来自本机 `--help`：`claude -p` / `--print`、`codex exec`、`grok -p` / `--single`。
+### 支持的 CLI / Supported CLIs
 
-The three example commands match local `--help`: `claude -p` / `--print`, `codex exec`, and `grok -p` / `--single`.
+示例配置里有下面几个。命令取自各自的 `--help`，都要先装好；除 OpenCode 外都要先登录。
+
+These are in the example config. The commands come from each tool's `--help`. Install the tool first, and log in to it, except for OpenCode.
+
+| `target` | 命令 / Command | 说明 / Notes |
+| --- | --- | --- |
+| `cli:claude` | `claude -p` | 等同 `--print` / same as `--print` |
+| `cli:codex` | `codex exec` | 只在最后打印结论，进度在 stderr 日志 / prints only at the end; progress is in the stderr log |
+| `cli:grok` | `grok -p` | 等同 `--single` / same as `--single` |
+| `cli:opencode` | `opencode run` | 不登录时用它自带的免费模型。默认不询问就改文件、跑命令 / uses its own free model without a login. By default it edits files and runs commands without asking |
+
+其他 CLI 只要能单次运行、把结果打印到 stdout，就可以照样加进 `cli-targets.json`。
+
+Any other CLI that can run once and print its answer to stdout can be added to `cli-targets.json` in the same way.
 
 ---
 
