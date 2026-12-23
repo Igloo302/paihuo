@@ -24,6 +24,9 @@ class RestartTest(unittest.TestCase):
 
     def boot(self):
         code = (
+            # nohup and a shell with "&" start the tests with these ignored.
+            "import signal; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
+            "signal.signal(signal.SIGINT, signal.default_int_handler); "
             "import paihuo; paihuo.PORT = %d; paihuo.WAIT_POLL_SEC = 0.05; "
             "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % self.port
         )
@@ -122,9 +125,40 @@ class RestartTest(unittest.TestCase):
         return [int(child) for child, parent in pairs if int(parent) == pid]
 
     def test_a_signal_ends_the_agents_and_paihuo_exits_cleanly(self):
-        for signum in (signal.SIGTERM, signal.SIGHUP):
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signum):
                 self.check_exit(signum)
+
+    def test_a_signal_is_not_lost_while_a_request_comes_in(self):
+        """Python drops an exception that is raised where an object is cleaned up."""
+        code = (
+            "import os, paihuo, signal, socketserver, weakref\n"
+            "paihuo.PORT = %d\n"
+            "paihuo.ISLAND = '/nonexistent/island'\n"
+            "accept = socketserver.ThreadingMixIn.process_request\n"
+            "class Thing: pass\n"
+            "def process_request(self, request, address):\n"
+            "    thing = Thing()\n"
+            "    end = lambda _: os.kill(os.getpid(), signal.SIGTERM)\n"
+            "    ref = weakref.ref(thing, end)\n"
+            "    del thing\n"
+            "    accept(self, request, address)\n"
+            "socketserver.ThreadingMixIn.process_request = process_request\n"
+            "paihuo.main()\n" % self.port
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", code], cwd=self.dir, stderr=subprocess.DEVNULL
+        )
+        self.addCleanup(self.end, proc)
+        for _ in range(200):
+            try:
+                http_json(self.port, "GET", "/health")
+                break
+            except OSError:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(proc.wait(timeout=15), 0)
 
     def check_exit(self, signum):
         proc = self.boot()
