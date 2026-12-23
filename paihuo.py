@@ -9,11 +9,14 @@ import json
 import os
 import re
 import secrets
+import select
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -28,6 +31,8 @@ SHOW_DEFAULT_LIMIT = 20
 WAIT_DEFAULT_SEC = 120
 WAIT_MAX_SEC = 600
 WAIT_POLL_SEC = 3
+SOCKET_TIMEOUT_SEC = 30
+WAIT_MISSING_SEC = 15
 WAIT_DONE = ("waiting_for_input", "done", "failed")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KEY_PATH = os.path.join(BASE_DIR, "api-key.txt")
@@ -35,11 +40,13 @@ REGISTRY_PATH = os.path.join(BASE_DIR, "registry.json")
 REPORT_SUFFIX = "做完最后一行输出 RESULT: <一句话结论>，失败输出 RESULT: FAIL <原因>。"
 RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
 SHOW_EXTRACT_LIMIT = 50
+UINT = re.compile(r"[0-9]{1,9}")
 REGISTRY_THREAD_LOCK = threading.Lock()
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
 CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
-ACP_LINE_MAX = 1_000_000
+WORKSPACE_DIR = os.path.join(BASE_DIR, "workspace")
+ACP_LINE_MAX = 16_000_000
 ACP_TURN_MAX = 2_000_000
 ACP_TURN_HARD_SEC = 600
 ACP_TURN_SILENCE_SEC = 120
@@ -47,6 +54,11 @@ ACP_IDLE_TTL_SEC = 15 * 60
 ACP_MAX_CONCURRENT = 4
 ACP_INIT_TIMEOUT_SEC = 30
 ACP_CANCEL_WAIT_SEC = 3
+ACP_WRITE_SEC = 30
+ACP_STDERR_MAX = 2_000_000
+ACP_STDERR_TAIL = 2000
+ACP_AUTH_REQUIRED = -32000
+ACP_CUT_SHORT = ("refusal", "max_tokens", "max_turn_requests")
 ACP_LIVE = {}
 ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
@@ -87,10 +99,15 @@ def load_or_create_key():
             raise
         os.chmod(KEY_PATH, 0o600)
         return key
-    with open(KEY_PATH, "r") as fh:
+    with open(KEY_PATH, "r", encoding="utf-8") as fh:
         key = fh.read().strip()
     if not key:
         raise RuntimeError("api-key.txt is empty")
+    try:
+        if os.stat(KEY_PATH).st_mode & 0o077:
+            os.chmod(KEY_PATH, 0o600)
+    except OSError as exc:
+        sys.stderr.write("cannot restrict api-key.txt: %s\n" % exc)
     return key
 
 
@@ -107,13 +124,41 @@ def clip(text):
     return text
 
 
+def is_uint(raw):
+    """ASCII digits only: str.isdigit() also accepts characters int() rejects."""
+    return UINT.fullmatch(raw) is not None
+
+
+def clean_text(text):
+    """Join split surrogate pairs; replace the ones left alone with U+FFFD."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def open_private(path, flags):
+    """Open for writing as UTF-8; a new file is readable by its owner only."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
+    return os.fdopen(fd, "w", encoding="utf-8")
+
+
+def clipped_payload(code, stdout, stderr):
+    payload = {"exit_code": code, "stdout": clip(stdout), "stderr": clip(stderr)}
+    if len(stdout) > MAX_CHARS:
+        payload["truncated"] = True
+    return payload
+
+
+def island_installed():
+    return os.path.exists(ISLAND)
+
+
 def run_island(args, timeout=TIMEOUT_SEC, clip_output=True):
     cmd = [ISLAND, "--json"] + list(args)
     try:
         proc = subprocess.run(
             cmd,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             shell=False,
         )
@@ -133,7 +178,7 @@ def run_island(args, timeout=TIMEOUT_SEC, clip_output=True):
             stdout = stdout.decode("utf-8", "replace")
         stderr = clip(exc.stderr) or ("island timed out after %ss" % timeout)
         return 124, stdout, stderr, True
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return 127, "", clip(str(exc)), False
 
 
@@ -177,7 +222,7 @@ def utc_now():
 
 
 def truthy(value):
-    if value is True:
+    if value is True or value == 1:
         return True
     if isinstance(value, str) and value.strip().lower() in ("1", "true", "yes"):
         return True
@@ -203,7 +248,7 @@ def _normalize_registry(data):
 def load_registry():
     if not os.path.exists(REGISTRY_PATH):
         return empty_registry()
-    with open(REGISTRY_PATH, "r") as fh:
+    with open(REGISTRY_PATH, "r", encoding="utf-8") as fh:
         try:
             data = json.load(fh)
         except json.JSONDecodeError:
@@ -214,7 +259,7 @@ def load_registry():
 def save_registry(data):
     payload = _normalize_registry(data)
     tmp_path = REGISTRY_PATH + ".tmp"
-    with open(tmp_path, "w") as fh:
+    with open_private(tmp_path, os.O_TRUNC) as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
         fh.write("\n")
         fh.flush()
@@ -228,7 +273,7 @@ def with_registry(mutator):
         fd = os.open(REGISTRY_PATH, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            with os.fdopen(os.dup(fd), "r") as fh:
+            with os.fdopen(os.dup(fd), "r", encoding="utf-8") as fh:
                 raw = fh.read()
             if raw.strip():
                 try:
@@ -474,6 +519,19 @@ def simplify_targets_stdout(stdout):
     return json.dumps(payload, ensure_ascii=False)
 
 
+def match_session_row(rows, sid):
+    """The row with this sid, or the only one it is a prefix of."""
+    by_sid = {
+        row["sid"]: row
+        for row in rows
+        if isinstance(row, dict) and isinstance(row.get("sid"), str)
+    }
+    if sid in by_sid:
+        return by_sid[sid]
+    hits = [key for key in by_sid if len(sid) >= 6 and key.startswith(sid)]
+    return by_sid[hits[0]] if len(hits) == 1 else None
+
+
 def lookup_island_session(sid):
     code, stdout, stderr, timed_out = run_island(["sessions"], clip_output=False)
     if timed_out:
@@ -484,50 +542,79 @@ def lookup_island_session(sid):
         _data, rows = parse_sessions_rows(stdout)
     except (ValueError, json.JSONDecodeError, TypeError):
         return None, "parse", stderr or "failed to parse sessions"
-    exact = None
-    prefix_hits = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        row_sid = row.get("sid")
-        if not isinstance(row_sid, str):
-            continue
-        if row_sid == sid:
-            exact = row
-            break
-        if len(sid) >= 6 and row_sid.startswith(sid):
-            prefix_hits.append(row)
-    row = exact
-    if row is None and len(prefix_hits) == 1:
-        row = prefix_hits[0]
+    row = match_session_row(rows, sid)
     if row is None:
         return None, "missing", ""
     return row, None, ""
 
 
 def lookup_session(sid):
-    acp_row = lookup_acp_session_row(sid)
-    if acp_row is not None:
-        return acp_row, None, ""
-    cli_row = lookup_cli_session_row(sid)
-    if cli_row is not None:
-        return cli_row, None, ""
+    row = lookup_local_session_row(sid)
+    if row is not None:
+        return row, None, ""
     return lookup_island_session(sid)
 
 
-def slice_show_stdout(stdout, limit, offset):
-    data = json.loads(stdout)
-    if not isinstance(data, dict):
-        raise ValueError("unexpected show payload")
+def slice_items(items, limit, offset):
+    end = max(len(items) - offset, 0)
+    begin = 0 if limit is None else max(end - limit, 0)
+    return items[begin:end]
+
+
+def _shorten_strings(value, size):
+    if isinstance(value, dict):
+        return {
+            key: val[:size] if isinstance(val, str) else val
+            for key, val in value.items()
+        }
+    return value
+
+
+def fit_show_json(data):
+    """Serialise a show payload within MAX_CHARS, keeping the newest items.
+
+    Cutting the JSON string itself would leave the caller with something that
+    cannot be parsed.
+    """
+
+    def dump(value):
+        return json.dumps(value, ensure_ascii=False)
+
+    raw = dump(data)
+    if len(raw) <= MAX_CHARS:
+        return raw
     items = data.get("items")
-    if not isinstance(items, list):
-        raise ValueError("show items is not a list")
-    if offset:
-        items = items[:-offset] if offset < len(items) else []
-    if limit is not None and len(items) > limit:
-        items = items[-limit:]
-    data["items"] = items
-    return json.dumps(data, ensure_ascii=False)
+    items = items if isinstance(items, list) else []
+    markdown = data.get("markdown")
+    if isinstance(markdown, str) and markdown:
+        data = dict(data, markdown="", markdown_truncated=True)
+        size = MAX_CHARS
+        while not items and size:
+            raw = dump(dict(data, markdown=markdown[-size:]))
+            if len(raw) <= MAX_CHARS:
+                return raw
+            size //= 2
+        raw = dump(data)
+        if len(raw) <= MAX_CHARS:
+            return raw
+    data = dict(data, items=[], truncated=True)
+    room = MAX_CHARS - len(dump(data))
+    kept = []
+    for item in reversed(items):
+        room -= len(dump(item)) + 2
+        if room < 0:
+            break
+        kept.insert(0, item)
+    size = MAX_CHARS
+    while items and not kept and size:
+        raw = dump(dict(data, items=[_shorten_strings(items[-1], size)]))
+        if len(raw) <= MAX_CHARS:
+            return raw
+        size //= 2
+    raw = dump(dict(data, items=kept))
+    if len(raw) <= MAX_CHARS:
+        return raw
+    return dump({"sid": data.get("sid"), "items": [], "truncated": True})
 
 
 def json_bytes(payload):
@@ -547,7 +634,7 @@ def ensure_acp_targets_file():
     if os.path.exists(ACP_TARGETS_PATH):
         return
     tmp_path = ACP_TARGETS_PATH + ".tmp"
-    with open(tmp_path, "w") as fh:
+    with open_private(tmp_path, os.O_TRUNC) as fh:
         fh.write("[]\n")
         fh.flush()
         os.fsync(fh.fileno())
@@ -557,7 +644,7 @@ def ensure_acp_targets_file():
 def load_acp_targets():
     ensure_acp_targets_file()
     try:
-        with open(ACP_TARGETS_PATH, "r") as fh:
+        with open(ACP_TARGETS_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError, json.JSONDecodeError):
         return []
@@ -614,15 +701,14 @@ def acp_target_rows():
     return rows
 
 
-def merge_acp_targets_stdout(stdout):
+def merge_local_targets_stdout(stdout):
     data = json.loads(stdout)
     if not isinstance(data, dict):
         raise ValueError("unexpected targets payload")
     targets = data.get("targets")
     if not isinstance(targets, list):
         raise ValueError("targets is not a list")
-    targets.extend(acp_target_rows())
-    data["targets"] = targets
+    data["targets"] = targets + acp_target_rows() + cli_target_rows()
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -644,92 +730,118 @@ def is_acp_entry(entry):
     return isinstance(target, str) and target.startswith("acp:")
 
 
-def resolve_acp_sid(sid):
-    data = load_registry()
-    sessions = data.get("sessions") or {}
-    if sid in sessions and is_acp_entry(sessions.get(sid)):
+def is_cli_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("kind") == "cli":
+        return True
+    target = entry.get("target")
+    return isinstance(target, str) and target.startswith("cli:")
+
+
+def is_local_entry(entry):
+    """A session paihuo runs itself, as opposed to one that lives in Island."""
+    return is_acp_entry(entry) or is_cli_entry(entry)
+
+
+def _resolve_sid(sid, wanted):
+    """The full sid for a sid or a unique prefix of one, or None."""
+    sessions = load_registry().get("sessions") or {}
+    if sid in sessions and wanted(sessions.get(sid)):
         return sid
     if len(sid) < 6:
         return None
-    hits = []
-    for key, entry in sessions.items():
-        if isinstance(key, str) and key.startswith(sid) and is_acp_entry(entry):
-            hits.append(key)
-    if len(hits) == 1:
-        return hits[0]
-    return None
+    hits = [key for key in sessions if key.startswith(sid) and wanted(sessions[key])]
+    return hits[0] if len(hits) == 1 else None
 
 
-def lookup_acp_session_row(sid):
-    real = resolve_acp_sid(sid)
-    if not real:
-        if isinstance(sid, str) and sid.startswith("acp-"):
-            entry = registry_session(sid)
-            if is_acp_entry(entry):
-                real = sid
-        if not real:
-            return None
-    entry = registry_session(real) or {}
-    live = None
+def resolve_acp_sid(sid):
+    return _resolve_sid(sid, is_acp_entry)
+
+
+def resolve_cli_sid(sid):
+    return _resolve_sid(sid, is_cli_entry)
+
+
+def resolve_local_sid(sid):
+    return _resolve_sid(sid, is_local_entry)
+
+
+def local_sid_error(sid):
+    """Reject an ACP or CLI sid that names no session, or more than one."""
+    if not sid.startswith(("acp-", "cli-")) or resolve_local_sid(sid):
+        return None
+    sessions = load_registry().get("sessions") or {}
+    if len(sid) >= 6 and any(key.startswith(sid) for key in sessions):
+        return 409, {"error": "ambiguous sid"}
+    return 404, {"error": "sid not found"}
+
+
+def live_activity(sid):
     with ACP_LIVE_LOCK:
-        live = ACP_LIVE.get(real)
-    activity = entry.get("activity") or "done"
-    if live is not None:
-        activity = live.activity or activity
+        client = ACP_LIVE.get(sid)
+    if client is not None:
+        return client.activity
+    with CLI_LIVE_LOCK:
+        job = CLI_LIVE.get(sid)
+    return job["activity"] if job is not None else None
+
+
+def local_row(sid, entry):
+    kind = "cli" if is_cli_entry(entry) else "acp"
     preview = entry.get("preview") or ""
     if not isinstance(preview, str):
         preview = str(preview)
     return {
-        "sid": real,
-        "agent": {"name": entry.get("target") or "acp"},
-        "activity": activity,
+        "sid": sid,
+        "agent": {"name": entry.get("target") or kind},
+        "activity": live_activity(sid) or entry.get("activity") or "done",
         "attention": "",
         "project": "",
         "preview": {"user": preview[:80]},
         "createdAt": entry.get("at"),
         "mine": True,
-        "kind": "acp",
+        "kind": kind,
         "expired": bool(entry.get("expired")),
     }
 
 
-def acp_session_rows():
-    data = load_registry()
-    sessions = data.get("sessions") or {}
-    rows = []
-    for sid, entry in sessions.items():
-        if not isinstance(sid, str) or not is_acp_entry(entry):
-            continue
-        row = lookup_acp_session_row(sid)
-        if row:
-            rows.append(row)
-    return rows
+def lookup_local_session_row(sid):
+    real = resolve_local_sid(sid)
+    if not real:
+        return None
+    return local_row(real, registry_session(real) or {})
 
 
-def merge_acp_sessions_stdout(stdout):
+def local_session_rows(include_archived=False):
+    sessions = load_registry().get("sessions") or {}
+    return [
+        local_row(sid, entry)
+        for sid, entry in sessions.items()
+        if is_local_entry(entry) and (include_archived or not entry.get("archived"))
+    ]
+
+
+def merge_local_sessions_stdout(stdout):
     data = json.loads(stdout)
     if not isinstance(data, dict):
         raise ValueError("unexpected simplified sessions payload")
     rows = data.get("sessions")
     if not isinstance(rows, list):
         raise ValueError("sessions is not a list")
-    seen = set()
-    for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("sid"), str):
-            seen.add(row.get("sid"))
-    for row in acp_session_rows():
-        sid = row.get("sid")
-        if sid in seen:
+    seen = {row.get("sid") for row in rows if isinstance(row, dict)}
+    for row in local_session_rows():
+        if row["sid"] in seen:
             continue
         rows.append(
             {
-                "sid": sid,
-                "agent": _agent_name(row.get("agent")),
-                "activity": row.get("activity"),
-                "attention": row.get("attention"),
-                "project": row.get("project"),
-                "preview": row.get("preview") or {"user": ""},
-                "createdAt": row.get("createdAt"),
+                "sid": row["sid"],
+                "agent": _agent_name(row["agent"]),
+                "activity": row["activity"],
+                "attention": row["attention"],
+                "project": row["project"],
+                "preview": row["preview"],
+                "createdAt": row["createdAt"],
                 "mine": True,
             }
         )
@@ -740,10 +852,9 @@ def merge_acp_sessions_stdout(stdout):
 def update_registry_session(sid, fields):
     def mutate(data):
         entry = data["sessions"].get(sid)
-        if not isinstance(entry, dict):
-            entry = {}
-        entry.update(fields)
-        data["sessions"][sid] = entry
+        # A session stopped while it was still starting was never recorded.
+        if isinstance(entry, dict):
+            entry.update(fields)
         return entry
 
     return with_registry(mutate)
@@ -761,7 +872,7 @@ def read_acp_log(sid):
     path = acp_log_path(sid)
     if not os.path.exists(path):
         return ""
-    with open(path, "r") as fh:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
         return fh.read()
 
 
@@ -809,6 +920,40 @@ def chunk_text(update):
     return ""
 
 
+def kill_process_group(proc):
+    """SIGTERM the process group, then SIGKILL whatever is left of it."""
+
+    def signal_group(signum):
+        try:
+            os.killpg(proc.pid, signum)
+            return True
+        except OSError:
+            return False
+
+    signal_group(signal.SIGTERM)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if proc.poll() is not None and not signal_group(0):
+            return
+        time.sleep(0.02)
+    signal_group(signal.SIGKILL)
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("process %d did not exit\n" % proc.pid)
+
+
+class AcpError(RuntimeError):
+    """An error response from the agent. The session itself is still usable."""
+
+    def __init__(self, error):
+        error = error if isinstance(error, dict) else {"message": error}
+        self.code = error.get("code")
+        RuntimeError.__init__(
+            self, "acp error %s: %s" % (self.code, error.get("message"))
+        )
+
+
 class AcpClient(object):
     def __init__(self, sid, target, cwd):
         self.sid = sid
@@ -821,81 +966,122 @@ class AcpClient(object):
         self.expired = False
         self.cancelled = False
         self.closed = False
+        self.stop_fields = None
+        self.turn_done = threading.Event()
         self.next_id = 1
         self.pending = {}
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
-        self.turn_lock = threading.Lock()
         self.last_rx = time.monotonic()
         self.last_active = time.monotonic()
-        self.turn_text = []
         self.turn_bytes = 0
         self.turn_truncated = False
+        self.half_pair = ""
+        self.at_line_start = True
+        self.message_id = None
+        self.tool_since_text = False
+        self.open_tools = set()
+        self.eof = False
+        self.fault = ""
+        self.auth_methods = []
         self.reader = None
         self.err_reader = None
         self.stderr_fh = None
+        self.stderr_tail = b""
 
     def start_process(self):
         ensure_logs_dir()
-        self.stderr_fh = open(acp_stderr_path(self.sid), "ab")
-        cmd = [self.target["cmd"]] + list(self.target["args"])
-        self.proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=self.cwd,
-            start_new_session=True,
-            bufsize=0,
+        fd = os.open(
+            acp_stderr_path(self.sid), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
         )
+        self.stderr_fh = os.fdopen(fd, "ab")
+        cmd = [self.target["cmd"]] + list(self.target["args"])
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("session was stopped before it started")
+            self.proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=self.cwd,
+                start_new_session=True,
+                bufsize=0,
+            )
+        os.set_blocking(self.proc.stdin.fileno(), False)
         self.reader = threading.Thread(target=self._read_stdout, daemon=True)
         self.err_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self.reader.start()
         self.err_reader.start()
 
     def _read_stderr(self):
+        written = 0
         try:
             while True:
                 chunk = self.proc.stderr.read(4096)
                 if not chunk:
                     break
-                if self.stderr_fh:
+                self.stderr_tail = (self.stderr_tail + chunk)[-ACP_STDERR_TAIL:]
+                written += len(chunk)
+                if self.stderr_fh and written <= ACP_STDERR_MAX:
                     self.stderr_fh.write(chunk)
                     self.stderr_fh.flush()
         except Exception:
             pass
 
     def _read_stdout(self):
-        buf = b""
+        buf = bytearray()
         try:
             while True:
-                piece = self.proc.stdout.read(4096)
+                piece = self.proc.stdout.read(65536)
                 if not piece:
                     break
+                self.last_rx = time.monotonic()
+                scanned = len(buf)
                 buf += piece
                 while True:
-                    nl = buf.find(b"\n")
+                    nl = buf.find(b"\n", scanned)
                     if nl < 0:
-                        if len(buf) > ACP_LINE_MAX:
-                            buf = buf[:ACP_LINE_MAX]
                         break
-                    line = buf[:nl]
-                    buf = buf[nl + 1 :]
-                    if len(line) > ACP_LINE_MAX:
-                        line = line[:ACP_LINE_MAX]
-                    self.last_rx = time.monotonic()
-                    self.last_active = time.monotonic()
-                    text = line.decode("utf-8", "replace").strip()
-                    if not text:
-                        continue
-                    try:
-                        msg = json.loads(text)
-                    except (ValueError, json.JSONDecodeError):
-                        continue
-                    if isinstance(msg, dict):
-                        self._dispatch(msg)
-        except Exception:
-            pass
+                    line = bytes(buf[:nl])
+                    del buf[: nl + 1]
+                    scanned = 0
+                    self._read_line(line)
+                if len(buf) > ACP_LINE_MAX:
+                    self.fault = "acp message larger than %d bytes" % ACP_LINE_MAX
+                    break
+        except Exception as exc:
+            self.fault = "acp reader failed: %s" % exc
+        self._on_eof()
+
+    def _read_line(self, line):
+        self.last_active = time.monotonic()
+        text = line.decode("utf-8", "replace").strip()
+        if not text:
+            return
+        try:
+            msg = json.loads(text)
+        except ValueError:
+            return
+        if isinstance(msg, dict):
+            self._dispatch(msg)
+
+    def _on_eof(self):
+        """The agent is gone. A running turn notices by itself."""
+        with self.lock:
+            self.eof = True
+            if self.activity == "processing" or self.closed:
+                return
+            self.closed = True
+        self.retire()
+
+    def retire(self):
+        """End a session that takes no more turns and free its slot."""
+        self.kill()
+        try:
+            settle_acp_entry(self.sid)
+        finally:
+            drop_live_acp(self.sid)
 
     def _dispatch(self, msg):
         method = msg.get("method")
@@ -922,39 +1108,59 @@ class AcpClient(object):
         update = params.get("update")
         if not isinstance(update, dict):
             return
-        if update.get("sessionUpdate") != "agent_message_chunk":
+        kind = update.get("sessionUpdate")
+        if kind in ("tool_call", "tool_call_update"):
+            self._track_tool(update)
+        if kind != "agent_message_chunk":
             return
         text = chunk_text(update)
         if not text:
             return
-        self._append_turn_text(text)
+        self._append_turn_text(text, update.get("messageId"))
 
-    def _append_turn_text(self, text):
-        encoded = text.encode("utf-8")
+    def _track_tool(self, update):
+        self.tool_since_text = True
+        tool_id = update.get("toolCallId")
+        if not isinstance(tool_id, str):
+            return
+        # Some agents leave a tool "pending" until it has completed.
+        if update.get("status") in ("completed", "failed"):
+            self.open_tools.discard(tool_id)
+        elif update.get("sessionUpdate") == "tool_call" or update.get("status"):
+            self.open_tools.add(tool_id)
+
+    def _append_turn_text(self, text, message_id):
         with self.lock:
-            if self.turn_bytes >= ACP_TURN_MAX:
-                if not self.turn_truncated:
-                    self.turn_text.append("\n[truncated at 2MB]\n")
-                    self.turn_truncated = True
-                return
-            remain = ACP_TURN_MAX - self.turn_bytes
-            if len(encoded) > remain:
-                text = encoded[:remain].decode("utf-8", "ignore")
-                self.turn_truncated = True
-            self.turn_text.append(text)
-            self.turn_bytes += len(text.encode("utf-8"))
-            snapshot = "".join(self.turn_text)
-        self._write_log(snapshot)
+            # Start a new message on its own line, or its RESULT: is not found.
+            # messageId is optional; without it a tool call separates messages.
+            if message_id is None and self.message_id is None:
+                is_new = self.tool_since_text
+            else:
+                is_new = message_id != self.message_id
+            self.message_id = message_id
+            self.tool_since_text = False
+            if is_new and self.turn_bytes and not self.at_line_start:
+                text = "\n" + text
+            text = self.half_pair + text
+            self.half_pair = ""
+            if "\ud800" <= text[-1] <= "\udbff":
+                self.half_pair = text[-1]
+                text = text[:-1]
+            self._write_log(clean_text(text))
 
     def _write_log(self, text):
-        ensure_logs_dir()
-        path = acp_log_path(self.sid)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as fh:
+        """Append to this turn's log. The caller holds self.lock."""
+        if self.turn_truncated or not text:
+            return
+        data = text.encode("utf-8")
+        remain = ACP_TURN_MAX - self.turn_bytes
+        if len(data) > remain:
+            text = data[:remain].decode("utf-8", "ignore") + "\n[truncated at 2MB]\n"
+            self.turn_truncated = True
+        self.turn_bytes += len(data)
+        self.at_line_start = text.endswith("\n")
+        with open_private(acp_log_path(self.sid), os.O_APPEND) as fh:
             fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
 
     def _handle_agent_request(self, msg):
         method = msg.get("method")
@@ -973,9 +1179,9 @@ class AcpClient(object):
                     result = {
                         "outcome": {"outcome": "selected", "optionId": option_id}
                     }
-            self._send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+            self._answer({"jsonrpc": "2.0", "id": msg_id, "result": result})
             return
-        self._send(
+        self._answer(
             {
                 "jsonrpc": "2.0",
                 "id": msg_id,
@@ -983,14 +1189,37 @@ class AcpClient(object):
             }
         )
 
-    def _send(self, obj):
-        raw = json.dumps(obj, ensure_ascii=False) + "\n"
-        data = raw.encode("utf-8")
-        with self.write_lock:
-            if not self.proc or not self.proc.stdin:
+    def _answer(self, obj):
+        try:
+            self._send(obj)
+        except (OSError, RuntimeError):
+            pass  # The turn's own checks report an agent that is gone or stuck.
+
+    def _send(self, obj, timeout=None):
+        """Write one message, giving up if the agent does not read its stdin."""
+        data = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+        timeout = ACP_WRITE_SEC if timeout is None else timeout
+        deadline = time.monotonic() + timeout
+        stuck = "acp agent is not reading its input"
+        if not self.write_lock.acquire(timeout=timeout):
+            raise TimeoutError(stuck)
+        try:
+            if not self.proc or not self.proc.stdin or self.proc.stdin.closed:
                 raise RuntimeError("acp process stdin closed")
-            self.proc.stdin.write(data)
-            self.proc.stdin.flush()
+            fd = self.proc.stdin.fileno()
+            poller = select.poll()
+            poller.register(fd, select.POLLOUT)
+            while data:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(stuck)
+                if poller.poll(int(min(0.2, remaining) * 1000) + 1):
+                    try:
+                        data = data[os.write(fd, data[:65536]) :]
+                    except BlockingIOError:
+                        pass
+        finally:
+            self.write_lock.release()
 
     def request(self, method, params, timeout):
         with self.lock:
@@ -1014,22 +1243,26 @@ class AcpClient(object):
                     raise TimeoutError("%s timed out" % method)
                 if waiter["event"].wait(min(0.2, remaining)):
                     break
-                if self.proc and self.proc.poll() is not None:
-                    raise RuntimeError("acp process exited")
+                self._check_agent(waiter)
             resp = waiter["response"] or {}
             if "error" in resp:
-                err = resp.get("error")
-                raise RuntimeError("acp error: %s" % err)
+                raise AcpError(resp.get("error"))
             return resp.get("result")
         finally:
             with self.lock:
                 self.pending.pop(msg_id, None)
 
-    def notify(self, method, params):
-        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+    def _check_agent(self, waiter):
+        """Raise if no response can come any more."""
+        # The reader sets eof last, so a final response is never missed.
+        if self.eof and not waiter["event"].is_set():
+            raise RuntimeError(self.fault or "acp process exited")
+
+    def notify(self, method, params, timeout=None):
+        self._send({"jsonrpc": "2.0", "method": method, "params": params}, timeout)
 
     def initialize_and_new(self):
-        self.request(
+        info = self.request(
             "initialize",
             {
                 "protocolVersion": 1,
@@ -1041,6 +1274,12 @@ class AcpClient(object):
             },
             ACP_INIT_TIMEOUT_SEC,
         )
+        info = info if isinstance(info, dict) else {}
+        version = info.get("protocolVersion", 1)
+        if version != 1:
+            raise RuntimeError("agent wants ACP protocol version %s, not 1" % version)
+        if isinstance(info.get("authMethods"), list):
+            self.auth_methods = info["authMethods"]
         result = self.request(
             "session/new",
             {"cwd": self.cwd, "mcpServers": []},
@@ -1050,50 +1289,112 @@ class AcpClient(object):
             raise RuntimeError("session/new missing sessionId")
         self.acp_session_id = result.get("sessionId")
 
-    def run_prompt(self, text):
-        with self.turn_lock:
-            self.cancelled = False
+    def begin_turn(self):
+        """Claim the session for one turn, or return False if it is not idle.
+
+        Runs in the request thread, so /wait and /show called right after /send
+        already see the new turn.
+        """
+        with self.lock:
+            if self.closed or self.activity == "processing":
+                return False
+            previous = self.activity
             self.activity = "processing"
             self.last_active = time.monotonic()
+            self.turn_done = threading.Event()
+            self.turn_bytes = 0
+            self.turn_truncated = False
+            self.half_pair = ""
+            self.at_line_start = True
+            self.message_id = None
+            self.tool_since_text = False
+            self.open_tools.clear()
+        try:
+            with open_private(acp_log_path(self.sid), os.O_TRUNC):
+                pass
             update_registry_session(
-                self.sid, {"activity": "processing", "expired": False}
+                self.sid, {"activity": "processing", "expired": False, "result": ""}
             )
-            with self.lock:
-                self.turn_text = []
-                self.turn_bytes = 0
-                self.turn_truncated = False
-            self._write_log("")
-            try:
-                result = self._prompt_with_timeouts(text)
-                stop = ""
-                if isinstance(result, dict):
-                    stop = result.get("stopReason") or ""
-                log_text = read_acp_log(self.sid)
-                conclusion = extract_result_from_text(log_text)
-                fields = {
-                    "activity": "waiting_for_input",
-                    "preview": (log_text or "")[:80],
-                }
-                if conclusion is not None:
-                    fields["result"] = conclusion
-                if stop == "cancelled":
-                    fields["activity"] = "done"
-                self.activity = fields["activity"]
-                update_registry_session(self.sid, fields)
-            except Exception as exc:
-                self.activity = "failed"
-                update_registry_session(
-                    self.sid,
-                    {
-                        "activity": "failed",
-                        "result": "FAIL %s" % clip(str(exc)),
-                        "expired": True,
-                    },
-                )
-                self._cancel_then_kill()
+        except OSError:
+            self.activity = previous
+            raise
+        return True
+
+    def run_prompt(self, text):
+        turn_done = self.turn_done
+        lost = False
+        try:
+            fields = self._turn_fields(self._prompt_with_timeouts(text))
+        except AcpError as exc:
+            fields = {"activity": "failed", "result": "FAIL " + clip(str(exc))}
+        except Exception as exc:
+            lost = True
+            fields = {
+                "activity": "failed",
+                "result": "FAIL " + clip(" ".join(self.describe(exc).split())),
+                "expired": True,
+            }
+        try:
+            self._finish_turn(fields)
+            if lost:
+                self._cancel()
+                self.kill()
                 drop_live_acp(self.sid)
-            finally:
+            elif self.eof:
+                self.retire()
+        finally:
+            turn_done.set()
+
+    def _finish_turn(self, fields):
+        """Record the outcome, then publish it.
+
+        /wait reads self.activity, so the registry has to be written first.
+        """
+        try:
+            update_registry_session(self.sid, self.stop_fields or fields)
+        except OSError as exc:
+            sys.stderr.write("cannot record %s: %s\n" % (self.sid, exc))
+        finally:
+            with self.lock:
+                self.activity = (self.stop_fields or fields)["activity"]
                 self.last_active = time.monotonic()
+
+    def _turn_fields(self, result):
+        with self.lock:
+            if self.half_pair:
+                self._write_log(clean_text(self.half_pair))
+                self.half_pair = ""
+        log_text = read_acp_log(self.sid)
+        stop = result.get("stopReason") if isinstance(result, dict) else ""
+        conclusion = extract_result_from_text(log_text)
+        if conclusion is None and stop in ACP_CUT_SHORT:
+            conclusion = "FAIL " + stop
+        return {
+            "activity": "done" if stop == "cancelled" else "waiting_for_input",
+            "preview": log_text[:80],
+            "result": conclusion or "",
+        }
+
+    def describe(self, exc):
+        """The error, plus the end of the agent's stderr if it has exited."""
+        message = str(exc) or exc.__class__.__name__
+        if getattr(exc, "code", None) == ACP_AUTH_REQUIRED:
+            hints = [
+                "%s: %s" % (m.get("name"), m.get("description") or m.get("id"))
+                for m in self.auth_methods
+                if isinstance(m, dict)
+            ]
+            return "\n".join([message] + hints)
+        if self.proc is None or not self.eof or self.fault:
+            return message
+        try:
+            self.proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            return message
+        self.err_reader.join(1)
+        tail = self.stderr_tail.decode("utf-8", "replace").strip()
+        message = "%s (exit code %s)" % (message, self.proc.returncode)
+        return message + "\n" + tail if tail else message
 
     def _prompt_with_timeouts(self, text):
         with self.lock:
@@ -1121,79 +1422,91 @@ class AcpClient(object):
                 now = time.monotonic()
                 if now - start >= ACP_TURN_HARD_SEC:
                     raise TimeoutError("acp turn hard timeout")
-                if now - self.last_rx >= ACP_TURN_SILENCE_SEC:
+                silent = now - self.last_rx >= ACP_TURN_SILENCE_SEC
+                if silent and not self.open_tools:
                     raise TimeoutError("acp turn silence timeout")
-                if self.proc and self.proc.poll() is not None:
-                    raise RuntimeError("acp process exited")
+                self._check_agent(waiter)
             resp = waiter["response"] or {}
             if "error" in resp:
-                raise RuntimeError("acp error: %s" % resp.get("error"))
+                raise AcpError(resp.get("error"))
             return resp.get("result")
-        except Exception:
-            self._cancel_then_kill()
-            raise
         finally:
             with self.lock:
                 self.pending.pop(msg_id, None)
 
-    def _cancel_then_kill(self):
+    def _cancel(self):
+        """Ask the agent to end the turn and give it a moment to do so."""
         self.cancelled = True
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        if self.acp_session_id is None:
+            return
         try:
-            if self.acp_session_id and self.proc and self.proc.poll() is None:
-                self.notify("session/cancel", {"sessionId": self.acp_session_id})
+            self.notify("session/cancel", {"sessionId": self.acp_session_id}, 1)
         except Exception:
-            pass
+            return
         deadline = time.monotonic() + ACP_CANCEL_WAIT_SEC
         while time.monotonic() < deadline:
-            if self.proc is None or self.proc.poll() is not None:
-                break
-            time.sleep(0.1)
-        self.kill()
+            if self.proc.poll() is not None or self.turn_done.wait(0.1):
+                return
 
     def kill(self):
-        self.closed = True
-        proc = self.proc
-        if proc is None:
-            return
-        pid = proc.pid
-        try:
-            os.killpg(pid, signal.SIGTERM)
-        except OSError:
+        with self.lock:
+            self.closed = True
+        if self.proc is not None:
+            kill_process_group(self.proc)
+        if self.stderr_fh:
             try:
-                proc.terminate()
+                self.stderr_fh.close()
             except OSError:
                 pass
-        try:
-            proc.wait(timeout=2)
-        except Exception:
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except OSError:
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
-        try:
-            if proc.stdin:
-                proc.stdin.close()
-        except Exception:
-            pass
-        try:
-            if self.stderr_fh:
-                self.stderr_fh.close()
-        except Exception:
-            pass
         self.stderr_fh = None
+        # The process is dead, so a blocked write has failed and freed the lock.
+        if self.proc is not None and self.write_lock.acquire(timeout=1):
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+            finally:
+                self.write_lock.release()
 
-    def stop(self):
-        self.activity = "done"
-        update_registry_session(self.sid, {"activity": "done"})
-        self._cancel_then_kill()
+    def stop(self, reason=""):
+        """End the session. A turn cut short for `reason` is recorded as failed."""
+        with self.lock:
+            busy = self.activity == "processing"
+            self.stop_fields = {"activity": "done", "expired": True}
+            if busy:
+                self.stop_fields["result"] = "FAIL " + (reason or "stopped")
+            if busy and reason:
+                self.stop_fields["activity"] = "failed"
+            self.activity = self.stop_fields["activity"]
+        if busy:
+            self._cancel()
+        self.kill()
+        if busy:
+            self.turn_done.wait(1)
+        try:
+            update_registry_session(self.sid, self.stop_fields)
+        finally:
+            drop_live_acp(self.sid)
+
+    def close_if_idle(self, now):
+        """Close the session to new turns if it has been idle long enough."""
+        with self.lock:
+            idle = now - self.last_active
+            if self.activity == "processing" or idle < ACP_IDLE_TTL_SEC:
+                return False
+            self.closed = True
+            return True
 
 
-def acp_live_count():
+def admit_live_acp(client):
+    """Take one of the ACP slots before the slow start, so starts cannot race."""
     with ACP_LIVE_LOCK:
-        return len(ACP_LIVE)
+        if len(ACP_LIVE) >= ACP_MAX_CONCURRENT:
+            return False
+        ACP_LIVE[client.sid] = client
+        return True
 
 
 def get_live_acp(sid):
@@ -1207,26 +1520,22 @@ def drop_live_acp(sid):
         ACP_LIVE.pop(sid, None)
 
 
+def settle_acp_entry(sid):
+    """Mark a finished session as expired; a failed one stays failed."""
+    entry = registry_session(sid) or {}
+    fields = {"expired": True}
+    if entry.get("activity") != "failed":
+        fields["activity"] = "done"
+    update_registry_session(sid, fields)
+
+
 def reap_acp_idle():
     now = time.monotonic()
-    victims = []
     with ACP_LIVE_LOCK:
-        for sid, client in list(ACP_LIVE.items()):
-            if client.activity == "processing":
-                continue
-            if now - client.last_active >= ACP_IDLE_TTL_SEC:
-                victims.append((sid, client))
-        for sid, _client in victims:
-            ACP_LIVE.pop(sid, None)
-    for sid, client in victims:
-        try:
-            client.kill()
-        except Exception:
-            pass
-        try:
-            update_registry_session(sid, {"expired": True, "activity": "done"})
-        except OSError:
-            pass
+        clients = list(ACP_LIVE.values())
+    for client in clients:
+        if client.close_if_idle(now):
+            client.retire()
 
 
 def acp_reaper_loop():
@@ -1247,44 +1556,87 @@ def start_acp_reaper():
     thread.start()
 
 
+def recover_sessions():
+    """Settle sessions whose process went away with the previous paihuo."""
+
+    def mutate(data):
+        for entry in data["sessions"].values():
+            if not is_local_entry(entry) or entry.get("expired"):
+                continue
+            entry["expired"] = True
+            if entry.get("activity") == "processing":
+                entry["activity"] = "failed"
+                entry["result"] = "FAIL paihuo restarted"
+            elif entry.get("activity") != "failed":
+                entry["activity"] = "done"
+
+    with_registry(mutate)
+
+
+def stop_all(reason):
+    """End every ACP session and CLI job, side by side."""
+    with ACP_LIVE_LOCK:
+        clients = list(ACP_LIVE.values())
+    with CLI_LIVE_LOCK:
+        jobs = list(CLI_LIVE)
+    calls = [(client.stop, (reason,)) for client in clients]
+    calls += [(stop_cli_job, (sid, reason)) for sid in jobs]
+    threads = [
+        threading.Thread(target=func, args=args, daemon=True) for func, args in calls
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+
+def agent_folder(folder):
+    """The directory to run in, or None if `folder` does not exist."""
+    if isinstance(folder, str) and folder.strip():
+        path = os.path.abspath(os.path.expanduser(folder.strip()))
+        return path if os.path.isdir(path) else None
+    # Not BASE_DIR: api-key.txt and the logs would be inside the agent's project.
+    os.makedirs(WORKSPACE_DIR, 0o700, exist_ok=True)
+    return WORKSPACE_DIR
+
+
 def start_acp_session(name, text, run, folder):
     target = find_acp_target(name)
     if target is None:
         return 400, {"error": "unknown acp target"}
-    if acp_live_count() >= ACP_MAX_CONCURRENT:
-        return 429, {"error": "acp concurrency limit"}
-    cwd = BASE_DIR
-    if isinstance(folder, str) and folder.strip():
-        cwd = os.path.abspath(os.path.expanduser(folder.strip()))
-        if not os.path.isdir(cwd):
-            return 400, {"error": "folder must be an existing directory"}
+    cwd = agent_folder(folder)
+    if cwd is None:
+        return 400, {"error": "folder must be an existing directory"}
     sid = "acp-" + str(uuid.uuid4())
     client = AcpClient(sid, target, cwd)
+    if not admit_live_acp(client):
+        return 429, {"error": "acp concurrency limit"}
     try:
         client.start_process()
         client.initialize_and_new()
+        record_dispatch(
+            sid,
+            "acp:" + name,
+            run,
+            extra={
+                "kind": "acp",
+                "activity": "processing",
+                "result": "",
+                "preview": text[:80],
+                "expired": False,
+                "permission": target["permission"],
+            },
+        )
     except Exception as exc:
-        try:
-            client.kill()
-        except Exception:
-            pass
+        drop_live_acp(sid)
+        reason = client.describe(exc)
+        client.kill()
         return 502, {
             "error": "acp start failed",
-            "stderr": clip(str(exc)),
+            "stderr": clip(reason),
             "exit_code": 1,
             "stdout": "",
         }
-    extra = {
-        "kind": "acp",
-        "activity": "processing",
-        "result": "",
-        "preview": text[:80],
-        "expired": False,
-        "permission": target["permission"],
-    }
-    record_dispatch(sid, "acp:" + name, run, extra=extra)
-    with ACP_LIVE_LOCK:
-        ACP_LIVE[sid] = client
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
     payload = {
@@ -1298,8 +1650,8 @@ def start_acp_session(name, text, run, folder):
     return 200, payload
 
 
-def acp_show_stdout(sid, limit, offset):
-    real = resolve_acp_sid(sid)
+def local_show_stdout(sid, limit, offset):
+    real = resolve_local_sid(sid)
     if not real:
         return None
     text = read_acp_log(real)
@@ -1309,13 +1661,8 @@ def acp_show_stdout(sid, limit, offset):
             items.append({"text": line})
         if not items:
             items.append({"text": text})
-    if offset:
-        items = items[:-offset] if offset < len(items) else []
-    use_limit = limit if limit is not None else None
-    if use_limit is not None and len(items) > use_limit:
-        items = items[-use_limit:]
-    payload = {"sid": real, "markdown": text, "items": items}
-    return json.dumps(payload, ensure_ascii=False)
+    items = slice_items(items, limit, offset)
+    return fit_show_json({"sid": real, "markdown": text, "items": items})
 
 
 def acp_send(sid, text):
@@ -1327,7 +1674,9 @@ def acp_send(sid, text):
         return 410, {"error": "acp session expired"}
     if client.proc is None or client.proc.poll() is not None:
         return 410, {"error": "acp session expired"}
-    if client.activity == "processing":
+    if not client.begin_turn():
+        if client.closed:
+            return 410, {"error": "acp session expired"}
         return 409, {"error": "acp turn in progress"}
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
@@ -1341,11 +1690,22 @@ def acp_stop(sid):
         return None
     if client is not None:
         client.stop()
-        drop_live_acp(real)
     else:
         update_registry_session(real, {"activity": "done"})
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
+
+def archive_local(sid):
+    """End the session if needed and hide it from /sessions. Its log stays."""
+    real = resolve_local_sid(sid)
+    if real is None:
+        return None
+    client, _real = get_live_acp(real)
+    if client is not None:
+        client.stop()
+    stop_cli_job(real)
+    update_registry_session(real, {"archived": True, "expired": True})
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
 
 CLI_TURN_HARD_SEC = 600
@@ -1378,7 +1738,7 @@ def ensure_cli_targets_file():
     if os.path.exists(CLI_TARGETS_PATH):
         return
     tmp_path = CLI_TARGETS_PATH + ".tmp"
-    with open(tmp_path, "w") as fh:
+    with open_private(tmp_path, os.O_TRUNC) as fh:
         fh.write("[]\n")
         fh.flush()
         os.fsync(fh.fileno())
@@ -1398,7 +1758,7 @@ def parse_cli_extract(value):
 def load_cli_targets():
     ensure_cli_targets_file()
     try:
-        with open(CLI_TARGETS_PATH, "r") as fh:
+        with open(CLI_TARGETS_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError, json.JSONDecodeError):
         return []
@@ -1456,120 +1816,6 @@ def cli_target_rows():
             }
         )
     return rows
-
-
-def merge_cli_targets_stdout(stdout):
-    data = json.loads(stdout)
-    if not isinstance(data, dict):
-        raise ValueError("unexpected targets payload")
-    targets = data.get("targets")
-    if not isinstance(targets, list):
-        raise ValueError("targets is not a list")
-    targets.extend(cli_target_rows())
-    data["targets"] = targets
-    return json.dumps(data, ensure_ascii=False)
-
-
-def is_cli_entry(entry):
-    if not isinstance(entry, dict):
-        return False
-    if entry.get("kind") == "cli":
-        return True
-    target = entry.get("target")
-    return isinstance(target, str) and target.startswith("cli:")
-
-
-def resolve_cli_sid(sid):
-    data = load_registry()
-    sessions = data.get("sessions") or {}
-    if sid in sessions and is_cli_entry(sessions.get(sid)):
-        return sid
-    if len(sid) < 6:
-        return None
-    hits = []
-    for key, entry in sessions.items():
-        if isinstance(key, str) and key.startswith(sid) and is_cli_entry(entry):
-            hits.append(key)
-    if len(hits) == 1:
-        return hits[0]
-    return None
-
-
-def lookup_cli_session_row(sid):
-    real = resolve_cli_sid(sid)
-    if not real:
-        if isinstance(sid, str) and sid.startswith("cli-"):
-            entry = registry_session(sid)
-            if is_cli_entry(entry):
-                real = sid
-        if not real:
-            return None
-    entry = registry_session(real) or {}
-    live = None
-    with CLI_LIVE_LOCK:
-        live = CLI_LIVE.get(real)
-    activity = entry.get("activity") or "done"
-    if live is not None:
-        activity = live.get("activity") or activity
-    preview = entry.get("preview") or ""
-    if not isinstance(preview, str):
-        preview = str(preview)
-    return {
-        "sid": real,
-        "agent": {"name": entry.get("target") or "cli"},
-        "activity": activity,
-        "attention": "",
-        "project": "",
-        "preview": {"user": preview[:80]},
-        "createdAt": entry.get("at"),
-        "mine": True,
-        "kind": "cli",
-        "expired": bool(entry.get("expired")),
-    }
-
-
-def cli_session_rows():
-    data = load_registry()
-    sessions = data.get("sessions") or {}
-    rows = []
-    for sid, entry in sessions.items():
-        if not isinstance(sid, str) or not is_cli_entry(entry):
-            continue
-        row = lookup_cli_session_row(sid)
-        if row:
-            rows.append(row)
-    return rows
-
-
-def merge_cli_sessions_stdout(stdout):
-    data = json.loads(stdout)
-    if not isinstance(data, dict):
-        raise ValueError("unexpected simplified sessions payload")
-    rows = data.get("sessions")
-    if not isinstance(rows, list):
-        raise ValueError("sessions is not a list")
-    seen = set()
-    for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("sid"), str):
-            seen.add(row.get("sid"))
-    for row in cli_session_rows():
-        sid = row.get("sid")
-        if sid in seen:
-            continue
-        rows.append(
-            {
-                "sid": sid,
-                "agent": _agent_name(row.get("agent")),
-                "activity": row.get("activity"),
-                "attention": row.get("attention"),
-                "project": row.get("project"),
-                "preview": row.get("preview") or {"user": ""},
-                "createdAt": row.get("createdAt"),
-                "mine": True,
-            }
-        )
-    data["sessions"] = rows
-    return json.dumps(data, ensure_ascii=False)
 
 
 def fill_prompt_args(args, prompt):
@@ -1640,159 +1886,112 @@ def extract_cli_conclusion(stdout, target):
     return None
 
 
-def kill_process_group(proc):
-    if proc is None:
-        return
-    pid = proc.pid
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except OSError:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-    try:
-        proc.wait(timeout=2)
-    except Exception:
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except OSError:
-            try:
-                proc.kill()
-            except OSError:
-                pass
-        try:
-            proc.wait(timeout=2)
-        except Exception:
-            pass
-
-
-def cli_live_count():
-    with CLI_LIVE_LOCK:
-        return len(CLI_LIVE)
-
-
-def write_cli_log(sid, text):
+def write_cli_logs(sid, stdout, stderr):
     ensure_logs_dir()
-    path = acp_log_path(sid)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        fh.write(text or "")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-
-
-def write_cli_stderr(sid, text):
-    ensure_logs_dir()
-    path = acp_stderr_path(sid)
-    with open(path, "wb") as fh:
-        if isinstance(text, str):
-            fh.write(text.encode("utf-8", "replace"))
-        elif text:
+    for path, text in ((acp_log_path(sid), stdout), (acp_stderr_path(sid), stderr)):
+        with open_private(path, os.O_TRUNC) as fh:
             fh.write(text)
 
 
 def run_cli_job(sid, target, prompt, cwd):
-    argv = [target["cmd"]] + fill_prompt_args(target["args"], prompt)
-    proc = None
-    stdout = ""
-    stderr = ""
-    timed_out = False
-    stopped = False
+    with CLI_LIVE_LOCK:
+        job = CLI_LIVE[sid]
     try:
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=cwd,
-            start_new_session=True,
-            shell=False,
-        )
-        with CLI_LIVE_LOCK:
-            live = CLI_LIVE.get(sid)
-            if live is not None:
-                live["proc"] = proc
-                stopped = bool(live.get("stopped"))
-        if stopped:
-            kill_process_group(proc)
+        code, stdout, stderr, timed_out = run_cli_process(job, target, prompt, cwd)
+        fields = cli_outcome(job, target, code, stdout, stderr, timed_out)
         try:
-            out_b, err_b = proc.communicate(timeout=CLI_TURN_HARD_SEC)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            kill_process_group(proc)
-            try:
-                out_b, err_b = proc.communicate(timeout=2)
-            except Exception:
-                out_b, err_b = b"", b""
-        stdout = (out_b or b"").decode("utf-8", "replace")
-        stderr = (err_b or b"").decode("utf-8", "replace")
-    except Exception as exc:
-        stderr = str(exc)
-        if proc is not None:
-            kill_process_group(proc)
-    with CLI_LIVE_LOCK:
-        live = CLI_LIVE.get(sid) or {}
-        stopped = stopped or bool(live.get("stopped"))
-    write_cli_log(sid, stdout)
-    write_cli_stderr(sid, stderr)
-    code = proc.returncode if proc is not None else 1
-    if stopped:
-        update_registry_session(
-            sid, {"activity": "done", "result": "FAIL stopped", "expired": True}
-        )
-    elif timed_out:
-        update_registry_session(
-            sid,
-            {
-                "activity": "failed",
-                "result": "FAIL timeout after %ss" % CLI_TURN_HARD_SEC,
-                "expired": True,
-            },
-        )
-    elif code != 0:
-        conclusion = extract_cli_conclusion(stdout, target)
-        update_registry_session(
-            sid,
-            {
-                "activity": "failed",
-                "result": conclusion
-                if conclusion
-                else ("FAIL exit %s" % code),
-                "preview": (stdout or stderr or "")[:80],
-                "expired": True,
-            },
-        )
-    else:
-        conclusion = extract_cli_conclusion(stdout, target)
-        fields = {
-            "activity": "done",
-            "preview": (stdout or "")[:80],
-            "expired": True,
+            write_cli_logs(sid, stdout, stderr)
+        finally:
+            update_registry_session(sid, dict(fields, expired=True))
+    except OSError as exc:
+        sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
+    finally:
+        with CLI_LIVE_LOCK:
+            CLI_LIVE.pop(sid, None)
+        job["done"].set()
+
+
+def run_cli_process(job, target, prompt, cwd):
+    """Run the command to its end. Returns (code, stdout, stderr, timed_out)."""
+    argv = [target["cmd"]] + fill_prompt_args(target["args"], prompt)
+    timed_out = False
+    try:
+        with CLI_LIVE_LOCK:
+            if job["stopped"]:
+                return 1, "", "", False
+            proc = job["proc"] = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=cwd,
+                start_new_session=True,
+                shell=False,
+            )
+    except (OSError, ValueError) as exc:
+        return 1, "", str(exc), False
+    try:
+        out, err = proc.communicate(timeout=CLI_TURN_HARD_SEC)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill_process_group(proc)
+        try:
+            out, err = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired as exc:
+            out, err = exc.stdout, exc.stderr
+    return (
+        proc.returncode,
+        (out or b"").decode("utf-8", "replace"),
+        (err or b"").decode("utf-8", "replace"),
+        timed_out,
+    )
+
+
+def cli_outcome(job, target, code, stdout, stderr, timed_out):
+    if job["stopped"]:
+        reason = job["reason"]
+        return {
+            "activity": "failed" if reason else "done",
+            "result": "FAIL " + (reason or "stopped"),
         }
-        if conclusion is not None:
-            fields["result"] = conclusion
-        else:
-            fields["activity"] = "failed"
-            fields["result"] = "FAIL extract"
-        update_registry_session(sid, fields)
-    with CLI_LIVE_LOCK:
-        CLI_LIVE.pop(sid, None)
+    if timed_out:
+        return {
+            "activity": "failed",
+            "result": "FAIL timeout after %ss" % CLI_TURN_HARD_SEC,
+        }
+    conclusion = extract_cli_conclusion(stdout, target)
+    if code != 0:
+        return {
+            "activity": "failed",
+            "result": conclusion or "FAIL exit %s" % code,
+            "preview": (stdout or stderr)[:80],
+        }
+    return {
+        "activity": "failed" if conclusion is None else "done",
+        "result": "FAIL extract" if conclusion is None else conclusion,
+        "preview": stdout[:80],
+    }
 
 
 def start_cli_session(name, text, run, folder):
     target = find_cli_target(name)
     if target is None:
         return 400, {"error": "unknown cli target"}
-    if cli_live_count() >= CLI_MAX_CONCURRENT:
-        return 429, {"error": "cli concurrency limit"}
-    cwd = BASE_DIR
-    if isinstance(folder, str) and folder.strip():
-        cwd = os.path.abspath(os.path.expanduser(folder.strip()))
-        if not os.path.isdir(cwd):
-            return 400, {"error": "folder must be an existing directory"}
+    cwd = agent_folder(folder)
+    if cwd is None:
+        return 400, {"error": "folder must be an existing directory"}
     sid = "cli-" + str(uuid.uuid4())
+    job = {
+        "proc": None,
+        "activity": "processing",
+        "stopped": False,
+        "reason": "",
+        "done": threading.Event(),
+    }
+    with CLI_LIVE_LOCK:
+        if len(CLI_LIVE) >= CLI_MAX_CONCURRENT:
+            return 429, {"error": "cli concurrency limit"}
+        CLI_LIVE[sid] = job
     extra = {
         "kind": "cli",
         "activity": "processing",
@@ -1801,9 +2000,12 @@ def start_cli_session(name, text, run, folder):
         "expired": False,
         "extract": target["extract"],
     }
-    record_dispatch(sid, "cli:" + name, run, extra=extra)
-    with CLI_LIVE_LOCK:
-        CLI_LIVE[sid] = {"proc": None, "activity": "processing", "stopped": False}
+    try:
+        record_dispatch(sid, "cli:" + name, run, extra=extra)
+    except Exception:
+        with CLI_LIVE_LOCK:
+            CLI_LIVE.pop(sid, None)
+        raise
     worker = threading.Thread(
         target=run_cli_job, args=(sid, target, text, cwd), daemon=True
     )
@@ -1819,26 +2021,6 @@ def start_cli_session(name, text, run, folder):
     return 200, payload
 
 
-def cli_show_stdout(sid, limit, offset):
-    real = resolve_cli_sid(sid)
-    if not real:
-        return None
-    text = read_acp_log(real)
-    items = []
-    if text:
-        for line in text.splitlines():
-            items.append({"text": line})
-        if not items:
-            items.append({"text": text})
-    if offset:
-        items = items[:-offset] if offset < len(items) else []
-    use_limit = limit if limit is not None else None
-    if use_limit is not None and len(items) > use_limit:
-        items = items[-use_limit:]
-    payload = {"sid": real, "markdown": text, "items": items}
-    return json.dumps(payload, ensure_ascii=False)
-
-
 def cli_send(sid, text):
     real = resolve_cli_sid(sid)
     entry = registry_session(real) if real else None
@@ -1851,29 +2033,43 @@ def cli_send(sid, text):
     return 400, {"error": "cli session cannot send"}
 
 
-def cli_stop(sid):
-    real = resolve_cli_sid(sid) or sid
-    entry = registry_session(real) if real else None
-    live = None
+def stop_cli_job(sid, reason=""):
+    """End a running job and wait until its outcome is recorded."""
     with CLI_LIVE_LOCK:
-        live = CLI_LIVE.get(real)
-        if live is not None:
-            live["stopped"] = True
-            proc = live.get("proc")
-        else:
-            proc = None
-    if live is None and not is_cli_entry(entry):
-        return None
+        job = CLI_LIVE.get(sid)
+        if job is None:
+            return False
+        job["stopped"] = True
+        job["reason"] = reason
+        proc = job["proc"]
     if proc is not None:
         kill_process_group(proc)
-    elif is_cli_entry(entry):
+    job["done"].wait(3)
+    return True
+
+
+def cli_stop(sid):
+    real = resolve_cli_sid(sid)
+    if real is None:
+        return None
+    if not stop_cli_job(real):
         update_registry_session(real, {"activity": "done"})
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
+def name_ignored(payload, body):
+    """Say which /start options only Island understands."""
+    ignored = [key for key in ("model", "effort") if body.get(key)]
+    if "sid" in payload and ignored:
+        return dict(payload, ignored=ignored)
+    return payload
 
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "paihuo/1.0"
     sys_version = ""
+    timeout = SOCKET_TIMEOUT_SEC  # socket reads and writes only, not /wait
+    responded = False
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
@@ -1881,6 +2077,7 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, status, body, content_type):
         if isinstance(body, str):
             body = body.encode("utf-8")
+        self.responded = True
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -1901,7 +2098,10 @@ class Handler(BaseHTTPRequestHandler):
         token = header[7:].strip()
         if not token:
             return False
-        return hmac.compare_digest(token, API_KEY)
+        # http.server decodes header bytes as latin-1; compare the raw bytes.
+        return hmac.compare_digest(
+            token.encode("latin-1", "replace"), API_KEY.encode("utf-8")
+        )
 
     def _read_json(self):
         length = int(self.headers.get("Content-Length") or "0")
@@ -1915,11 +2115,16 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("JSON object required")
-        return data
+        return {
+            key: clean_text(value) if isinstance(value, str) else value
+            for key, value in data.items()
+        }
 
     def _island_response(self, args, timeout=TIMEOUT_SEC):
-        code, stdout, stderr, timed_out = run_island(args, timeout=timeout)
-        payload = {"exit_code": code, "stdout": stdout, "stderr": stderr}
+        code, stdout, stderr, timed_out = run_island(
+            args, timeout=timeout, clip_output=False
+        )
+        payload = clipped_payload(code, stdout, stderr)
         if timed_out:
             payload["error"] = "timeout"
             self._send_json(504, payload)
@@ -1948,8 +2153,21 @@ class Handler(BaseHTTPRequestHandler):
                 payload["registry_error"] = clip(str(exc))
         self._send_json(200, payload)
 
-    def _sessions_response(self):
-        code, stdout, stderr, timed_out = run_island(["sessions"], clip_output=False)
+    def _merged_response(self, args, empty, merge):
+        """Island rows plus our own; our own do not depend on Island."""
+        nothing = json.dumps(empty)
+        if not island_installed():
+            self._send_json(
+                200,
+                {
+                    "exit_code": 0,
+                    "stdout": merge(nothing),
+                    "stderr": "",
+                    "island": "missing",
+                },
+            )
+            return
+        code, stdout, stderr, timed_out = run_island(args, clip_output=False)
         if timed_out:
             self._send_json(
                 504,
@@ -1962,69 +2180,54 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            stdout = merge_cli_sessions_stdout(
-                merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
-            )
-        except (ValueError, json.JSONDecodeError, TypeError):
-            stdout = clip(stdout)
-        self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
+            merged = merge(stdout)
+        except (ValueError, TypeError):
+            merged = merge(nothing)
+            stderr = stderr or clip("unexpected island output: " + stdout)
+        self._send_json(200, {"exit_code": code, "stdout": merged, "stderr": stderr})
+
+    def _sessions_response(self):
+        self._merged_response(
+            ["sessions"],
+            {"sessions": []},
+            lambda out: merge_local_sessions_stdout(simplify_sessions_stdout(out)),
+        )
 
     def _pending_response(self):
-        code, stdout, stderr, timed_out = run_island(["sessions"], clip_output=False)
-        if timed_out:
-            self._send_json(
-                504,
-                {
-                    "exit_code": code,
-                    "stdout": clip(stdout),
-                    "stderr": stderr,
-                    "error": "timeout",
-                },
-            )
-            return
-        try:
-            stdout = filter_pending_sessions_stdout(
-                merge_cli_sessions_stdout(
-                    merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
-                )
-            )
-        except (ValueError, json.JSONDecodeError, TypeError):
-            stdout = clip(stdout)
-        self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
+        self._merged_response(
+            ["sessions"],
+            {"sessions": []},
+            lambda out: filter_pending_sessions_stdout(
+                merge_local_sessions_stdout(simplify_sessions_stdout(out))
+            ),
+        )
 
     def _targets_response(self):
-        code, stdout, stderr, timed_out = run_island(
-            ["start", "--list"], clip_output=False
+        self._merged_response(
+            ["start", "--list"],
+            {"targets": []},
+            lambda out: merge_local_targets_stdout(simplify_targets_stdout(out)),
         )
-        if timed_out:
-            self._send_json(
-                504,
-                {
-                    "exit_code": code,
-                    "stdout": clip(stdout),
-                    "stderr": stderr,
-                    "error": "timeout",
-                },
-            )
-            return
-        try:
-            stdout = merge_cli_targets_stdout(
-                merge_acp_targets_stdout(simplify_targets_stdout(stdout))
-            )
-        except (ValueError, json.JSONDecodeError, TypeError):
-            stdout = clip(stdout)
-        self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
+
+    def _bad_local_sid(self, sid):
+        """Answer for a local sid that cannot be used, instead of asking Island."""
+        problem = local_sid_error(sid)
+        if problem is None:
+            return False
+        self._send_json(*problem)
+        return True
 
     def _show_extract_result(self, sid):
-        acp_sid = resolve_acp_sid(sid) or resolve_cli_sid(sid)
-        if acp_sid:
-            text = read_acp_log(acp_sid)
-            found = extract_result_from_text(text)
-            if found is None:
-                entry = registry_session(acp_sid) or {}
-                stored = entry.get("result")
-                if isinstance(stored, str) and stored:
-                    found = stored
+        local_sid = resolve_local_sid(sid)
+        if local_sid:
+            entry = registry_session(local_sid) or {}
+            stored = entry.get("result")
+            found = None
+            # A turn can fail after its RESULT: line; an exit code cannot.
+            if entry.get("activity") != "failed" or is_cli_entry(entry):
+                found = extract_result_from_text(read_acp_log(local_sid))
+            if found is None and isinstance(stored, str) and stored:
+                found = stored
             self._send_json(
                 200,
                 {
@@ -2069,40 +2272,38 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _show_response(self, sid, limit, offset):
-        acp_stdout = acp_show_stdout(sid, limit, offset)
-        if acp_stdout is None:
-            acp_stdout = cli_show_stdout(sid, limit, offset)
-        if acp_stdout is not None:
+        local_stdout = local_show_stdout(
+            sid, SHOW_DEFAULT_LIMIT if limit is None else limit, offset
+        )
+        if local_stdout is not None:
             self._send_json(
-                200,
-                {"exit_code": 0, "stdout": clip(acp_stdout), "stderr": ""},
+                200, {"exit_code": 0, "stdout": local_stdout, "stderr": ""}
             )
             return
-        fetch_limit = limit + offset
-        code, stdout, stderr, timed_out = run_island(
-            ["show", sid, "--limit", str(fetch_limit)],
-            clip_output=False,
-        )
+        if offset and limit is None:
+            limit = SHOW_DEFAULT_LIMIT
+        args = ["show", sid]
+        if limit is not None:
+            args.extend(["--limit", str(limit + offset)])
+        code, stdout, stderr, timed_out = run_island(args, clip_output=False)
+        payload = clipped_payload(code, stdout, stderr)
         if timed_out:
-            self._send_json(
-                504,
-                {
-                    "exit_code": code,
-                    "stdout": clip(stdout),
-                    "stderr": stderr,
-                    "error": "timeout",
-                },
-            )
+            payload["error"] = "timeout"
+            self._send_json(504, payload)
             return
-        if code == 0:
-            try:
-                stdout = slice_show_stdout(stdout, limit, offset)
-            except (ValueError, json.JSONDecodeError, TypeError, KeyError):
-                pass
-        self._send_json(
-            200,
-            {"exit_code": code, "stdout": clip(stdout), "stderr": clip(stderr)},
-        )
+        try:
+            data = json.loads(stdout)
+            if isinstance(data, dict) and code == 0:
+                if limit is not None and isinstance(data.get("items"), list):
+                    data["items"] = slice_items(data["items"], limit, offset)
+                payload = {
+                    "exit_code": code,
+                    "stdout": fit_show_json(data),
+                    "stderr": clip(stderr),
+                }
+        except ValueError:
+            pass
+        self._send_json(200, payload)
 
     def _wait_response(self, sid, timeout_s):
         deadline = time.monotonic() + timeout_s
@@ -2147,17 +2348,15 @@ class Handler(BaseHTTPRequestHandler):
     def _wait_run_response(self, run, timeout_s):
         sids = run_sids(run)
         if not sids:
-            self._send_json(
-                200,
-                {"run": run, "sessions": [], "timed_out": False},
-            )
+            self._send_json(404, {"error": "run not found"})
             return
         deadline = time.monotonic() + timeout_s
         last_rows = [{"sid": sid, "activity": None} for sid in sids]
-        acp_only = all(resolve_acp_sid(sid) or resolve_cli_sid(sid) for sid in sids)
+        local_only = all(resolve_local_sid(sid) for sid in sids)
+        last_seen = dict.fromkeys(sids, time.monotonic())
         while True:
             rows = []
-            if not acp_only:
+            if not local_only:
                 code, stdout, stderr, timed_out = run_island(
                     ["sessions"], clip_output=False
                 )
@@ -2181,23 +2380,20 @@ class Handler(BaseHTTPRequestHandler):
                         },
                     )
                     return
-            by_sid = {}
-            for row in rows:
-                if isinstance(row, dict) and isinstance(row.get("sid"), str):
-                    by_sid[row.get("sid")] = row
-            for row in acp_session_rows():
-                if isinstance(row, dict) and isinstance(row.get("sid"), str):
-                    by_sid[row.get("sid")] = row
-            for row in cli_session_rows():
-                if isinstance(row, dict) and isinstance(row.get("sid"), str):
-                    by_sid[row.get("sid")] = row
+            rows = rows + local_session_rows(include_archived=True)
             last_rows = []
             all_done = True
             for sid in sids:
-                row = by_sid.get(sid)
-                activity = row.get("activity") if isinstance(row, dict) else None
+                row = match_session_row(rows, sid)
+                activity = row.get("activity") if row is not None else None
+                now = time.monotonic()
+                if row is not None:
+                    last_seen[sid] = now
+                elif now - last_seen[sid] >= WAIT_MISSING_SEC:
+                    # Archived or closed in Island: it will never report done.
+                    activity = "missing"
                 last_rows.append({"sid": sid, "activity": activity})
-                if activity not in WAIT_DONE:
+                if activity not in WAIT_DONE and activity != "missing":
                     all_done = False
             if all_done:
                 self._send_json(
@@ -2214,7 +2410,24 @@ class Handler(BaseHTTPRequestHandler):
                 return
             time.sleep(min(WAIT_POLL_SEC, remaining))
 
+    def _guard(self, route):
+        """Turn an unexpected error into a 500 instead of a dropped connection."""
+        try:
+            route()
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            self.close_connection = True
+        except Exception:
+            sys.stderr.write(traceback.format_exc())
+            if not self.responded:
+                self._send_json(500, {"error": "internal error"})
+
     def do_GET(self):
+        self._guard(self._route_get)
+
+    def do_POST(self):
+        self._guard(self._route_post)
+
+    def _route_get(self):
         parsed = urlparse(self.path)
         path = parsed.path
         qs = parse_qs(parsed.query)
@@ -2240,7 +2453,7 @@ class Handler(BaseHTTPRequestHandler):
             limit_raw = (qs.get("limit") or [""])[0].strip()
             if not limit_raw:
                 limit = 20
-            elif not limit_raw.isdigit():
+            elif not is_uint(limit_raw):
                 self._send_json(400, {"error": "limit must be an integer"})
                 return
             else:
@@ -2260,7 +2473,7 @@ class Handler(BaseHTTPRequestHandler):
             timeout_raw = (qs.get("timeout") or [""])[0].strip()
             if not timeout_raw:
                 timeout_s = 30
-            elif not timeout_raw.isdigit():
+            elif not is_uint(timeout_raw):
                 self._send_json(400, {"error": "timeout must be an integer"})
                 return
             else:
@@ -2268,6 +2481,7 @@ class Handler(BaseHTTPRequestHandler):
                 if timeout_s < 1:
                     self._send_json(400, {"error": "timeout must be >= 1"})
                     return
+                timeout_s = min(timeout_s, WAIT_MAX_SEC)
             self._island_response(
                 ["find", query, "--timeout", str(timeout_s)],
                 timeout=max(TIMEOUT_SEC, timeout_s + 5),
@@ -2282,7 +2496,7 @@ class Handler(BaseHTTPRequestHandler):
             timeout_raw = (qs.get("timeout") or [""])[0].strip()
             if not timeout_raw:
                 timeout_s = WAIT_DEFAULT_SEC
-            elif not timeout_raw.isdigit():
+            elif not is_uint(timeout_raw):
                 self._send_json(400, {"error": "timeout must be an integer"})
                 return
             else:
@@ -2294,6 +2508,8 @@ class Handler(BaseHTTPRequestHandler):
                     timeout_s = WAIT_MAX_SEC
             if run:
                 self._wait_run_response(run, timeout_s)
+                return
+            if self._bad_local_sid(sid):
                 return
             self._wait_response(sid, timeout_s)
             return
@@ -2310,15 +2526,17 @@ class Handler(BaseHTTPRequestHandler):
             limit = None
             offset = 0
             if limit_raw:
-                if not limit_raw.isdigit():
+                if not is_uint(limit_raw):
                     self._send_json(400, {"error": "limit must be an integer"})
                     return
                 limit = int(limit_raw)
             if offset_raw:
-                if not offset_raw.isdigit():
+                if not is_uint(offset_raw):
                     self._send_json(400, {"error": "offset must be an integer"})
                     return
                 offset = int(offset_raw)
+            if self._bad_local_sid(sid):
+                return
             extract = (qs.get("extract") or [""])[0].strip()
             if extract:
                 if extract != "result":
@@ -2326,29 +2544,12 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._show_extract_result(sid)
                 return
-            if offset:
-                self._show_response(
-                    sid,
-                    limit if limit is not None else SHOW_DEFAULT_LIMIT,
-                    offset,
-                )
-                return
-            if resolve_acp_sid(sid) or resolve_cli_sid(sid):
-                self._show_response(
-                    sid,
-                    limit if limit is not None else SHOW_DEFAULT_LIMIT,
-                    0,
-                )
-                return
-            args = ["show", sid]
-            if limit is not None:
-                args.extend(["--limit", str(limit)])
-            self._island_response(args)
+            self._show_response(sid, limit, offset)
             return
         if path == "/tasks":
             args = ["tasks"]
             pending = (qs.get("pending") or [""])[0].strip()
-            if pending in ("1", "true", "yes"):
+            if truthy(pending):
                 args.append("--pending")
             self._island_response(args)
             return
@@ -2356,7 +2557,7 @@ class Handler(BaseHTTPRequestHandler):
             args = ["inbox"]
             limit = (qs.get("limit") or [""])[0].strip()
             if limit:
-                if not limit.isdigit():
+                if not is_uint(limit):
                     self._send_json(400, {"error": "limit must be an integer"})
                     return
                 args.extend(["--limit", limit])
@@ -2365,7 +2566,7 @@ class Handler(BaseHTTPRequestHandler):
 
         self._send_json(404, {"error": "not found"})
 
-    def do_POST(self):
+    def _route_post(self):
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -2420,13 +2621,13 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = start_acp_session(
                     target[4:], text, run, folder
                 )
-                self._send_json(status, payload)
+                self._send_json(status, name_ignored(payload, body))
                 return
             if target.startswith("cli:"):
                 status, payload = start_cli_session(
                     target[4:], text, run, folder
                 )
-                self._send_json(status, payload)
+                self._send_json(status, name_ignored(payload, body))
                 return
             args = ["start", target, text]
             if folder is not None:
@@ -2447,18 +2648,21 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(text, str) or text == "":
                 self._send_json(400, {"error": "text required"})
                 return
-            acp_result = acp_send(sid.strip(), text)
+            sid = sid.strip()
+            if self._bad_local_sid(sid):
+                return
+            acp_result = acp_send(sid, text)
             if acp_result is not None:
                 status, payload = acp_result
                 self._send_json(status, payload)
                 return
-            cli_result = cli_send(sid.strip(), text)
+            cli_result = cli_send(sid, text)
             if cli_result is not None:
                 status, payload = cli_result
                 self._send_json(status, payload)
                 return
             args = ["send", sid, text]
-            if body.get("steer"):
+            if truthy(body.get("steer")):
                 args.append("--steer")
             self._island_response(args)
             return
@@ -2468,6 +2672,13 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(sid, str) or not sid.strip():
                 self._send_json(400, {"error": "sid required"})
                 return
+            if self._bad_local_sid(sid.strip()):
+                return
+            local_result = archive_local(sid.strip())
+            if local_result is not None:
+                status, payload = local_result
+                self._send_json(status, payload)
+                return
             self._island_response(["archive", sid.strip()])
             return
 
@@ -2475,6 +2686,8 @@ class Handler(BaseHTTPRequestHandler):
             sid = body.get("sid")
             if not isinstance(sid, str) or not sid.strip():
                 self._send_json(400, {"error": "sid required"})
+                return
+            if self._bad_local_sid(sid.strip()):
                 return
             if path == "/stop":
                 acp_result = acp_stop(sid.strip())
@@ -2514,14 +2727,28 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(405, {"error": "method not allowed"})
 
 
+def _exit_on_signal(_signum, _frame):
+    raise SystemExit(0)
+
+
 def main():
     ensure_logs_dir()
     ensure_acp_targets_file()
     ensure_cli_targets_file()
-    start_acp_reaper()
+    # Bind first: a second instance must fail before it touches the registry.
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    recover_sessions()
+    start_acp_reaper()
+    signal.signal(signal.SIGTERM, _exit_on_signal)
     sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, PORT))
-    httpd.serve_forever()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        httpd.server_close()
+        stop_all("paihuo stopped")
 
 
 if __name__ == "__main__":

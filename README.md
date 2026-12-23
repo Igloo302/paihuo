@@ -32,11 +32,16 @@ paihuo  (127.0.0.1:8977)
                      registry.json
                      logs/<sid>.md
                      logs/<sid>.stderr.log
+                     workspace/
 ```
 
 `/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，全文写入 `logs/<sid>.md`，registry 只保留结论行。
 
 `/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. A CLI target is a one-shot process: full stdout goes to `logs/<sid>.md`, and the registry keeps only the conclusion line.
+
+ACP 一轮最长 10 分钟；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。
+
+An ACP turn may take 10 minutes. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP and CLI sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`.
 
 ---
 
@@ -54,9 +59,13 @@ KEY=$(cat api-key.txt)
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
 ```
 
-Island 会话需要已安装 Vibe Island CLI。只用 ACP 或 CLI 时，分别配好 `acp-targets.json`、`cli-targets.json`；`/sessions` 仍会调用 Island CLI。
+Island 会话需要已安装 Vibe Island CLI。只用 ACP 或 CLI 时，分别配好 `acp-targets.json`、`cli-targets.json` 即可：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回 ACP 和 CLI 部分，并带 `"island": "missing"`。
 
-Island sessions need the Vibe Island CLI. ACP-only or CLI-only use still needs the matching targets file; `/sessions` still calls the Island CLI.
+Island sessions need the Vibe Island CLI. ACP-only or CLI-only use just needs the matching targets file: without Island, `/sessions`, `/pending` and `/targets` return the ACP and CLI part and add `"island": "missing"`.
+
+用 `npx` 的 ACP 目标首次启动要先下载，可能超过 30 秒的启动时限。先在终端里手动跑一次即可。
+
+ACP targets that use `npx` download on first use, which can exceed the 30-second start limit. Run the command once in a terminal first.
 
 ### launchd（可选 / optional）
 
@@ -135,21 +144,29 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | GET | `/pending` | `attention` 非空的会话 / sessions with non-empty `attention` |
 | GET | `/usage` | Island `usage` |
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
-| GET | `/find?q=&timeout=` | 搜索，`q` 必填 / search, `q` required |
-| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s |
+| GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required |
+| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；`run` 里从 Island 消失超过 15s 的会话记为 `missing` |
 | GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` |
-| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:` |
+| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。ACP / CLI 的 `limit` 按行计 |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里 |
 | POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400 |
-| POST | `/archive` | `sid` |
-| POST | `/stop` | `sid`；ACP / CLI 会结束进程组 |
+| POST | `/archive` | `sid`；ACP / CLI 会结束进程并从列表隐藏，日志保留 |
+| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，状态记为 `done` |
 | POST | `/resume` `/restart` | `sid`；ACP / CLI 会话返回 400 |
 
 `report: true` 时会在任务末尾追加：做完最后一行输出 `RESULT: <一句话结论>`，失败输出 `RESULT: FAIL <原因>`。
 
 When `report` is true, the task text gets a suffix asking the agent to end with `RESULT: <one-line conclusion>` or `RESULT: FAIL <reason>`.
+
+ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`。
+
+If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again.
+
+`stdout` 最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
+
+`stdout` holds at most 6000 characters. `/show` first empties `markdown` (`markdown_truncated`), then drops the oldest items (`truncated`), so the JSON always parses; page with `limit` / `offset`. Other Island output is cut off and the response has `"truncated": true`.
 
 ---
 
@@ -162,6 +179,10 @@ Copy the example and edit it for this machine:
 ```bash
 cp acp-targets.example.json acp-targets.json
 ```
+
+`/start` 不带 `folder` 时，ACP 和 CLI 目标在 `workspace/` 里运行，不会在存放 `api-key.txt` 的目录里运行。
+
+Without `folder`, `/start` runs ACP and CLI targets in `workspace/`, not in the directory that holds `api-key.txt`.
 
 每项字段：`name`、`cmd`、`args`（字符串数组）、`permission`（`work` 或 `readonly`）。相对路径相对于 `paihuo.py` 所在目录解析。`/start` 的 `target` 写成 `acp:mock`、`acp:claude-acp`、`acp:codex-acp`。
 
@@ -204,6 +225,10 @@ paihuo answers ACP `session/request_permission` from the target config. There is
 | `work` | 优先选 `allow_once`，否则 `allow_always`。agent 可按自身能力改文件、跑命令。 / Prefer `allow_once`, else `allow_always`. The agent may edit files and run commands if it can. |
 | `readonly` | 优先选 `reject_once`，否则 `reject_always`。工具权限请求会被拒绝。 / Prefer `reject_once`, else `reject_always`. Tool permission requests are denied. |
 
+`readonly` 不是沙箱：它只拒绝 agent 主动发来的权限请求。agent 不请求就写文件或跑命令时，paihuo 拦不住，所以还要在 agent 自己的设置里限制写入。
+
+`readonly` is not a sandbox. It only denies the permission requests an agent sends. paihuo cannot stop an agent that writes files or runs commands without asking, so restrict writes in the agent's own settings too.
+
 没有匹配选项时，结果为 `cancelled`。Island 目标的权限仍由 Island CLI 自己处理。
 
 If no matching option exists, the outcome is `cancelled`. Island targets keep whatever permission model the Island CLI already uses.
@@ -218,12 +243,26 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - The key lives in `api-key.txt` (mode `0600`). Send `Authorization: Bearer <key>`. Do not commit the key, put it in a plist, or paste it into chat.
 - `registry.json`、`logs/`、运行日志含会话内容，同样不要入仓。
 - `registry.json`, `logs/`, and process logs contain session text. Keep them out of git.
+- ACP agent 和 CLI 以你的用户身份运行，能读到你能读的文件，包括 `api-key.txt`。不信任的不要接入。
+- ACP agents and CLIs run as your user and can read what you can, `api-key.txt` included. Do not connect one you do not trust.
 - Tailscale Serve 只适合作为 Tailnet 内的可选入口。禁止 Funnel，禁止把服务暴露到公网。
 - Tailscale Serve is an optional tailnet-only front. Do not use Funnel, and do not expose the service publicly.
 - `work` 档 ACP 目标能在本机执行写操作。只给信任的 agent 开 `work`。
 - A `work` ACP target can make local writes. Grant `work` only to agents you trust.
 - CLI 目标会按配置执行本机命令。只把信任的 CLI 写进 `cli-targets.json`。
 - A CLI target runs the configured local command. Put only trusted CLIs in `cli-targets.json`.
+
+---
+
+## 测试 / Tests
+
+只用标准库，不需要 Island，也不会启动真实的 agent。
+
+Standard library only. The tests need no Island CLI and start no real agent.
+
+```bash
+python3 -m unittest discover -t . -s tests
+```
 
 ---
 
