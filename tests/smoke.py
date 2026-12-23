@@ -72,7 +72,7 @@ def run(proc, folder, base):
     status, reply = wait_until_up(proc, base)
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
-    counts = {"island": None, "acp": 1, "cli": 0}
+    counts = {"island": None, "acp": 1, "cli": 0, "grokbot": 1, "gemini": 1}
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
     for path, body in (("/sessions", None), ("/start", {})):
@@ -123,6 +123,15 @@ def run(proc, folder, base):
     ok = (reply or {}).get("result") == task
     check("A2A: GetTask returns the same task", ok, (status, reply))
 
+    status, reply = request(
+        base + "/mcp",
+        key,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    tool_names = [t.get("name") for t in ((reply or {}).get("result") or {}).get("tools") or []]
+    ok = status == 200 and tool_names == ["targets", "start", "wait", "show"]
+    check("/mcp lists the four tools", ok, (status, reply))
+
     proc.terminate()
     code = proc.wait(timeout=30)
     check("the server stops cleanly", code == 0, code)
@@ -131,6 +140,10 @@ def run(proc, folder, base):
 def main():
     with tempfile.TemporaryDirectory(prefix="paihuo-smoke-") as folder:
         shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+        for bridge in ("grokbot_desktop.py", "gemini_web.py"):
+            src = os.path.join(ROOT, bridge)
+            if os.path.exists(src):
+                shutil.copy(src, folder)
         shutil.copytree(
             os.path.join(ROOT, "examples"), os.path.join(folder, "examples")
         )

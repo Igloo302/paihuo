@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import hmac
 import io
+import importlib.util
 import json
 import os
 import re
@@ -54,7 +55,7 @@ UINT = re.compile(r"[0-9]{1,4000}")
 ISO_TIME = re.compile(
     r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?"
 )
-LOCAL_SID = re.compile(r"(?:acp|cli)-[0-9a-z-]+")
+LOCAL_SID = re.compile(r"(?:acp|cli|grokbot|gemini)-[0-9a-z-]+")
 CLEANUP_EVERY_SEC = 60 * 60
 DAY_SEC = 24 * 60 * 60
 KEEP_DAYS_MAX = 999999999
@@ -829,7 +830,13 @@ def merge_local_targets_stdout(stdout):
     targets = data.get("targets")
     if not isinstance(targets, list):
         raise ValueError("targets is not a list")
-    data["targets"] = targets + acp_target_rows() + cli_target_rows()
+    data["targets"] = (
+        targets
+        + acp_target_rows()
+        + cli_target_rows()
+        + grokbot_target_rows()
+        + gemini_target_rows()
+    )
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -860,9 +867,32 @@ def is_cli_entry(entry):
     return isinstance(target, str) and target.startswith("cli:")
 
 
+def is_grokbot_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("kind") == "grokbot":
+        return True
+    target = entry.get("target")
+    return isinstance(target, str) and target.startswith("grokbot:")
+
+
+def is_gemini_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("kind") == "gemini":
+        return True
+    target = entry.get("target")
+    return isinstance(target, str) and target.startswith("gemini:")
+
+
 def is_local_entry(entry):
     """A session paihuo runs itself, as opposed to one that lives in Island."""
-    return is_acp_entry(entry) or is_cli_entry(entry)
+    return (
+        is_acp_entry(entry)
+        or is_cli_entry(entry)
+        or is_grokbot_entry(entry)
+        or is_gemini_entry(entry)
+    )
 
 
 def _resolve_sid(sid, wanted):
@@ -884,18 +914,35 @@ def resolve_cli_sid(sid):
     return _resolve_sid(sid, is_cli_entry)
 
 
+def resolve_grokbot_sid(sid):
+    return _resolve_sid(sid, is_grokbot_entry)
+
+
+def resolve_gemini_sid(sid):
+    return _resolve_sid(sid, is_gemini_entry)
+
+
 def resolve_local_sid(sid):
     return _resolve_sid(sid, is_local_entry)
 
 
 def local_sid_error(sid):
-    """Reject an ACP or CLI sid that names no session, or more than one."""
-    if not sid.startswith(("acp-", "cli-")) or resolve_local_sid(sid):
+    """Reject a local sid that names no session, or more than one."""
+    if not sid.startswith(("acp-", "cli-", "grokbot-", "gemini-")) or resolve_local_sid(sid):
         return None
     sessions = load_registry().get("sessions") or {}
     if len(sid) >= 6 and any(key.startswith(sid) for key in sessions):
         return 409, {"error": "ambiguous sid"}
     return 404, {"error": "sid not found"}
+
+
+def bridge_job_state(job):
+    return {
+        "activity": job["activity"],
+        "result": None,
+        "duration_sec": time_spent(job["began"], job["duration"]),
+        "process_exit_code": None,
+    }
 
 
 def live_state(sid):
@@ -906,7 +953,25 @@ def live_state(sid):
         return client.state()
     with CLI_LIVE_LOCK:
         job = CLI_LIVE.get(sid)
-        return cli_job_state(job) if job is not None else None
+        if job is not None:
+            return cli_job_state(job)
+    with GROKBOT_LIVE_LOCK:
+        job = GROKBOT_LIVE.get(sid)
+        if job is not None:
+            return bridge_job_state(job)
+    with GEMINI_LIVE_LOCK:
+        job = GEMINI_LIVE.get(sid)
+        return bridge_job_state(job) if job is not None else None
+
+
+def local_kind(entry):
+    if is_cli_entry(entry):
+        return "cli"
+    if is_grokbot_entry(entry):
+        return "grokbot"
+    if is_gemini_entry(entry):
+        return "gemini"
+    return "acp"
 
 
 def local_state(sid, entry):
@@ -923,7 +988,7 @@ def local_state(sid, entry):
 
 
 def local_row(sid, entry):
-    kind = "cli" if is_cli_entry(entry) else "acp"
+    kind = local_kind(entry)
     preview = entry.get("preview") or ""
     if not isinstance(preview, str):
         preview = str(preview)
@@ -1991,7 +2056,7 @@ def remove_old_sessions(keep_days):
 
 
 def stop_all(reason):
-    """End every ACP session and CLI job, side by side, and start no more.
+    """End every local session or job, side by side, and start no more.
 
     A2A clients that wait for one of them still get their answer.
     """
@@ -2000,8 +2065,14 @@ def stop_all(reason):
         clients = list(ACP_LIVE.values())
     with CLI_LIVE_LOCK:
         jobs = list(CLI_LIVE)
+    with GROKBOT_LIVE_LOCK:
+        grok_jobs = list(GROKBOT_LIVE)
+    with GEMINI_LIVE_LOCK:
+        gemini_jobs = list(GEMINI_LIVE)
     calls = [(client.stop, (reason,)) for client in clients]
     calls += [(stop_cli_job, (sid, reason)) for sid in jobs]
+    calls += [(stop_grokbot_job, (sid, reason)) for sid in grok_jobs]
+    calls += [(stop_gemini_job, (sid, reason)) for sid in gemini_jobs]
     threads = [
         threading.Thread(target=func, args=args, daemon=True) for func, args in calls
     ]
@@ -2248,6 +2319,8 @@ def archive_local(sid):
     if client is not None:
         client.stop()
     stop_cli_job(real)
+    stop_grokbot_job(real)
+    stop_gemini_job(real)
     update_registry_session(real, {"archived": True, "expired": True})
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
@@ -2260,6 +2333,37 @@ CLI_RESULT_MAX = 300
 CLI_NO_EXTRACT = "FAIL extract"
 CLI_LIVE = {}
 CLI_LIVE_LOCK = threading.Lock()
+
+
+def _load_bridge_module(name):
+    path = os.path.join(BASE_DIR, name + ".py")
+    if not os.path.exists(path):
+        return None
+    mod_name = "paihuo_bridge_%s_%s" % (name, uuid.uuid4().hex)
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+grokbot_desktop = _load_bridge_module("grokbot_desktop")
+gemini_web = _load_bridge_module("gemini_web")
+
+GROKBOT_TARGET = "grokbot:desktop"
+GROKBOT_TURN_HARD_SEC = 600
+GROKBOT_MAX_CONCURRENT = 1
+GROKBOT_LIVE = {}
+GROKBOT_LIVE_LOCK = threading.Lock()
+
+GEMINI_TARGET = "gemini:web"
+GEMINI_TURN_HARD_SEC = 600
+GEMINI_MAX_CONCURRENT = 1
+GEMINI_LIVE = {}
+GEMINI_LIVE_LOCK = threading.Lock()
+
+BRIDGE_STOP_WAIT_SEC = 5
 
 
 def resolve_cli_exec_path(value):
@@ -2690,12 +2794,1065 @@ def add_report_suffix(text):
     return text.rstrip() + "\n\n" + REPORT_SUFFIX
 
 
-def name_ignored(payload, body):
-    """Say which /start options only Island understands."""
-    ignored = [key for key in ("model", "effort") if body.get(key)]
+def name_ignored(payload, body, keys=("model", "effort")):
+    """Say which /start options the target does not use."""
+    ignored = [key for key in keys if body.get(key)]
     if "sid" in payload and ignored:
         return dict(payload, ignored=ignored)
     return payload
+
+
+def _new_bridge_job():
+    return {
+        "activity": "processing",
+        "began": time.monotonic(),
+        "duration": None,
+        "stopped": False,
+        "reason": "",
+        "stop_event": threading.Event(),
+        "done": threading.Event(),
+    }
+
+
+def write_bridge_log(sid, text):
+    ensure_logs_dir()
+    path = acp_log_path(sid)
+    tmp = path + ".tmp"
+    with open_private(tmp, os.O_TRUNC) as fh:
+        fh.write(clean_text(text or ""))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def grokbot_target_rows():
+    if grokbot_desktop is None:
+        return []
+    return [
+        {
+            "id": GROKBOT_TARGET,
+            "label": "Grok Bot desktop (experimental)",
+            "agent": "grokbot",
+            "agentKey": "grokbot",
+            "folder": None,
+        }
+    ]
+
+
+def gemini_target_rows():
+    if gemini_web is None:
+        return []
+    return [
+        {
+            "id": GEMINI_TARGET,
+            "label": "Gemini Web via Chrome CDP",
+            "agent": "gemini",
+            "agentKey": "gemini",
+            "folder": None,
+        }
+    ]
+
+
+def _bridge_outcome(stopped, reason, result, timeout_sec, extra_fields, prompt):
+    status = result.get("status") if isinstance(result, dict) else ""
+    text = (result.get("text") or "") if isinstance(result, dict) else ""
+    conclusion = result.get("result") if isinstance(result, dict) else None
+    fields = {"preview": clean_text(prompt or "")[:80]}
+    fields.update(extra_fields)
+    if stopped or status == "stopped":
+        fields.update(
+            {
+                "activity": "failed" if reason else "done",
+                "result": "FAIL " + reason if reason else FAIL_STOPPED,
+            }
+        )
+    elif status == "needs_input":
+        fields.update(
+            {
+                "activity": "waiting_for_input",
+                "result": clean_text(conclusion)
+                if conclusion is not None
+                else "FAIL needs_input",
+            }
+        )
+    elif status == "timeout":
+        fields.update(
+            {
+                "activity": "failed",
+                "result": clean_text(conclusion)
+                if conclusion
+                else ("FAIL timeout after %ss" % timeout_sec),
+            }
+        )
+    elif conclusion is not None:
+        fields.update({"activity": "done", "result": clean_text(conclusion)})
+    elif text.strip():
+        fields.update({"activity": "done", "result": None})
+    else:
+        fields.update({"activity": "failed", "result": CLI_NO_EXTRACT})
+    return text, fields
+
+
+def run_grokbot_job(sid, prompt, bot_query):
+    with GROKBOT_LIVE_LOCK:
+        job = GROKBOT_LIVE[sid]
+    began = job["began"]
+    result = None
+    error = None
+
+    def on_started(info):
+        if not isinstance(info, dict):
+            return
+        bid = info.get("bot_id") or ""
+        if bid:
+            with GROKBOT_LIVE_LOCK:
+                job["bot_id"] = bid
+            try:
+                update_registry_session(
+                    sid, {"bot": info.get("bot") or "", "bot_id": bid}
+                )
+            except OSError:
+                pass
+
+    try:
+        try:
+            result = grokbot_desktop.run_turn(
+                prompt,
+                bot_query=bot_query,
+                timeout=GROKBOT_TURN_HARD_SEC,
+                on_started=on_started,
+                stop_event=job["stop_event"],
+            )
+        except Exception as exc:
+            error = exc
+        job["duration"] = time_spent(began)
+        with GROKBOT_LIVE_LOCK:
+            stopped = job["stopped"]
+            reason = job["reason"]
+        if error is not None:
+            text = ""
+            if stopped:
+                fields = {
+                    "activity": "failed" if reason else "done",
+                    "result": "FAIL " + reason if reason else FAIL_STOPPED,
+                }
+            else:
+                fields = {
+                    "activity": "failed",
+                    "result": "FAIL " + clip(" ".join(str(error).split())),
+                }
+        else:
+            extra_fields = {}
+            if isinstance(result, dict):
+                if result.get("bot"):
+                    extra_fields["bot"] = result["bot"]
+                if result.get("bot_id"):
+                    extra_fields["bot_id"] = result["bot_id"]
+            text, fields = _bridge_outcome(
+                stopped, reason, result, GROKBOT_TURN_HARD_SEC, extra_fields, prompt
+            )
+        try:
+            write_bridge_log(sid, text)
+        except OSError as exc:
+            fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
+        fields["duration_sec"] = job["duration"]
+        fields["process_exit_code"] = None
+        update_registry_session(sid, dict(fields, expired=True, settled=True))
+    except OSError as exc:
+        sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
+    finally:
+        if job["duration"] is None:
+            job["duration"] = time_spent(began)
+        with GROKBOT_LIVE_LOCK:
+            GROKBOT_LIVE.pop(sid, None)
+        job["done"].set()
+
+
+def start_grokbot_session(text, run, bot_query):
+    if grokbot_desktop is None:
+        return 400, {"error": "unknown grokbot target"}
+    sid = "grokbot-" + str(uuid.uuid4())
+    job = _new_bridge_job()
+    job["bot_id"] = None
+    with GROKBOT_LIVE_LOCK:
+        if STOPPING.is_set() or len(GROKBOT_LIVE) >= GROKBOT_MAX_CONCURRENT:
+            return no_slot("grokbot")
+        GROKBOT_LIVE[sid] = job
+    extra = {
+        "kind": "grokbot",
+        "activity": "processing",
+        "result": "",
+        "preview": text[:80],
+        "expired": False,
+    }
+    try:
+        record_dispatch(sid, GROKBOT_TARGET, run, extra=extra)
+    except Exception:
+        with GROKBOT_LIVE_LOCK:
+            GROKBOT_LIVE.pop(sid, None)
+        raise
+    worker = threading.Thread(
+        target=run_grokbot_job, args=(sid, text, bot_query), daemon=True
+    )
+    worker.start()
+    payload = {
+        "exit_code": 0,
+        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
+        "stderr": "",
+        "sid": sid,
+    }
+    if run:
+        payload["run"] = run
+    return 200, payload
+
+
+def grokbot_send(sid, text):
+    real = resolve_grokbot_sid(sid)
+    if real is None:
+        return None
+    if grokbot_desktop is None:
+        return 503, {"error": "grokbot bridge unavailable"}
+    entry = registry_session(real) or {}
+    bot_query = entry.get("bot_id") or entry.get("bot")
+    job = _new_bridge_job()
+    job["bot_id"] = entry.get("bot_id")
+    with GROKBOT_LIVE_LOCK:
+        if real in GROKBOT_LIVE:
+            return 409, {"error": "grokbot turn in progress"}
+        if STOPPING.is_set() or len(GROKBOT_LIVE) >= GROKBOT_MAX_CONCURRENT:
+            return no_slot("grokbot")
+        GROKBOT_LIVE[real] = job
+    try:
+        ensure_logs_dir()
+        with open_private(acp_log_path(real), os.O_TRUNC):
+            pass
+        update_registry_session(
+            real,
+            {
+                "activity": "processing",
+                "expired": False,
+                "result": "",
+                "settled": False,
+                "duration_sec": None,
+            },
+        )
+    except Exception:
+        with GROKBOT_LIVE_LOCK:
+            GROKBOT_LIVE.pop(real, None)
+        raise
+    worker = threading.Thread(
+        target=run_grokbot_job, args=(real, text, bot_query), daemon=True
+    )
+    worker.start()
+    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+
+
+def stop_grokbot_job(sid, reason=""):
+    """End a running Grok Bot turn and wait until its outcome is recorded."""
+    with GROKBOT_LIVE_LOCK:
+        job = GROKBOT_LIVE.get(sid)
+        if job is None:
+            return False
+        job["reason"] = reason
+        job["stopped"] = True
+        job["stop_event"].set()
+        bot_id = job.get("bot_id")
+    if bot_id and grokbot_desktop is not None:
+        try:
+            grokbot_desktop.interrupt(bot_id)
+        except Exception:
+            pass
+    job["done"].wait(BRIDGE_STOP_WAIT_SEC)
+    return True
+
+
+def grokbot_stop(sid):
+    real = resolve_grokbot_sid(sid)
+    if real is None:
+        return None
+    if not stop_grokbot_job(real):
+        settle_entry(real)
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
+def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
+    with GEMINI_LIVE_LOCK:
+        job = GEMINI_LIVE[sid]
+    began = job["began"]
+    result = None
+    error = None
+
+    def on_started(info):
+        if not isinstance(info, dict):
+            return
+        tid = info.get("target_id") or ""
+        if tid:
+            with GEMINI_LIVE_LOCK:
+                job["target_id"] = tid
+            try:
+                update_registry_session(sid, {"target_id": tid})
+            except OSError:
+                pass
+
+    try:
+        try:
+            result = gemini_web.run_turn(
+                prompt,
+                target_id=target_id,
+                tab_url=tab_url,
+                create_new=create_new,
+                timeout=GEMINI_TURN_HARD_SEC,
+                on_started=on_started,
+                stop_event=job["stop_event"],
+            )
+        except Exception as exc:
+            error = exc
+        job["duration"] = time_spent(began)
+        with GEMINI_LIVE_LOCK:
+            stopped = job["stopped"]
+            reason = job["reason"]
+        if error is not None:
+            text = ""
+            if stopped:
+                fields = {
+                    "activity": "failed" if reason else "done",
+                    "result": "FAIL " + reason if reason else FAIL_STOPPED,
+                }
+            else:
+                fields = {
+                    "activity": "failed",
+                    "result": "FAIL " + clip(" ".join(str(error).split())),
+                }
+        else:
+            extra_fields = {}
+            if isinstance(result, dict):
+                if result.get("target_id"):
+                    extra_fields["target_id"] = result["target_id"]
+                if result.get("url"):
+                    extra_fields["tab_url"] = result["url"]
+            text, fields = _bridge_outcome(
+                stopped, reason, result, GEMINI_TURN_HARD_SEC, extra_fields, prompt
+            )
+        try:
+            write_bridge_log(sid, text)
+        except OSError as exc:
+            fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
+        fields["duration_sec"] = job["duration"]
+        fields["process_exit_code"] = None
+        update_registry_session(sid, dict(fields, expired=True, settled=True))
+    except OSError as exc:
+        sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
+    finally:
+        if job["duration"] is None:
+            job["duration"] = time_spent(began)
+        with GEMINI_LIVE_LOCK:
+            GEMINI_LIVE.pop(sid, None)
+        job["done"].set()
+
+
+def start_gemini_session(text, run):
+    if gemini_web is None:
+        return 400, {"error": "unknown gemini target"}
+    sid = "gemini-" + str(uuid.uuid4())
+    job = _new_bridge_job()
+    job["target_id"] = None
+    with GEMINI_LIVE_LOCK:
+        if STOPPING.is_set() or len(GEMINI_LIVE) >= GEMINI_MAX_CONCURRENT:
+            return no_slot("gemini")
+        GEMINI_LIVE[sid] = job
+    extra = {
+        "kind": "gemini",
+        "activity": "processing",
+        "result": "",
+        "preview": text[:80],
+        "expired": False,
+    }
+    try:
+        record_dispatch(sid, GEMINI_TARGET, run, extra=extra)
+    except Exception:
+        with GEMINI_LIVE_LOCK:
+            GEMINI_LIVE.pop(sid, None)
+        raise
+    worker = threading.Thread(
+        target=run_gemini_job, args=(sid, text, None, None, True), daemon=True
+    )
+    worker.start()
+    payload = {
+        "exit_code": 0,
+        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
+        "stderr": "",
+        "sid": sid,
+    }
+    if run:
+        payload["run"] = run
+    return 200, payload
+
+
+def gemini_send(sid, text):
+    real = resolve_gemini_sid(sid)
+    if real is None:
+        return None
+    if gemini_web is None:
+        return 503, {"error": "gemini bridge unavailable"}
+    entry = registry_session(real) or {}
+    target_id = entry.get("target_id")
+    tab_url = entry.get("tab_url")
+    job = _new_bridge_job()
+    job["target_id"] = target_id
+    with GEMINI_LIVE_LOCK:
+        if real in GEMINI_LIVE:
+            return 409, {"error": "gemini turn in progress"}
+        if STOPPING.is_set() or len(GEMINI_LIVE) >= GEMINI_MAX_CONCURRENT:
+            return no_slot("gemini")
+        GEMINI_LIVE[real] = job
+    try:
+        ensure_logs_dir()
+        with open_private(acp_log_path(real), os.O_TRUNC):
+            pass
+        update_registry_session(
+            real,
+            {
+                "activity": "processing",
+                "expired": False,
+                "result": "",
+                "settled": False,
+                "duration_sec": None,
+            },
+        )
+    except Exception:
+        with GEMINI_LIVE_LOCK:
+            GEMINI_LIVE.pop(real, None)
+        raise
+    worker = threading.Thread(
+        target=run_gemini_job, args=(real, text, target_id, tab_url, False), daemon=True
+    )
+    worker.start()
+    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+
+
+def stop_gemini_job(sid, reason=""):
+    """End a running Gemini Web turn and wait until its outcome is recorded."""
+    with GEMINI_LIVE_LOCK:
+        job = GEMINI_LIVE.get(sid)
+        if job is None:
+            return False
+        job["reason"] = reason
+        job["stopped"] = True
+        job["stop_event"].set()
+        target_id = job.get("target_id")
+    if target_id and gemini_web is not None:
+        try:
+            gemini_web.interrupt(target_id)
+        except Exception:
+            pass
+    job["done"].wait(BRIDGE_STOP_WAIT_SEC)
+    return True
+
+
+def gemini_stop(sid):
+    real = resolve_gemini_sid(sid)
+    if real is None:
+        return None
+    if not stop_gemini_job(real):
+        settle_entry(real)
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
+MCP_SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+MCP_DEFAULT_VERSION = "2025-03-26"
+MCP_SERVER_INFO = {"name": "paihuo", "version": VERSION}
+
+MCP_TOOLS = [
+    {
+        "name": "targets",
+        "description": (
+            "List available paihuo execution targets (Vibe Island agents, ACP targets, "
+            "CLI targets, grokbot:desktop, gemini:web) with supported models and reasoning efforts."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "start",
+        "description": (
+            "Start a new agent session on a target with a task prompt. "
+            "Returns the created session id (sid) and initial output."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., grokbot:desktop, gemini:web).",
+                },
+                "text": {
+                    "type": "string",
+                    "description": "Task prompt or instruction to send to the target.",
+                },
+                "folder": {
+                    "type": "string",
+                    "description": "Optional working directory path on the host.",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Optional model identifier. For grokbot:desktop, selects a bot by name or id.",
+                },
+                "effort": {
+                    "type": "string",
+                    "description": "Optional reasoning effort level.",
+                },
+                "run": {
+                    "type": "string",
+                    "description": "Optional run/batch label to group multiple sessions.",
+                },
+                "report": {
+                    "type": "boolean",
+                    "description": "If true, appends a RESULT: line requirement for show(extract='result').",
+                },
+            },
+            "required": ["target", "text"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "wait",
+        "description": (
+            "Wait until a session (sid) or all sessions in a run finish "
+            "(waiting_for_input, done, or failed) or until timeout."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sid": {
+                    "type": "string",
+                    "description": "Session id to wait for (provide sid or run).",
+                },
+                "run": {
+                    "type": "string",
+                    "description": "Run label to wait for all sessions in that run (provide sid or run).",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": "Max seconds to wait (1-600, default 120).",
+                    "minimum": 1,
+                    "maximum": WAIT_MAX_SEC,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "show",
+        "description": (
+            "Read output/transcript of a session, or extract its final RESULT: conclusion line."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "sid": {
+                    "type": "string",
+                    "description": "Session id.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Optional max number of output items to return (0 returns none).",
+                    "minimum": 0,
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "Optional offset from the latest item (default 0).",
+                    "minimum": 0,
+                },
+                "extract": {
+                    "type": "string",
+                    "enum": ["result"],
+                    "description": "Set to 'result' to extract only the final RESULT: line.",
+                },
+            },
+            "required": ["sid"],
+            "additionalProperties": False,
+        },
+    },
+]
+
+
+def _clean_json_strings(value):
+    if isinstance(value, str):
+        return clean_text(value)
+    if isinstance(value, list):
+        return [_clean_json_strings(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            clean_text(k) if isinstance(k, str) else k: _clean_json_strings(v)
+            for k, v in value.items()
+        }
+    return value
+
+
+def _parse_int_arg(value, name, min_val=None, max_val=None):
+    if isinstance(value, bool):
+        return None, "%s must be an integer" % name
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and is_uint(value.strip()):
+        num = int(value.strip())
+    else:
+        return None, "%s must be an integer" % name
+    if min_val is not None and num < min_val:
+        return None, "%s must be >= %d" % (name, min_val)
+    if max_val is not None and num > max_val:
+        num = max_val
+    return num, None
+
+
+def exec_merged(args, empty, merge):
+    """Island rows plus our own; our own do not depend on Island."""
+    nothing = json.dumps(empty)
+    if not island_installed():
+        return 200, {
+            "exit_code": 0,
+            "stdout": merge(nothing),
+            "stderr": "",
+            "island": "missing",
+        }
+    code, stdout, stderr, timed_out = run_island(args, clip_output=False)
+    if timed_out:
+        return 504, {
+            "exit_code": code,
+            "stdout": clip(stdout),
+            "stderr": stderr,
+            "error": "timeout",
+        }
+    payload = {"exit_code": code, "stderr": stderr}
+    try:
+        payload["stdout"] = merge(stdout)
+    except (ValueError, TypeError):
+        payload["stdout"] = merge(nothing)
+        if stdout.strip():
+            note = "unexpected island output: " + stdout
+            payload["stderr"] = clip("\n".join(filter(None, [stderr, note])))
+        payload["island"] = "error"
+    if code != 0:
+        payload["island"] = "error"
+    return 200, payload
+
+
+def exec_targets():
+    return exec_merged(
+        ["start", "--list"],
+        {"targets": []},
+        lambda out: merge_local_targets_stdout(simplify_targets_stdout(out)),
+    )
+
+
+def exec_start(body):
+    if not isinstance(body, dict):
+        return 400, {"error": "JSON object required"}
+    target = body.get("target")
+    text = body.get("text")
+    if not isinstance(target, str) or not target.strip():
+        return 400, {"error": "target required"}
+    if not isinstance(text, str) or text == "":
+        return 400, {"error": "text required"}
+    try:
+        report, run, folder = task_options(body)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    if report:
+        text = add_report_suffix(text)
+    target = target.strip()
+    model = body.get("model")
+    effort = body.get("effort")
+    if model is not None:
+        if not isinstance(model, str) or not model:
+            return 400, {"error": "model must be a string"}
+    if effort is not None:
+        if not isinstance(effort, str) or not effort:
+            return 400, {"error": "effort must be a string"}
+    if target.startswith("acp:"):
+        status, payload = start_acp_session(target[4:], text, run, folder)
+        return status, name_ignored(payload, body)
+    if target.startswith("cli:"):
+        status, payload = start_cli_session(target[4:], text, run, folder)
+        return status, name_ignored(payload, body)
+    if target == GROKBOT_TARGET or target.startswith("grokbot:"):
+        if target != GROKBOT_TARGET:
+            return 400, {"error": "unknown grokbot target"}
+        status, payload = start_grokbot_session(text, run, model)
+        return status, name_ignored(payload, body, ("folder", "effort"))
+    if target == GEMINI_TARGET or target.startswith("gemini:"):
+        if target != GEMINI_TARGET:
+            return 400, {"error": "unknown gemini target"}
+        status, payload = start_gemini_session(text, run)
+        return status, name_ignored(payload, body, ("folder", "model", "effort"))
+    args = ["start", target, text]
+    if folder is not None:
+        args.extend(["--folder", folder])
+    if model is not None:
+        args.extend(["--model", model])
+    if effort is not None:
+        args.extend(["--effort", effort])
+    code, stdout, stderr, timed_out = run_island(args, clip_output=False)
+    payload = clipped_payload(code, stdout, stderr)
+    if timed_out:
+        payload["error"] = "timeout"
+        return 504, payload
+    sid = parse_start_sid(stdout) if code == 0 else None
+    if sid:
+        try:
+            record_dispatch(sid, target, run)
+            payload["sid"] = sid
+            if run:
+                payload["run"] = run
+        except OSError as exc:
+            payload["registry_error"] = clip(str(exc))
+    return 200, payload
+
+
+def exec_wait_sid(sid, timeout_s):
+    problem = local_sid_error(sid)
+    if problem is not None:
+        return problem
+    deadline = time.monotonic() + timeout_s
+    last_sid = sid
+    last_activity = None
+    while True:
+        row, err, detail = lookup_session(sid)
+        if err == "missing":
+            return 404, {"error": "sid not found"}
+        if err == "timeout":
+            return 504, {"error": "timeout", "stderr": detail}
+        if err:
+            return 502, {"error": "sessions failed", "stderr": clip(detail)}
+        last_sid = row.get("sid") or sid
+        last_activity = row.get("activity")
+        if last_activity in WAIT_DONE:
+            return 200, {
+                "sid": last_sid,
+                "activity": last_activity,
+                "timed_out": False,
+                **details(row),
+            }
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 200, {
+                "sid": last_sid,
+                "activity": last_activity,
+                "timed_out": True,
+                **details(row),
+            }
+        time.sleep(min(WAIT_POLL_SEC, remaining))
+
+
+def exec_wait_run(run, timeout_s):
+    sids = run_sids(run)
+    if not sids:
+        return 404, {"error": "run not found"}
+    deadline = time.monotonic() + timeout_s
+    last_rows = [{"sid": sid, "activity": None} for sid in sids]
+    local_only = all(resolve_local_sid(sid) for sid in sids)
+    last_seen = dict.fromkeys(sids, time.monotonic())
+    while True:
+        rows = []
+        if not local_only:
+            code, stdout, stderr, timed_out = run_island(
+                ["sessions"], clip_output=False
+            )
+            if timed_out:
+                return 504, {"error": "timeout", "stderr": stderr}
+            if code != 0:
+                return 502, {
+                    "error": "sessions failed",
+                    "stderr": clip(stderr or stdout),
+                }
+            try:
+                _data, rows = parse_sessions_rows(stdout)
+            except (ValueError, json.JSONDecodeError, TypeError):
+                return 502, {
+                    "error": "sessions failed",
+                    "stderr": "failed to parse sessions",
+                }
+        rows = rows + local_session_rows(include_archived=True)
+        last_rows = []
+        all_done = True
+        for sid in sids:
+            row = match_session_row(rows, sid)
+            activity = row.get("activity") if row is not None else None
+            now = time.monotonic()
+            if row is not None:
+                last_seen[sid] = now
+            elif now - last_seen[sid] >= WAIT_MISSING_SEC:
+                # Archived or closed in Island: it will never report done.
+                activity = "missing"
+            last_rows.append(
+                {"sid": sid, "activity": activity, **details(row or {})}
+            )
+            if activity not in WAIT_DONE and activity != "missing":
+                all_done = False
+        if all_done:
+            return 200, {"run": run, "sessions": last_rows, "timed_out": False}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 200, {"run": run, "sessions": last_rows, "timed_out": True}
+        time.sleep(min(WAIT_POLL_SEC, remaining))
+
+
+def exec_show_extract_result(sid):
+    local_sid = resolve_local_sid(sid)
+    if local_sid:
+        entry = registry_session(local_sid) or {}
+        # The last line of a command that still runs may be half written.
+        # Asked first: if it ends in between, `state` is the finished one.
+        unfinished = is_cli_entry(entry) and live_state(local_sid) is not None
+        state = local_state(local_sid, entry)
+        found = state["result"]
+        if state["activity"] == "processing" and not unfinished:
+            found = extract_result_from_text(read_acp_log(local_sid))
+        return 200, {
+            "exit_code": 0,
+            "found": found is not None,
+            "result": found if found is not None else "",
+            "stderr": "",
+            **details(state),
+        }
+    problem = local_sid_error(sid)
+    if problem is not None:
+        return problem
+    code, stdout, stderr, timed_out = run_island(
+        ["show", sid, "--limit", str(SHOW_EXTRACT_LIMIT)],
+        clip_output=False,
+    )
+    if timed_out:
+        return 504, {
+            "exit_code": code,
+            "stdout": "",
+            "stderr": stderr,
+            "error": "timeout",
+            "found": False,
+            "result": "",
+            **details({}),
+        }
+    found = None
+    if code == 0:
+        try:
+            found = extract_result_from_show(stdout)
+        except (ValueError, json.JSONDecodeError, TypeError, KeyError):
+            found = None
+    return 200, {
+        "exit_code": code,
+        "found": found is not None,
+        "result": found if found is not None else "",
+        "stderr": clip(stderr),
+        **details({}),
+    }
+
+
+def exec_show_response(sid, limit, offset):
+    numbers = details(lookup_local_session_row(sid) or {})
+    local_stdout = local_show_stdout(
+        sid, SHOW_DEFAULT_LIMIT if limit is None else limit, offset
+    )
+    if local_stdout is not None:
+        return 200, {"exit_code": 0, "stdout": local_stdout, "stderr": "", **numbers}
+    problem = local_sid_error(sid)
+    if problem is not None:
+        return problem
+    if offset and limit is None:
+        limit = SHOW_DEFAULT_LIMIT
+    args = ["show", sid]
+    if limit is not None:
+        args.extend(["--limit", str(limit + offset)])
+    code, stdout, stderr, timed_out = run_island(args, clip_output=False)
+    payload = dict(clipped_payload(code, stdout, stderr), **numbers)
+    if timed_out:
+        payload["error"] = "timeout"
+        return 504, payload
+    try:
+        data = json.loads(stdout)
+        if isinstance(data, dict) and code == 0:
+            if limit is not None and isinstance(data.get("items"), list):
+                data["items"] = slice_items(data["items"], limit, offset)
+            payload = {
+                "exit_code": code,
+                "stdout": fit_show_json(data),
+                "stderr": clip(stderr),
+                **numbers,
+            }
+    except ValueError:
+        pass
+    return 200, payload
+
+
+def exec_show(sid, limit=None, offset=0, extract=""):
+    if not isinstance(sid, str) or not sid.strip():
+        return 400, {"error": "sid required"}
+    sid = sid.strip()
+    if extract:
+        if extract != "result":
+            return 400, {"error": "extract must be result"}
+        return exec_show_extract_result(sid)
+    return exec_show_response(sid, limit, offset)
+
+
+def _mcp_error(req_id, code, message, data=None):
+    err = {"code": code, "message": message}
+    if data is not None:
+        err["data"] = data
+    return {"jsonrpc": "2.0", "id": req_id, "error": err}
+
+
+def _mcp_result(req_id, result):
+    return {"jsonrpc": "2.0", "id": req_id, "result": result}
+
+
+def _mcp_tool_result(status, payload, unwrap_stdout=False):
+    is_error = status >= 400
+    if isinstance(payload, dict):
+        if payload.get("error"):
+            is_error = True
+        elif (
+            isinstance(payload.get("exit_code"), int)
+            and payload.get("exit_code") != 0
+        ):
+            is_error = True
+    out = payload
+    if (
+        not is_error
+        and unwrap_stdout
+        and isinstance(payload, dict)
+        and isinstance(payload.get("stdout"), str)
+    ):
+        try:
+            parsed = json.loads(payload["stdout"])
+            if isinstance(parsed, (dict, list)):
+                out = parsed
+        except (ValueError, json.JSONDecodeError, TypeError):
+            pass
+    text = json.dumps(out, ensure_ascii=False)
+    return {
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
+    }
+
+
+def _mcp_call_tool(name, arguments):
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        return None, (-32602, "arguments must be an object")
+
+    if name == "targets":
+        status, payload = exec_targets()
+        return _mcp_tool_result(status, payload, unwrap_stdout=True), None
+
+    if name == "start":
+        status, payload = exec_start(arguments)
+        return _mcp_tool_result(status, payload, unwrap_stdout=False), None
+
+    if name == "wait":
+        sid = arguments.get("sid")
+        run = arguments.get("run")
+        sid = sid.strip() if isinstance(sid, str) else ""
+        run = run.strip() if isinstance(run, str) else ""
+        if not sid and not run:
+            return _mcp_tool_result(400, {"error": "sid or run required"}), None
+        timeout_raw = arguments.get("timeout")
+        if timeout_raw is None or timeout_raw == "":
+            timeout_s = WAIT_DEFAULT_SEC
+        else:
+            timeout_s, err = _parse_int_arg(
+                timeout_raw, "timeout", min_val=1, max_val=WAIT_MAX_SEC
+            )
+            if err:
+                return _mcp_tool_result(400, {"error": err}), None
+        if run:
+            status, payload = exec_wait_run(run, timeout_s)
+        else:
+            status, payload = exec_wait_sid(sid, timeout_s)
+        return _mcp_tool_result(status, payload, unwrap_stdout=False), None
+
+    if name == "show":
+        sid = arguments.get("sid")
+        if not isinstance(sid, str) or not sid.strip():
+            return _mcp_tool_result(400, {"error": "sid required"}), None
+        limit_raw = arguments.get("limit")
+        offset_raw = arguments.get("offset")
+        extract_raw = arguments.get("extract")
+        limit = None
+        offset = 0
+        extract = ""
+        if limit_raw is not None and limit_raw != "":
+            limit, err = _parse_int_arg(limit_raw, "limit", min_val=0)
+            if err:
+                return _mcp_tool_result(400, {"error": err}), None
+        if offset_raw is not None and offset_raw != "":
+            offset, err = _parse_int_arg(offset_raw, "offset", min_val=0)
+            if err:
+                return _mcp_tool_result(400, {"error": err}), None
+        if extract_raw is not None:
+            if not isinstance(extract_raw, str):
+                return _mcp_tool_result(400, {"error": "extract must be result"}), None
+            extract = extract_raw.strip()
+        status, payload = exec_show(sid, limit=limit, offset=offset, extract=extract)
+        return _mcp_tool_result(status, payload, unwrap_stdout=(not extract)), None
+
+    return None, (-32602, "Unknown tool: %s" % name)
+
+
+def handle_mcp_message(msg):
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+        return _mcp_error(None, -32600, "Invalid Request")
+    has_id = "id" in msg
+    req_id = msg.get("id")
+    method = msg.get("method")
+    if not isinstance(method, str):
+        return _mcp_error(req_id if has_id else None, -32600, "Invalid Request")
+    params = msg.get("params")
+    if params is None:
+        params = {}
+
+    if not has_id:
+        return None
+
+    if method == "initialize":
+        client_ver = (
+            params.get("protocolVersion") if isinstance(params, dict) else None
+        )
+        protocol_ver = (
+            client_ver
+            if isinstance(client_ver, str) and client_ver in MCP_SUPPORTED_VERSIONS
+            else MCP_DEFAULT_VERSION
+        )
+        return _mcp_result(
+            req_id,
+            {
+                "protocolVersion": protocol_ver,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": MCP_SERVER_INFO,
+            },
+        )
+
+    if method == "ping":
+        return _mcp_result(req_id, {})
+
+    if method == "tools/list":
+        return _mcp_result(req_id, {"tools": MCP_TOOLS})
+
+    if method == "tools/call":
+        if not isinstance(params, dict):
+            return _mcp_error(req_id, -32602, "Invalid params")
+        tool_name = params.get("name")
+        if not isinstance(tool_name, str) or not tool_name:
+            return _mcp_error(req_id, -32602, "Tool name required")
+        result, err = _mcp_call_tool(tool_name, params.get("arguments"))
+        if err is not None:
+            return _mcp_error(req_id, err[0], err[1])
+        return _mcp_result(req_id, result)
+
+    return _mcp_error(req_id, -32601, "Method not found: %s" % method)
 
 
 def ask_island_health():
@@ -2758,6 +3915,8 @@ def health_payload():
             "island": count,
             "acp": count_targets(ACP_TARGETS_PATH, load_acp_targets),
             "cli": count_targets(CLI_TARGETS_PATH, load_cli_targets),
+            "grokbot": len(grokbot_target_rows()),
+            "gemini": len(gemini_target_rows()),
         },
         "island": state,
     }
@@ -3426,14 +4585,15 @@ class Handler(BaseHTTPRequestHandler):
     def _send(self, status, body, content_type, headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
-        length = {"Content-Length": str(len(body))}
+        length = {} if status == 204 else {"Content-Length": str(len(body))}
         self._send_head(status, content_type, dict(length, **(headers or {})))
         self.wfile.write(body)
 
     def _send_head(self, status, content_type, headers):
         self.responded = True
         self.send_response(status)
-        self.send_header("Content-Type", content_type)
+        if content_type:
+            self.send_header("Content-Type", content_type)
         for name, value in dict({"Cache-Control": "no-store"}, **headers).items():
             self.send_header(name, value)
         self.end_headers()
@@ -3500,43 +4660,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200, payload)
 
     def _merged_response(self, args, empty, merge):
-        """Island rows plus our own; our own do not depend on Island."""
-        nothing = json.dumps(empty)
-        if not island_installed():
-            self._send_json(
-                200,
-                {
-                    "exit_code": 0,
-                    "stdout": merge(nothing),
-                    "stderr": "",
-                    "island": "missing",
-                },
-            )
-            return
-        code, stdout, stderr, timed_out = run_island(args, clip_output=False)
-        if timed_out:
-            self._send_json(
-                504,
-                {
-                    "exit_code": code,
-                    "stdout": clip(stdout),
-                    "stderr": stderr,
-                    "error": "timeout",
-                },
-            )
-            return
-        payload = {"exit_code": code, "stderr": stderr}
-        try:
-            payload["stdout"] = merge(stdout)
-        except (ValueError, TypeError):
-            payload["stdout"] = merge(nothing)
-            if stdout.strip():
-                note = "unexpected island output: " + stdout
-                payload["stderr"] = clip("\n".join(filter(None, [stderr, note])))
-            payload["island"] = "error"
-        if code != 0:
-            payload["island"] = "error"
-        self._send_json(200, payload)
+        status, payload = exec_merged(args, empty, merge)
+        self._send_json(status, payload)
 
     def _sessions_response(self):
         self._merged_response(
@@ -3555,11 +4680,8 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def _targets_response(self):
-        self._merged_response(
-            ["start", "--list"],
-            {"targets": []},
-            lambda out: merge_local_targets_stdout(simplify_targets_stdout(out)),
-        )
+        status, payload = exec_targets()
+        self._send_json(status, payload)
 
     def _bad_local_sid(self, sid):
         """Answer for a local sid that cannot be used, instead of asking Island."""
@@ -3570,211 +4692,65 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _show_extract_result(self, sid):
-        local_sid = resolve_local_sid(sid)
-        if local_sid:
-            entry = registry_session(local_sid) or {}
-            # The last line of a command that still runs may be half written.
-            # Asked first: if it ends in between, `state` is the finished one.
-            unfinished = is_cli_entry(entry) and live_state(local_sid) is not None
-            state = local_state(local_sid, entry)
-            found = state["result"]
-            if state["activity"] == "processing" and not unfinished:
-                found = extract_result_from_text(read_acp_log(local_sid))
-            self._send_json(
-                200,
-                {
-                    "exit_code": 0,
-                    "found": found is not None,
-                    "result": found if found is not None else "",
-                    "stderr": "",
-                    **details(state),
-                },
-            )
-            return
-        if self._bad_local_sid(sid):  # It was cleaned up just now.
-            return
-        code, stdout, stderr, timed_out = run_island(
-            ["show", sid, "--limit", str(SHOW_EXTRACT_LIMIT)],
-            clip_output=False,
-        )
-        if timed_out:
-            self._send_json(
-                504,
-                {
-                    "exit_code": code,
-                    "stdout": "",
-                    "stderr": stderr,
-                    "error": "timeout",
-                    "found": False,
-                    "result": "",
-                    **details({}),
-                },
-            )
-            return
-        found = None
-        if code == 0:
-            try:
-                found = extract_result_from_show(stdout)
-            except (ValueError, json.JSONDecodeError, TypeError, KeyError):
-                found = None
-        self._send_json(
-            200,
-            {
-                "exit_code": code,
-                "found": found is not None,
-                "result": found if found is not None else "",
-                "stderr": clip(stderr),
-                **details({}),
-            },
-        )
+        status, payload = exec_show_extract_result(sid)
+        self._send_json(status, payload)
 
     def _show_response(self, sid, limit, offset):
-        numbers = details(lookup_local_session_row(sid) or {})
-        local_stdout = local_show_stdout(
-            sid, SHOW_DEFAULT_LIMIT if limit is None else limit, offset
-        )
-        if local_stdout is not None:
-            self._send_json(
-                200,
-                {"exit_code": 0, "stdout": local_stdout, "stderr": "", **numbers},
-            )
-            return
-        if self._bad_local_sid(sid):  # It was cleaned up just now.
-            return
-        if offset and limit is None:
-            limit = SHOW_DEFAULT_LIMIT
-        args = ["show", sid]
-        if limit is not None:
-            args.extend(["--limit", str(limit + offset)])
-        code, stdout, stderr, timed_out = run_island(args, clip_output=False)
-        payload = dict(clipped_payload(code, stdout, stderr), **numbers)
-        if timed_out:
-            payload["error"] = "timeout"
-            self._send_json(504, payload)
-            return
-        try:
-            data = json.loads(stdout)
-            if isinstance(data, dict) and code == 0:
-                if limit is not None and isinstance(data.get("items"), list):
-                    data["items"] = slice_items(data["items"], limit, offset)
-                payload = {
-                    "exit_code": code,
-                    "stdout": fit_show_json(data),
-                    "stderr": clip(stderr),
-                    **numbers,
-                }
-        except ValueError:
-            pass
-        self._send_json(200, payload)
+        status, payload = exec_show_response(sid, limit, offset)
+        self._send_json(status, payload)
 
     def _wait_response(self, sid, timeout_s):
-        deadline = time.monotonic() + timeout_s
-        last_sid = sid
-        last_activity = None
-        while True:
-            row, err, detail = lookup_session(sid)
-            if err == "missing":
-                self._send_json(404, {"error": "sid not found"})
-                return
-            if err == "timeout":
-                self._send_json(504, {"error": "timeout", "stderr": detail})
-                return
-            if err:
-                self._send_json(502, {"error": "sessions failed", "stderr": clip(detail)})
-                return
-            last_sid = row.get("sid") or sid
-            last_activity = row.get("activity")
-            if last_activity in WAIT_DONE:
-                self._send_json(
-                    200,
-                    {
-                        "sid": last_sid,
-                        "activity": last_activity,
-                        "timed_out": False,
-                        **details(row),
-                    },
-                )
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                self._send_json(
-                    200,
-                    {
-                        "sid": last_sid,
-                        "activity": last_activity,
-                        "timed_out": True,
-                        **details(row),
-                    },
-                )
-                return
-            time.sleep(min(WAIT_POLL_SEC, remaining))
+        status, payload = exec_wait_sid(sid, timeout_s)
+        self._send_json(status, payload)
 
     def _wait_run_response(self, run, timeout_s):
-        sids = run_sids(run)
-        if not sids:
-            self._send_json(404, {"error": "run not found"})
+        status, payload = exec_wait_run(run, timeout_s)
+        self._send_json(status, payload)
+
+    def _handle_mcp_post(self):
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self._send_json(400, _mcp_error(None, -32700, "Invalid Content-Length"))
             return
-        deadline = time.monotonic() + timeout_s
-        last_rows = [{"sid": sid, "activity": None} for sid in sids]
-        local_only = all(resolve_local_sid(sid) for sid in sids)
-        last_seen = dict.fromkeys(sids, time.monotonic())
-        while True:
-            rows = []
-            if not local_only:
-                code, stdout, stderr, timed_out = run_island(
-                    ["sessions"], clip_output=False
-                )
-                if timed_out:
-                    self._send_json(504, {"error": "timeout", "stderr": stderr})
-                    return
-                if code != 0:
-                    self._send_json(
-                        502,
-                        {"error": "sessions failed", "stderr": clip(stderr or stdout)},
-                    )
-                    return
-                try:
-                    _data, rows = parse_sessions_rows(stdout)
-                except (ValueError, json.JSONDecodeError, TypeError):
-                    self._send_json(
-                        502,
-                        {
-                            "error": "sessions failed",
-                            "stderr": "failed to parse sessions",
-                        },
-                    )
-                    return
-            rows = rows + local_session_rows(include_archived=True)
-            last_rows = []
-            all_done = True
-            for sid in sids:
-                row = match_session_row(rows, sid)
-                activity = row.get("activity") if row is not None else None
-                now = time.monotonic()
-                if row is not None:
-                    last_seen[sid] = now
-                elif now - last_seen[sid] >= WAIT_MISSING_SEC:
-                    # Archived or closed in Island: it will never report done.
-                    activity = "missing"
-                last_rows.append(
-                    {"sid": sid, "activity": activity, **details(row or {})}
-                )
-                if activity not in WAIT_DONE and activity != "missing":
-                    all_done = False
-            if all_done:
-                self._send_json(
-                    200,
-                    {"run": run, "sessions": last_rows, "timed_out": False},
-                )
+        if length <= 0:
+            self._send_json(400, _mcp_error(None, -32700, "Empty body"))
+            return
+        if length > 1_000_000:
+            self._send_json(413, _mcp_error(None, -32600, "Body too large"))
+            return
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            self._send_json(400, _mcp_error(None, -32700, "Parse error"))
+            return
+        data = _clean_json_strings(data)
+
+        if isinstance(data, list):
+            if not data:
+                self._send_json(400, _mcp_error(None, -32600, "Invalid Request"))
                 return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                self._send_json(
-                    200,
-                    {"run": run, "sessions": last_rows, "timed_out": True},
-                )
+            responses = []
+            for item in data:
+                resp = handle_mcp_message(item)
+                if resp is not None:
+                    responses.append(resp)
+            if not responses:
+                self._send(202, b"", None)
                 return
-            time.sleep(min(WAIT_POLL_SEC, remaining))
+            self._send_json(200, responses)
+            return
+
+        if not isinstance(data, dict):
+            self._send_json(400, _mcp_error(None, -32600, "Invalid Request"))
+            return
+
+        resp = handle_mcp_message(data)
+        if resp is None:
+            self._send(202, b"", None)
+            return
+        self._send_json(200, resp)
 
     def _a2a_card_response(self, path):
         """The public description of one target."""
@@ -3892,6 +4868,14 @@ class Handler(BaseHTTPRequestHandler):
 
         if not self._authorized():
             self._unauthorized()
+            return
+
+        if path in ("/mcp", "/mcp/"):
+            self._send_json(
+                405,
+                {"error": "SSE stream not supported on GET; use POST /mcp"},
+                headers={"Allow": "POST, DELETE"},
+            )
             return
 
         if path == "/sessions":
@@ -4032,6 +5016,10 @@ class Handler(BaseHTTPRequestHandler):
             self._unauthorized()
             return
 
+        if path in ("/mcp", "/mcp/"):
+            self._handle_mcp_post()
+            return
+
         try:
             body = self._read_json()
         except (ValueError, json.JSONDecodeError):
@@ -4039,52 +5027,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/start":
-            target = body.get("target")
-            text = body.get("text")
-            if not isinstance(target, str) or not target.strip():
-                self._send_json(400, {"error": "target required"})
-                return
-            if not isinstance(text, str) or text == "":
-                self._send_json(400, {"error": "text required"})
-                return
-            try:
-                report, run, folder = task_options(body)
-            except ValueError as exc:
-                self._send_json(400, {"error": str(exc)})
-                return
-            if report:
-                text = add_report_suffix(text)
-            target = target.strip()
-            model = body.get("model")
-            effort = body.get("effort")
-            if model is not None:
-                if not isinstance(model, str) or not model:
-                    self._send_json(400, {"error": "model must be a string"})
-                    return
-            if effort is not None:
-                if not isinstance(effort, str) or not effort:
-                    self._send_json(400, {"error": "effort must be a string"})
-                    return
-            if target.startswith("acp:"):
-                status, payload = start_acp_session(
-                    target[4:], text, run, folder
-                )
-                self._send_json(status, name_ignored(payload, body))
-                return
-            if target.startswith("cli:"):
-                status, payload = start_cli_session(
-                    target[4:], text, run, folder
-                )
-                self._send_json(status, name_ignored(payload, body))
-                return
-            args = ["start", target, text]
-            if folder is not None:
-                args.extend(["--folder", folder])
-            if model is not None:
-                args.extend(["--model", model])
-            if effort is not None:
-                args.extend(["--effort", effort])
-            self._start_response(args, target, run)
+            status, payload = exec_start(body)
+            self._send_json(status, payload)
             return
 
         if path == "/send":
@@ -4107,6 +5051,16 @@ class Handler(BaseHTTPRequestHandler):
             cli_result = cli_send(sid, text)
             if cli_result is not None:
                 status, payload = cli_result
+                self._send_json(status, payload)
+                return
+            grok_result = grokbot_send(sid, text)
+            if grok_result is not None:
+                status, payload = grok_result
+                self._send_json(status, payload)
+                return
+            gemini_result = gemini_send(sid, text)
+            if gemini_result is not None:
+                status, payload = gemini_result
                 self._send_json(status, payload)
                 return
             args = ["send", sid, text]
@@ -4135,26 +5089,43 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(sid, str) or not sid.strip():
                 self._send_json(400, {"error": "sid required"})
                 return
-            if self._bad_local_sid(sid.strip()):
+            sid = sid.strip()
+            if self._bad_local_sid(sid):
                 return
             if path == "/stop":
-                acp_result = acp_stop(sid.strip())
+                acp_result = acp_stop(sid)
                 if acp_result is not None:
                     status, payload = acp_result
                     self._send_json(status, payload)
                     return
-                cli_result = cli_stop(sid.strip())
+                cli_result = cli_stop(sid)
                 if cli_result is not None:
                     status, payload = cli_result
                     self._send_json(status, payload)
                     return
-            elif resolve_acp_sid(sid.strip()):
+                grok_result = grokbot_stop(sid)
+                if grok_result is not None:
+                    status, payload = grok_result
+                    self._send_json(status, payload)
+                    return
+                gemini_result = gemini_stop(sid)
+                if gemini_result is not None:
+                    status, payload = gemini_result
+                    self._send_json(status, payload)
+                    return
+            elif resolve_acp_sid(sid):
                 self._send_json(400, {"error": "acp session cannot resume or restart"})
                 return
-            elif resolve_cli_sid(sid.strip()):
+            elif resolve_cli_sid(sid):
                 self._send_json(400, {"error": "cli session cannot resume or restart"})
                 return
-            self._island_response([path[1:], sid.strip()])
+            elif resolve_grokbot_sid(sid):
+                self._send_json(400, {"error": "grokbot session cannot resume or restart"})
+                return
+            elif resolve_gemini_sid(sid):
+                self._send_json(400, {"error": "gemini session cannot resume or restart"})
+                return
+            self._island_response([path[1:], sid])
             return
 
         self._send_json(404, {"error": "not found"})
@@ -4163,6 +5134,16 @@ class Handler(BaseHTTPRequestHandler):
         self._method_not_allowed()
 
     def do_DELETE(self):
+        self._guard(self._route_delete)
+
+    def _route_delete(self):
+        path = urlparse(self.path).path
+        if path in ("/mcp", "/mcp/"):
+            if not self._authorized():
+                self._unauthorized()
+                return
+            self._send(204, b"", None)
+            return
         self._method_not_allowed()
 
     def do_PATCH(self):
