@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Minimal local HTTP wrapper around the Vibe Island CLI, ACP agents, and headless CLIs."""
+"""Minimal local HTTP wrapper around the Vibe Island CLI and ACP, CLI and A2A agents."""
 
 from __future__ import annotations
 
 import fcntl
 import hashlib
 import hmac
+import http.client
 import io
 import importlib.util
+import ipaddress
 import json
 import os
 import re
@@ -15,6 +17,7 @@ import secrets
 import select
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -23,7 +26,7 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse, urlsplit
 
 VERSION = "0.1.0"
 HOST = "127.0.0.1"
@@ -32,6 +35,7 @@ ISLAND = os.path.expanduser("~/.vibe-island/bin/island")
 TIMEOUT_SEC = 60
 MAX_CHARS = 6000
 BODY_MAX = 1_000_000
+DIGITS_MAX = 4000  # Of one number in JSON from outside.
 JSON_TYPE = "application/json; charset=utf-8"
 SHOW_DEFAULT_LIMIT = 20
 WAIT_DEFAULT_SEC = 120
@@ -55,7 +59,7 @@ UINT = re.compile(r"[0-9]{1,4000}")
 ISO_TIME = re.compile(
     r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?"
 )
-LOCAL_SID = re.compile(r"(?:acp|cli|grokbot|gemini)-[0-9a-z-]+")
+LOCAL_SID = re.compile(r"(?:acp|cli|a2a|grokbot|gemini)-[0-9a-z-]+")
 CLEANUP_EVERY_SEC = 60 * 60
 DAY_SEC = 24 * 60 * 60
 KEEP_DAYS_MAX = 999999999
@@ -64,6 +68,7 @@ UNRECORDED = []  # (sid, fields) of each turn whose end is not in registry.json 
 LOCK_PATH = os.path.join(BASE_DIR, "paihuo.lock")
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
 CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
+A2A_TARGETS_PATH = os.path.join(BASE_DIR, "a2a-targets.json")
 TARGET_TIMEOUT_MAX_SEC = 86400
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 WORKSPACE_DIR = os.path.join(BASE_DIR, "workspace")
@@ -184,6 +189,15 @@ def island_installed():
     return os.path.exists(ISLAND)
 
 
+def child_env():
+    """The environment for what paihuo starts: without the tokens of A2A targets.
+
+    A local agent may print its environment, and that would end up in its log.
+    """
+    tokens = [item.get("token_env") for item in read_a2a_entries()]
+    return {name: value for name, value in os.environ.items() if name not in tokens}
+
+
 def run_in_own_group(cmd, timeout, **options):
     """subprocess.run(), but a timeout also ends what the command has started."""
     with subprocess.Popen(
@@ -207,6 +221,7 @@ def run_in_own_group(cmd, timeout, **options):
 def run_island(args, timeout=TIMEOUT_SEC, clip_output=True, own_group=False):
     cmd = [ISLAND, "--json"] + list(args)
     options = {"encoding": "utf-8", "errors": "replace", "shell": False}
+    options["env"] = child_env()
     try:
         if own_group:
             proc = run_in_own_group(cmd, timeout, **options)
@@ -739,15 +754,15 @@ def ensure_logs_dir():
         pass
 
 
-def ensure_acp_targets_file():
-    if os.path.exists(ACP_TARGETS_PATH):
+def ensure_targets_file(path):
+    if os.path.exists(path):
         return
-    tmp_path = ACP_TARGETS_PATH + ".tmp"
+    tmp_path = path + ".tmp"
     with open_private(tmp_path, os.O_TRUNC) as fh:
         fh.write("[]\n")
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp_path, ACP_TARGETS_PATH)
+    os.replace(tmp_path, path)
 
 
 def parse_target_timeout(value, default):
@@ -760,7 +775,7 @@ def parse_target_timeout(value, default):
 
 
 def load_acp_targets():
-    ensure_acp_targets_file()
+    ensure_targets_file(ACP_TARGETS_PATH)
     try:
         with open(ACP_TARGETS_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -808,19 +823,17 @@ def find_acp_target(name):
     return None
 
 
-def acp_target_rows():
-    rows = []
-    for item in load_acp_targets():
-        rows.append(
-            {
-                "id": "acp:" + item["name"],
-                "label": item["name"],
-                "agent": "acp",
-                "agentKey": "acp",
-                "folder": None,
-            }
-        )
-    return rows
+def target_rows(kind, items):
+    return [
+        {
+            "id": kind + ":" + item["name"],
+            "label": item["name"],
+            "agent": kind,
+            "agentKey": kind,
+            "folder": None,
+        }
+        for item in items
+    ]
 
 
 def merge_local_targets_stdout(stdout):
@@ -832,8 +845,9 @@ def merge_local_targets_stdout(stdout):
         raise ValueError("targets is not a list")
     data["targets"] = (
         targets
-        + acp_target_rows()
-        + cli_target_rows()
+        + target_rows("acp", load_acp_targets())
+        + target_rows("cli", load_cli_targets())
+        + target_rows("a2a", load_a2a_targets())
         + grokbot_target_rows()
         + gemini_target_rows()
     )
@@ -885,11 +899,17 @@ def is_gemini_entry(entry):
     return isinstance(target, str) and target.startswith("gemini:")
 
 
+def is_a2a_entry(entry):
+    """A session with a remote agent, not one that a remote agent began here."""
+    return isinstance(entry, dict) and entry.get("kind") == "a2a"
+
+
 def is_local_entry(entry):
     """A session paihuo runs itself, as opposed to one that lives in Island."""
     return (
         is_acp_entry(entry)
         or is_cli_entry(entry)
+        or is_a2a_entry(entry)
         or is_grokbot_entry(entry)
         or is_gemini_entry(entry)
     )
@@ -922,13 +942,18 @@ def resolve_gemini_sid(sid):
     return _resolve_sid(sid, is_gemini_entry)
 
 
+def resolve_a2a_sid(sid):
+    return _resolve_sid(sid, is_a2a_entry)
+
+
 def resolve_local_sid(sid):
     return _resolve_sid(sid, is_local_entry)
 
 
 def local_sid_error(sid):
     """Reject a local sid that names no session, or more than one."""
-    if not sid.startswith(("acp-", "cli-", "grokbot-", "gemini-")) or resolve_local_sid(sid):
+    local = ("acp-", "cli-", "a2a-", "grokbot-", "gemini-")
+    if not sid.startswith(local) or resolve_local_sid(sid):
         return None
     sessions = load_registry().get("sessions") or {}
     if len(sid) >= 6 and any(key.startswith(sid) for key in sessions):
@@ -946,9 +971,10 @@ def bridge_job_state(job):
 
 
 def live_state(sid):
-    """What a session with a live process is doing, or None without one."""
+    """What a session with a live process or turn is doing, or None without one."""
     with ACP_LIVE_LOCK:
         client = ACP_LIVE.get(sid)
+    client = client or live_remote(sid)
     if client is not None:
         return client.state()
     with CLI_LIVE_LOCK:
@@ -967,6 +993,8 @@ def live_state(sid):
 def local_kind(entry):
     if is_cli_entry(entry):
         return "cli"
+    if is_a2a_entry(entry):
+        return "a2a"
     if is_grokbot_entry(entry):
         return "grokbot"
     if is_gemini_entry(entry):
@@ -975,7 +1003,7 @@ def local_kind(entry):
 
 
 def local_state(sid, entry):
-    """activity, result and details; the result is None as long as there is none."""
+    """activity, result, details and maybe attention; no result yet is None."""
     state = live_state(sid)
     if state is not None:
         return state
@@ -984,7 +1012,8 @@ def local_state(sid, entry):
         entry = registry_session(sid) or entry
     activity = entry.get("activity") or "done"
     result = conclusion(sid, entry) if activity != "processing" else None
-    return dict(details(entry), activity=activity, result=result)
+    attention = entry.get("attention")
+    return dict(details(entry), activity=activity, result=result, attention=attention)
 
 
 def local_row(sid, entry):
@@ -998,7 +1027,7 @@ def local_row(sid, entry):
         "sid": sid,
         "agent": entry.get("target") or kind,
         "activity": state["activity"],
-        "attention": "",
+        "attention": state.get("attention") or "",
         "project": os.path.basename(folder.rstrip("/")),
         "preview": {"user": preview[:80]},
         "createdAt": entry.get("at"),
@@ -1260,6 +1289,7 @@ class AcpClient(object):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=self.cwd,
+                env=child_env(),
                 start_new_session=True,
                 bufsize=0,
             )
@@ -1938,19 +1968,20 @@ def start_acp_reaper(keep_days):
 
 
 def recover_sessions():
-    """Settle sessions whose process went away with the previous paihuo."""
+    """Settle sessions whose process or turn went away with the previous paihuo."""
 
     def mutate(data):
         for sid, entry in data["sessions"].items():
             if not is_local_entry(entry):
                 continue
             if not entry.get("expired"):
-                entry["expired"] = True
+                # A conversation with a remote agent has no process here to lose.
+                entry["expired"] = not is_a2a_entry(entry)
                 if entry.get("activity") == "processing":
                     entry["activity"] = "failed"
                     entry["result"] = "FAIL paihuo restarted"
                     track_a2a_turn(sid, entry)
-                elif entry.get("activity") != "failed":
+                elif entry["expired"] and entry.get("activity") != "failed":
                     entry["activity"] = "done"
             if not entry.get("settled"):
                 # Cut off just now, or left by a version that did not settle it.
@@ -1972,14 +2003,15 @@ def read_keep_days():
 
 
 def is_over(sid, entry):
-    """A finished ACP or CLI session that nothing will write to again.
+    """A finished session of our own that nothing will write to again.
 
-    Its sid becomes a file name, so it has to look like one paihuo made.
+    One with a remote agent never expires by itself. The sid becomes a file name,
+    so it has to look like one paihuo made.
     """
     return (
         LOCAL_SID.fullmatch(sid) is not None
         and is_local_entry(entry)
-        and bool(entry.get("expired"))
+        and (bool(entry.get("expired")) or is_a2a_entry(entry))
         and live_state(sid) is None
     )
 
@@ -2034,6 +2066,28 @@ def forget_sessions(sids):
     with_registry(mutate)
 
 
+def claim_conversations(sids, oldest):
+    """Those of the A2A sessions that may be removed. They take no more messages.
+
+    One that was idle a moment ago may have got a message since.
+    """
+
+    def mutate(data):
+        claimed = set()
+        for sid in sids:
+            entry = data["sessions"].get(sid)
+            if entry and live_remote(sid) is None and last_activity(sid, entry) < oldest:
+                entry["expired"] = True
+                claimed.add(sid)
+        return claimed
+
+    try:
+        return with_registry(mutate) if sids else set()
+    except OSError as exc:
+        sys.stderr.write("cannot expire old sessions: %s\n" % exc)
+        return set()
+
+
 def remove_old_sessions(keep_days):
     """Remove finished sessions without activity in the last keep_days days.
 
@@ -2041,12 +2095,14 @@ def remove_old_sessions(keep_days):
     the next pass removes it; the other way round nothing would find the logs.
     """
     oldest = time.time() - keep_days * DAY_SEC
-    old = [
-        (sid, entry)
+    old = {
+        sid: entry
         for sid, entry in load_registry()["sessions"].items()
         if is_over(sid, entry) and last_activity(sid, entry) < oldest
-    ]
-    gone = {sid for sid, entry in old if remove_logs(sid, entry)}
+    }
+    remote = {sid for sid, entry in old.items() if is_a2a_entry(entry)}
+    ready = set(old) - remote | claim_conversations(remote, oldest)
+    gone = {sid for sid in ready if remove_logs(sid, old[sid])}
     if not gone:
         return
     try:
@@ -2073,6 +2129,8 @@ def stop_all(reason):
     calls += [(stop_cli_job, (sid, reason)) for sid in jobs]
     calls += [(stop_grokbot_job, (sid, reason)) for sid in grok_jobs]
     calls += [(stop_gemini_job, (sid, reason)) for sid in gemini_jobs]
+    with REMOTE_LOCK:
+        calls += [(turn.stop, (reason,)) for turn in REMOTE_LIVE.values()]
     threads = [
         threading.Thread(target=func, args=args, daemon=True) for func, args in calls
     ]
@@ -2205,6 +2263,18 @@ def agent_folder(folder):
     return path, None
 
 
+def started(sid, run):
+    payload = {
+        "exit_code": 0,
+        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
+        "stderr": "",
+        "sid": sid,
+    }
+    if run:
+        payload["run"] = run
+    return 200, payload
+
+
 def start_acp_session(name, text, run, folder, inbound=None):
     target = find_acp_target(name)
     if target is None:
@@ -2247,15 +2317,7 @@ def start_acp_session(name, text, run, folder, inbound=None):
         }
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
-    payload = {
-        "exit_code": 0,
-        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
-        "stderr": "",
-        "sid": sid,
-    }
-    if run:
-        payload["run"] = run
-    return 200, payload
+    return started(sid, run)
 
 
 def local_show_stdout(sid, limit, offset):
@@ -2321,6 +2383,7 @@ def archive_local(sid):
     stop_cli_job(real)
     stop_grokbot_job(real)
     stop_gemini_job(real)
+    remote_stop(real)
     update_registry_session(real, {"archived": True, "expired": True})
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
@@ -2386,17 +2449,6 @@ def resolve_cli_exec_path(value):
     return raw
 
 
-def ensure_cli_targets_file():
-    if os.path.exists(CLI_TARGETS_PATH):
-        return
-    tmp_path = CLI_TARGETS_PATH + ".tmp"
-    with open_private(tmp_path, os.O_TRUNC) as fh:
-        fh.write("[]\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp_path, CLI_TARGETS_PATH)
-
-
 def parse_cli_extract(value):
     if value == "last-line":
         return "last-line", None
@@ -2408,7 +2460,7 @@ def parse_cli_extract(value):
 
 
 def load_cli_targets():
-    ensure_cli_targets_file()
+    ensure_targets_file(CLI_TARGETS_PATH)
     try:
         with open(CLI_TARGETS_PATH, "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -2457,21 +2509,6 @@ def find_cli_target(name):
         if item["name"] == name:
             return item
     return None
-
-
-def cli_target_rows():
-    rows = []
-    for item in load_cli_targets():
-        rows.append(
-            {
-                "id": "cli:" + item["name"],
-                "label": item["name"],
-                "agent": "cli",
-                "agentKey": "cli",
-                "folder": None,
-            }
-        )
-    return rows
 
 
 def fill_prompt_args(args, prompt):
@@ -2624,6 +2661,7 @@ def run_cli_process(sid, job, target, prompt, cwd):
                     stdout=out,
                     stderr=err,
                     cwd=cwd,
+                    env=child_env(),
                     start_new_session=True,
                     shell=False,
                 )
@@ -2731,15 +2769,7 @@ def start_cli_session(name, text, run, folder, inbound=None):
         target=run_cli_job, args=(sid, target, text, cwd), daemon=True
     )
     worker.start()
-    payload = {
-        "exit_code": 0,
-        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
-        "stderr": "",
-        "sid": sid,
-    }
-    if run:
-        payload["run"] = run
-    return 200, payload
+    return started(sid, run)
 
 
 def cli_send(sid, text):
@@ -3267,7 +3297,7 @@ MCP_TOOLS = [
         "name": "targets",
         "description": (
             "List available paihuo execution targets (Vibe Island agents, ACP targets, "
-            "CLI targets, grokbot:desktop, gemini:web) with supported models and reasoning efforts."
+            "CLI targets, A2A targets, grokbot:desktop, gemini:web) with supported models and reasoning efforts."
         ),
         "inputSchema": {
             "type": "object",
@@ -3286,7 +3316,7 @@ MCP_TOOLS = [
             "properties": {
                 "target": {
                     "type": "string",
-                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., grokbot:desktop, gemini:web).",
+                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web).",
                 },
                 "text": {
                     "type": "string",
@@ -3478,6 +3508,9 @@ def exec_start(body):
     if target.startswith("cli:"):
         status, payload = start_cli_session(target[4:], text, run, folder)
         return status, name_ignored(payload, body)
+    if target.startswith("a2a:"):
+        status, payload = start_a2a_session(target[4:], text, run)
+        return status, name_ignored(payload, body, ("folder", "model", "effort"))
     if target == GROKBOT_TARGET or target.startswith("grokbot:"):
         if target != GROKBOT_TARGET:
             return 400, {"error": "unknown grokbot target"}
@@ -3915,6 +3948,7 @@ def health_payload():
             "island": count,
             "acp": count_targets(ACP_TARGETS_PATH, load_acp_targets),
             "cli": count_targets(CLI_TARGETS_PATH, load_cli_targets),
+            "a2a": count_targets(A2A_TARGETS_PATH, load_a2a_targets),
             "grokbot": len(grokbot_target_rows()),
             "gemini": len(gemini_target_rows()),
         },
@@ -4524,7 +4558,9 @@ def a2a_call(body, content_type):
         raise ValueError(name + " is not JSON")
 
     try:
-        call = json.loads(body.decode("utf-8"), parse_constant=refuse)
+        call = json.loads(
+            body.decode("utf-8"), parse_constant=refuse, parse_int=short_int
+        )
     except (ValueError, RecursionError):
         raise A2aError("PARSE_ERROR", "Invalid JSON payload")
     if not isinstance(call, dict):
@@ -4571,6 +4607,995 @@ def a2a_answer(target, body, content_type, version):
         sys.stderr.write(traceback.format_exc())
         error = A2aError("INTERNAL_ERROR", "Internal error")
         return a2a_envelope(call_id, error=error.payload())
+
+
+# A2A client: an a2a: target is an agent that some other program offers over
+# A2A, here or on another machine. A turn is one message; its task is asked for
+# until it is over. Nothing from this machine goes out but the text and the token.
+REMOTE_TURN_SEC = 600
+REMOTE_MAX_CONCURRENT = 4
+REMOTE_DISCOVER_SEC = 10
+REMOTE_CONNECT_SEC = 10
+REMOTE_CALL_SEC = 30
+REMOTE_SETTLE_SEC = 1
+REMOTE_CANCEL_SEC = 5
+REMOTE_POLL_SEC = 1
+REMOTE_POLL_MAX_SEC = 10
+REMOTE_RETRIES = 5
+REMOTE_CARD_MAX = 1_000_000
+REMOTE_ANSWER_MAX = 5_000_000
+REMOTE_ID_MAX = 1000
+REMOTE_FIELD_MAX = 4000  # Of a text from outside that goes into registry.json.
+REMOTE_HISTORY = 10
+REMOTE_CARDS = ("/.well-known/agent-card.json", "/.well-known/agent.json")
+REMOTE_NOT_SURE = "[paihuo: the remote agent did not confirm that it stopped]"
+REMOTE_OLD_METHODS = {
+    "SendMessage": "message/send",
+    "GetTask": "tasks/get",
+    "CancelTask": "tasks/cancel",
+}
+REMOTE_FAILS = {
+    "failed": "",
+    "rejected": "rejected",
+    "auth_required": "auth required",
+    "canceled": "canceled by the remote agent",
+}
+REMOTE_ENDS = ("completed", "failed", "rejected", "canceled")
+REMOTE_LIVE = {}  # the running turn of each session
+REMOTE_LOCK = threading.Lock()
+A2A_TOKEN_WARNED = set()
+PRINTABLE = re.compile(r"[!-~]+")
+
+
+def objects(value):
+    """The JSON objects in a list; anything else in it is skipped."""
+    items = value if isinstance(value, list) else []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def one_line(value):
+    return " ".join(str(value or "").split())
+
+
+def join_texts(separator, *texts):
+    return separator.join(filter(None, texts))
+
+
+def is_remote_url(url):
+    if not isinstance(url, str) or not PRINTABLE.fullmatch(url) or "#" in url:
+        return False
+    try:
+        parts = urlsplit(url)
+        if not parts.hostname or parts.port == 0:  # Any other bad port raises.
+            return False
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and "@" not in parts.netloc
+
+
+def read_a2a_entries():
+    """The entries of the config as they are, good or bad."""
+    try:
+        with open(A2A_TARGETS_PATH, "r", encoding="utf-8") as fh:
+            return objects(json.load(fh))
+    except (OSError, ValueError, RecursionError):
+        return []
+
+
+def load_a2a_targets():
+    ensure_targets_file(A2A_TARGETS_PATH)
+    out = []
+    for item in read_a2a_entries():
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if "token" in item:
+            warn_of_token(name.strip())
+            continue
+        sources = [item.get(key) for key in ("token_env", "token_file")]
+        given = [value for value in sources if value is not None]
+        if len(given) > 1 or not all(isinstance(v, str) and v.strip() for v in given):
+            continue
+        timeout = parse_target_timeout(item.get("timeout"), REMOTE_TURN_SEC)
+        allow_http = item.get("allow_http", False)
+        if timeout is None or type(allow_http) is not bool:
+            continue
+        if not is_remote_url(item.get("url")):
+            continue
+        out.append(
+            {
+                "name": name.strip(),
+                "url": item["url"],
+                "token_env": sources[0],
+                "token_file": sources[1],
+                "timeout": timeout,
+                "allow_http": allow_http,
+            }
+        )
+    return out
+
+
+def warn_of_token(name):
+    if name not in A2A_TOKEN_WARNED:
+        A2A_TOKEN_WARNED.add(name)
+        sys.stderr.write(
+            "a2a target %r is ignored: a token does not belong in the file; "
+            "use token_env or token_file\n" % name
+        )
+
+
+def find_a2a_target(name):
+    for item in load_a2a_targets():
+        if item["name"] == name:
+            return item
+    return None
+
+
+def remote_origin(url):
+    parts = urlsplit(url)
+    default = 443 if parts.scheme == "https" else 80
+    return parts.scheme, parts.hostname, parts.port or default
+
+
+def is_loopback(host):
+    try:
+        return host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+class RemoteError(Exception):
+    """Why a remote agent gave no usable answer. `again`: another try may help.
+
+    `how` is "refused" if the agent surely did nothing with the request, "lost"
+    if the connection broke before the answer, "late" if the answer took too long.
+    """
+
+    def __init__(self, reason, code=None, again=False, how=""):
+        Exception.__init__(self, reason)
+        self.code = code
+        self.again = again
+        self.how = how
+
+
+def read_token(target):
+    """The configured token, or None.
+
+    Errors do not quote the config: it may hold the token in the wrong field.
+    """
+    if target["token_env"]:
+        token = (os.environ.get(target["token_env"]) or "").strip()
+        problem = "the environment variable named in token_env is not set"
+    elif target["token_file"]:
+        try:
+            path = os.path.join(BASE_DIR, os.path.expanduser(target["token_file"]))
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                token = fh.readline().strip()
+        except (OSError, ValueError) as exc:
+            reason = getattr(exc, "strerror", None) or exc
+            raise RemoteError("token_file cannot be read: %s" % reason)
+        problem = "token_file is empty"
+    else:
+        return None
+    if not token:
+        raise RemoteError(problem)
+    if not PRINTABLE.fullmatch(token):
+        raise RemoteError("the token has characters that cannot be sent")
+    return token
+
+
+def remote_token(target):
+    """The token for a target, or None. RemoteError if it must not go out."""
+    token = read_token(target)
+    scheme, host, _port = remote_origin(target["url"])
+    if token is None or is_loopback(host):
+        return token
+    path = os.path.join(BASE_DIR, os.path.expanduser(target["token_file"] or ""))
+    if token == API_KEY or same_file(path, KEY_PATH):
+        raise RemoteError("the token is the key of this paihuo, which stays here")
+    if scheme != "https" and not target["allow_http"]:
+        raise RemoteError(
+            "a token does not go to another machine over plain http; "
+            "use https, or set allow_http if the network itself is encrypted"
+        )
+    return token
+
+
+def without_token(text, token):
+    """Clean text to show or to keep. An agent may repeat what it was sent."""
+    if token:
+        # The second one is how it looks in JSON.
+        for shape in (token, json.dumps(token)[1:-1]):
+            text = text.replace(shape, "[token]")
+    return clean_text(text)
+
+
+def short_int(digits):
+    """For JSON: Python 3.9 needs minutes for a long one, and all else waits."""
+    if len(digits) > DIGITS_MAX:
+        raise ValueError("a number is too long")
+    return int(digits)
+
+
+def network_reason(exc):
+    if isinstance(exc, socket.timeout):
+        return "timed out"
+    if isinstance(exc, http.client.HTTPException) and not isinstance(exc, OSError):
+        return "broken HTTP"  # Its text would be that of the agent.
+    return getattr(exc, "strerror", None) or str(exc)
+
+
+def check_status(status):
+    if 200 <= status < 300:
+        return
+    problem = "HTTP %d" % status
+    if status in (401, 403):
+        problem = "auth rejected (%s)" % problem
+    elif 300 <= status < 400:
+        problem = "redirect to another address is not followed (%s)" % problem
+    # After another 5xx nobody knows how far the agent has got.
+    how = "refused" if status < 500 or status == 503 else ""
+    raise RemoteError(problem, again=status == 429 or status >= 500, how=how)
+
+
+def remote_offers(card):
+    """(binding, version, interface) for each interface in an Agent Card.
+
+    A card of 0.3 has them in other fields, and one card may have both.
+    """
+    offers = [(card.get("preferredTransport") or "JSONRPC", "0.3", card)]
+    for item in objects(card.get("additionalInterfaces")):
+        offers.append((item.get("transport"), "0.3", item))
+    for item in objects(card.get("supportedInterfaces")):
+        version = str(item.get("protocolVersion") or "1.0")
+        # Only major and minor count; "0.3.0" is 0.3.
+        version = ".".join(version.split(".")[:2])
+        offers.append((item.get("protocolBinding"), version, item))
+    return [offer for offer in offers if isinstance(offer[2].get("url"), str)]
+
+
+def choose_interface(card, card_url):
+    """How to talk to the agent of a card. Its url gives only the path.
+
+    A card must not send the token to another machine, and many cards name an
+    address that only the machine of the agent knows.
+    """
+    offers = remote_offers(card)
+    usable = [o for o in offers if o[0] == "JSONRPC" and A2A_VERSION.fullmatch(o[1])]
+    if not usable:
+        names = dict.fromkeys("%s %s" % offer[:2] for offer in offers)
+        raise RemoteError(
+            "no JSON-RPC interface of version 1 or 0.3 (offered: %s)"
+            % (one_line(", ".join(names)) or "none")
+        )
+    # 1.0, then another 1.x, then 0.3; the first one if there are several.
+    best = min(usable, key=lambda offer: (offer[1] != "1.0", offer[1] == "0.3"))
+    _binding, version, interface = best
+    try:
+        parts = urlsplit(urljoin(card_url, interface["url"]))
+    except ValueError:
+        raise RemoteError("invalid Agent Card: bad url")
+    path = (parts.path or "/") + (parts.query and "?" + parts.query)
+    if not path.startswith("/") or not PRINTABLE.fullmatch(path):
+        raise RemoteError("invalid Agent Card: bad url")
+    tenant = interface.get("tenant")
+    tenant = tenant if isinstance(tenant, str) else ""
+    chosen = {"path": path, "version": version, "tenant": tenant}
+    for name, value in chosen.items():
+        if len(value) > REMOTE_FIELD_MAX:
+            raise RemoteError("invalid Agent Card: the %s is too long" % name)
+    return chosen
+
+
+def is_remote_id(value):
+    return isinstance(value, str) and 0 < len(value) <= REMOTE_ID_MAX
+
+
+def is_remote_task(value):
+    # Without a status it has not begun yet; some servers answer so.
+    status = value.get("status") or {}
+    return is_remote_id(value.get("id")) and isinstance(status, dict)
+
+
+def remote_answer(result):
+    """The Task or Message in a result, in the format of 1.0 or 0.3."""
+    result = result if isinstance(result, dict) else {}
+    answer = result.get("task") or result.get("message") or result
+    if isinstance(answer, dict):
+        if is_remote_task(answer) or isinstance(answer.get("parts"), list):
+            return answer
+    raise RemoteError("invalid answer: neither a task nor a message")
+
+
+def remote_state(answer):
+    """One of A2A_STATES; a state that nobody knows means that it is running."""
+    if not is_remote_task(answer):
+        return "completed"
+    state = (answer.get("status") or {}).get("state")
+    state = str(state).lower().replace("-", "_")
+    state = state.replace("task_state_", "")
+    return state if state in A2A_STATES else "working"
+
+
+def part_text(part):
+    """What stands for a part that is not text."""
+    if part.get("data") is not None:
+        return json.dumps(part["data"], ensure_ascii=False, indent=2)
+    held = part["file"] if isinstance(part.get("file"), dict) else part
+    if not any(held.get(key) for key in ("raw", "url", "bytes", "uri")):
+        return ""
+    name = one_line(held.get("filename") or held.get("name"))
+    kind = one_line(held.get("mediaType") or held.get("mimeType"))
+    label = join_texts(" ", "file", name)
+    return "[%s]" % join_texts(", ", label, kind, "not downloaded")
+
+
+def join_pieces(pieces):
+    """The text of neighboring text parts.
+
+    An agent that streams its answer leaves a part for every piece of it. White
+    space where two parts meet gives them away; other parts get their own lines,
+    and a conclusion always does.
+    """
+    pieces = [piece for piece in pieces if piece]
+    edges = zip(pieces, pieces[1:])
+    streamed = any(a[-1].isspace() or b[0].isspace() for a, b in edges)
+    text = ""
+    for piece in pieces:
+        own_line = not streamed or piece.startswith("RESULT:")
+        if own_line and text and not text.endswith("\n"):
+            text += "\n"
+        text += piece
+    return text
+
+
+def parts_text(holder):
+    """The text of a message or an artifact; "" if it says nothing."""
+    parts = objects(holder.get("parts")) if isinstance(holder, dict) else []
+    texts, pieces = [], []
+    for part in parts:
+        if isinstance(part.get("text"), str):
+            pieces.append(part["text"])
+        else:
+            texts += [join_pieces(pieces), part_text(part)]
+            pieces = []
+    text = join_texts("\n", *texts, join_pieces(pieces))
+    return text if text.strip() else ""
+
+
+def history_text(task):
+    """What the agent said last, unless the user has spoken since."""
+    for message in reversed(objects(task.get("history"))):
+        if message.get("role") not in ("ROLE_AGENT", "agent"):
+            break
+        text = parts_text(message)
+        if text:
+            return text
+    return ""
+
+
+def holds_lines(text, lines):
+    return "\n%s\n" % lines.strip() in "\n%s\n" % text.strip()
+
+
+def remote_text(answer, state):
+    """(status message, output, all of the text) of a Task or Message."""
+    if not is_remote_task(answer):
+        return "", "", parts_text(answer)
+    note = parts_text((answer.get("status") or {}).get("message"))
+    output = join_texts("\n\n", *map(parts_text, objects(answer.get("artifacts"))))
+    if state in ("submitted", "working"):
+        text = output or note
+    elif state != "completed":
+        text = join_texts("\n\n", note, output)
+    elif holds_lines(output, note):  # Some agents say it in both places.
+        text = output
+    else:
+        text = join_texts("\n\n", output, note)
+    return note, output, text or history_text(answer)
+
+
+def fail_line(reason):
+    return ("FAIL " + one_line(reason))[:A2A_REASON_MAX]
+
+
+def failed_task(state, note, output):
+    """The FAIL line of a task that did not succeed."""
+    if state == "failed" and not note:
+        lines = output.rstrip().splitlines()
+        note = lines[-1] if lines else "the remote agent gave no reason"
+    reason = extract_result_from_text(note) or ""
+    if not reason.startswith("FAIL"):
+        reason = note.strip().partition("\n\n")[0]
+    reason = re.sub(r"^FAIL\b[ :]*", "", one_line(reason))
+    return fail_line(join_texts(": ", REMOTE_FAILS[state], reason))
+
+
+def hang_up(sock):
+    try:
+        # Not that of SSLSocket: it takes TLS away from a thread that still reads.
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+class RemoteTurn(object):
+    """One turn of a conversation with a remote agent.
+
+    `remote` is what the registry keeps for the next turn: the path, version and
+    tenant of the interface, the context, the last task, and whether that task is
+    `open`, which means that it has asked for input.
+    """
+
+    def __init__(self, sid):
+        self.sid = sid
+        self.target = None
+        self.token = None
+        self.remote = None
+        self.first = False
+        self.question = None  # The text of one that this turn answers.
+        self.over = False  # The agent has said that nothing runs any more.
+        self.began = None
+        self.pause = None
+        self.text = None
+        self.stop_fields = None
+        self.socks = set()
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+
+    def state(self):
+        return {
+            "activity": "processing",
+            "result": None,
+            "duration_sec": time_spent(self.began),
+            "process_exit_code": None,
+        }
+
+    def use(self, target):
+        self.target = target
+        self.token = remote_token(target)
+
+    def discover(self):
+        """Read the Agent Card and prepare a new conversation."""
+        deadline = time.monotonic() + REMOTE_DISCOVER_SEC
+        parts = urlsplit(self.target["url"])
+        paths = [parts.path.rstrip("/") + end for end in REMOTE_CARDS]
+        if parts.path.endswith(".json"):
+            paths = [parts.path]
+        for path in paths:
+            url = parts._replace(path=path)
+            where = path + (parts.query and "?" + parts.query)
+            limit = deadline - time.monotonic()
+            status, raw = self.http("GET", where, limit, REMOTE_CARD_MAX)
+            if status != 404:
+                break
+        else:
+            place = parts._replace(query="").geturl()
+            raise RemoteError("no Agent Card under %s (HTTP 404)" % place)
+        check_status(status)
+        card = self.parse(raw)
+        if not isinstance(card, dict):
+            raise RemoteError("invalid Agent Card: not a JSON object")
+        # An own context: it is what cancel() can look for without a task id.
+        self.remote = dict(
+            choose_interface(card, url.geturl()),
+            url=self.target["url"],
+            context=str(uuid.uuid4()),
+            task="",
+            open=False,
+        )
+        self.first = True
+
+    def begin(self, text, record):
+        """Start the turn, unless record() says that the session is over.
+
+        RemoteError if the turn itself was stopped before that.
+        """
+        with self.lock:
+            if self.done.is_set():
+                raise RemoteError("stopped")
+            if not record():
+                return False
+            self.began = time.monotonic()
+            try:
+                self.write_log("")
+            except OSError:
+                pass  # The next write fails as well, and then the turn does.
+        threading.Thread(target=self.run, args=(text,), daemon=True).start()
+        return True
+
+    def time_left(self):
+        return self.began + self.target["timeout"] - time.monotonic()
+
+    def run(self, text):
+        try:
+            answer = self.send(text)
+            self.question = None
+            while not self.take(answer):
+                answer = self.poll()
+        except RemoteError as exc:
+            if exc.how != "refused":
+                self.question = None
+            if self.time_left() > 0:
+                self.fail(exc)
+            else:
+                # An agent that still waits for its answer has nothing to cancel.
+                sure = self.question is not None or self.cancel()
+                self.fail("timeout after %ds" % self.target["timeout"], sure)
+        except RecursionError:
+            self.fail("invalid answer: nested too deeply")
+        except OSError as exc:
+            self.fail("paihuo cannot write: %s" % exc.strerror, self.cancel())
+        except Exception:
+            sys.stderr.write(without_token(traceback.format_exc(), self.token))
+            self.fail("internal error")
+
+    def send(self, text):
+        old, remote = self.remote["version"] == "0.3", self.remote
+        message = {
+            "messageId": str(uuid.uuid4()),
+            "role": "user" if old else "ROLE_USER",
+            "parts": a2a_parts(text, old),
+        }
+        if old:
+            message["kind"] = "message"
+        if remote["context"]:
+            message["contextId"] = remote["context"]
+        if remote["task"]:
+            message["taskId"] = remote["task"]
+        config = {"blocking": False} if old else {"returnImmediately": True}
+        config["historyLength"] = REMOTE_HISTORY
+        params = {"message": message, "configuration": config}
+        try:
+            # An agent may still hold the request until it has finished.
+            return self.call("SendMessage", params, self.time_left())
+        except RemoteError as exc:
+            if exc.code != A2A_CODES["INVALID_PARAMS"] or not self.first:
+                raise
+        # Some agents know only contexts of their own. This error came before any
+        # work; after others the message is never sent again, it could run twice.
+        self.first = False
+        self.remote = dict(remote, context="")
+        return self.send(text)
+
+    def poll(self):
+        """Ask for the task again, after a pause that grows every time."""
+        left, patience = REMOTE_RETRIES, REMOTE_CALL_SEC
+        while True:
+            pause = self.pause or REMOTE_POLL_SEC
+            self.pause = min(pause * 1.5, REMOTE_POLL_MAX_SEC)
+            self.done.wait(max(0, min(pause, self.time_left())))
+            params = {"id": self.remote["task"], "historyLength": REMOTE_HISTORY}
+            limit = min(patience, self.time_left())
+            try:
+                return self.call("GetTask", params, limit)
+            except RemoteError as exc:
+                if exc.code == A2A_CODES["TASK_NOT_FOUND"]:
+                    raise RemoteError("the remote agent no longer knows the task")
+                if exc.how == "late":
+                    # It may be busy with this very task, so only the time limit
+                    # of the turn counts. Tries that wait longer do not pile up.
+                    patience *= 2
+                elif not exc.again or not left:
+                    raise
+                else:
+                    left -= 1
+
+    def take(self, result):
+        """Keep what the agent says. False if it is still working."""
+        answer = remote_answer(result)
+        state = remote_state(answer)
+        note, output, text = [
+            without_token(said, self.token) for said in remote_text(answer, state)
+        ]
+        before = self.remote
+        remote = dict(before, open=state == "input_required")
+        if is_remote_task(answer):
+            remote["task"] = answer["id"]
+        if is_remote_id(answer.get("contextId")):
+            remote["context"] = answer["contextId"]
+        try:
+            self.show(text)
+        finally:
+            # In this order: a /stop waits for the task, and then ends the turn.
+            self.over = state in REMOTE_ENDS
+            self.remote = remote
+        if remote != before:
+            update_registry_session(self.sid, {"remote": remote})
+        if state in ("submitted", "working"):
+            return False
+        preview = {"preview": text[:80]} if text else {}
+        if state == "completed":
+            result = extract_result_from_text(text)
+            result = result and result[:REMOTE_FIELD_MAX]
+            self.finish(dict(preview, activity="waiting_for_input", result=result))
+        elif state == "input_required":
+            fields = dict(preview, activity="waiting_for_input", result=None)
+            self.finish(dict(fields, attention="input-required"))
+        else:
+            sure = state != "auth_required" or self.cancel()
+            result = failed_task(state, note, output)
+            self.finish(dict(preview, activity="failed", result=result), sure)
+        return True
+
+    def show(self, text):
+        with self.lock:
+            if text != self.text and not self.done.is_set():
+                self.write_log(text)
+
+    def write_log(self, text):
+        data = text.encode("utf-8")
+        if len(data) > ACP_TURN_MAX:
+            data = data[:ACP_TURN_MAX]
+            text = data.decode("utf-8", "ignore") + "\n[truncated at 2MB]\n"
+        with open_private(acp_log_path(self.sid), os.O_TRUNC) as fh:
+            fh.write(text)
+        self.text = text
+
+    def end_log(self, text, sure):
+        """Leave `text` in the log, and a last line if the agent may still work."""
+        if not sure:
+            lines = [text.rstrip("\n")] if text else []
+            text = "\n".join(lines + [REMOTE_NOT_SURE, ""])
+        try:
+            if text != self.text:
+                self.write_log(text)
+        except OSError as exc:
+            sys.stderr.write("cannot write a log: %s\n" % exc)
+
+    def fail(self, reason, sure=True):
+        if self.stop_fields is not None:
+            return  # stop() goes on: it cancels the task.
+        reason = without_token(str(reason), self.token)
+        fields = {"activity": "failed", "result": fail_line(reason)}
+        if self.question is not None:
+            # The agent did not take the answer, so it can be given again.
+            remote = dict(self.remote, open=True)
+            fields.update(attention="input-required", remote=remote)
+        self.finish(fields, sure, self.question)
+
+    def finish(self, fields, sure=True, text=None):
+        """Record the end of the turn, once. A /stop has the last word."""
+        with self.lock:
+            if self.done.is_set():
+                return
+            fields = dict(
+                {"attention": ""},
+                settled=True,
+                duration_sec=time_spent(self.began),
+                process_exit_code=None,
+                **(self.stop_fields or fields),
+            )
+            self.end_log(self.text if text is None else text, sure)
+            try:
+                record_end(self.sid, fields)
+            except OSError as exc:
+                sys.stderr.write("cannot record %s: %s\n" % (self.sid, exc))
+            finally:
+                self.leave()
+
+    def leave(self):
+        """Give the slot back and end what still runs."""
+        with REMOTE_LOCK:
+            if REMOTE_LIVE.get(self.sid) is self:
+                del REMOTE_LIVE[self.sid]
+        self.done.set()
+        for sock in list(self.socks):
+            hang_up(sock)
+
+    def stop(self, reason=""):
+        """End the turn. One cut short for `reason` is recorded as failed."""
+        with self.lock:
+            if self.stop_fields is None:
+                self.stop_fields = {"activity": "done", "result": FAIL_STOPPED}
+                if reason:
+                    result = fail_line(reason)
+                    self.stop_fields = {"activity": "failed", "result": result}
+        # The answer to the message may be on its way, with the id to cancel.
+        deadline = time.monotonic() + REMOTE_SETTLE_SEC
+        while self.remote and not self.remote["task"] and time.monotonic() < deadline:
+            if self.done.wait(0.05):
+                return
+        sure = False
+        try:
+            sure = self.cancel()
+        finally:
+            self.finish({}, sure)
+
+    def cancel(self):
+        """Ask the agent to stop. True if it says that nothing runs any more."""
+        if self.remote is None or self.over:
+            return True
+        deadline = time.monotonic() + REMOTE_CANCEL_SEC
+        known = self.remote["task"]
+        tasks = [known] if known else self.find_tasks()
+        sure = bool(tasks)
+        for task in tasks:
+            try:
+                limit = deadline - time.monotonic()
+                answer = remote_answer(self.call("CancelTask", {"id": task}, limit))
+                sure = sure and remote_state(answer) in REMOTE_ENDS
+            except (RemoteError, RecursionError):
+                sure = False
+        return sure or self.over  # It may have ended by itself meanwhile.
+
+    def find_tasks(self):
+        """The unfinished tasks of an agent that still holds the request.
+
+        Their ids are not known then. Version 0.3 has no such list, and without
+        a context it would hold the tasks of others.
+        """
+        context = self.remote["context"]
+        if not context or self.remote["version"] == "0.3":
+            return []
+        try:
+            params = {"contextId": context}
+            found = self.call("ListTasks", params, REMOTE_CANCEL_SEC / 2)
+        except (RemoteError, RecursionError):
+            return []
+        tasks = objects(found.get("tasks")) if isinstance(found, dict) else []
+        return [
+            task["id"]
+            for task in tasks
+            if is_remote_task(task)
+            and task.get("contextId") == context
+            and remote_state(task) not in REMOTE_ENDS
+        ]
+
+    def call(self, method, params, limit):
+        """The result of one JSON-RPC request."""
+        if self.remote["tenant"]:
+            params = dict(params, tenant=self.remote["tenant"])
+        if self.remote["version"] == "0.3":
+            method = REMOTE_OLD_METHODS[method]
+        call_id = str(uuid.uuid4())
+        body = json_bytes(a2a_envelope(call_id, method=method, params=params))
+        try:
+            path = self.remote["path"]
+            status, raw = self.http("POST", path, limit, REMOTE_ANSWER_MAX, body)
+        except RemoteError as exc:
+            if exc.how not in ("lost", "late"):
+                raise
+            problem = "%s; the remote agent may still be working" % exc
+            raise RemoteError(problem, again=exc.again, how=exc.how)
+        reply = self.parse(raw)
+        known = isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
+        error = reply.get("error") if known else None
+        if isinstance(error, dict) and status not in (401, 403):
+            code = error.get("code")
+            problem = "%s (%s)" % (one_line(error.get("message")) or "error", code)
+            again = status == 429 or status >= 500
+            how = "refused" if status in (429, 503) else ""
+            raise RemoteError(problem, code, again, how)
+        check_status(status)
+        if reply is None:
+            raise RemoteError("invalid answer: not JSON")
+        if not known or reply.get("id") != call_id or "result" not in reply:
+            raise RemoteError("invalid answer: not a reply to this request")
+        return reply["result"]
+
+    def parse(self, raw):
+        """The JSON in a body, or None if there is none."""
+        try:
+            return json.loads(raw.decode("utf-8"), parse_int=short_int)
+        except (ValueError, RecursionError):
+            return None
+
+    def http(self, method, path, limit, most, body=None):
+        """One request; returns (status, body). It follows no redirects.
+
+        `limit` holds for the whole of it. The timeout of a socket alone would
+        never end an agent that sends one byte at a time.
+        """
+        deadline = time.monotonic() + limit
+        if limit <= 0:
+            raise RemoteError("no answer: timed out", how="refused")
+        conn = self.connect(min(limit, REMOTE_CONNECT_SEC))
+        sock = conn.sock
+        timer = threading.Timer(deadline - time.monotonic(), hang_up, (sock,))
+        timer.daemon = True
+        timer.start()
+        try:
+            sock.settimeout(limit)
+            conn.request(method, path, body, self.headers(body))
+            resp = conn.getresponse()
+            raw = resp.read(most + 1)
+            if time.monotonic() >= deadline or (resp.length and len(raw) <= most):
+                raise OSError("the answer is cut off")
+        except (OSError, http.client.HTTPException) as exc:
+            late = time.monotonic() >= deadline or isinstance(exc, socket.timeout)
+            reason = "timed out" if late else network_reason(exc)
+            how = "late" if late else "lost"
+            raise RemoteError("no answer: " + reason, again=True, how=how)
+        finally:
+            timer.cancel()
+            self.socks.discard(sock)
+            conn.close()
+        if len(raw) > most:
+            raise RemoteError("the answer is larger than %d bytes" % most)
+        return resp.status, raw
+
+    def headers(self, body):
+        headers = {
+            "Accept": "application/json",
+            "A2A-Version": self.remote["version"] if self.remote else "1.0",
+            "User-Agent": "paihuo/" + VERSION,
+        }
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        return headers
+
+    def connect(self, limit):
+        """A connection that leave() can end."""
+        scheme, host, port = remote_origin(self.target["url"])
+        if scheme == "https":
+            # It checks the certificate and the name.
+            tls = ssl.create_default_context()
+            conn = http.client.HTTPSConnection(host, port, timeout=limit, context=tls)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=limit)
+        try:
+            conn.connect()
+        except (OSError, UnicodeError) as exc:  # UnicodeError: a bad host name.
+            conn.close()
+            reason = "cannot connect: " + network_reason(exc)
+            raise RemoteError(reason, again=True, how="refused")
+        with self.lock:
+            if not self.done.is_set():
+                self.socks.add(conn.sock)
+                return conn
+        conn.close()
+        raise RemoteError("stopped")
+
+
+def live_remote(sid):
+    with REMOTE_LOCK:
+        return REMOTE_LIVE.get(sid)
+
+
+def admit_remote(turn):
+    """Take one of the slots. Returns the refusal if that is not possible."""
+    with REMOTE_LOCK:
+        if turn.sid in REMOTE_LIVE:
+            return 409, {"error": "a2a turn in progress"}
+        if STOPPING.is_set() or len(REMOTE_LIVE) >= REMOTE_MAX_CONCURRENT:
+            return no_slot("a2a")
+        REMOTE_LIVE[turn.sid] = turn
+    return None
+
+
+def remote_failure(error, turn, exc):
+    """The reply if a turn could not even begin."""
+    reason = clip(without_token(str(exc), turn.token))
+    return 502, {"error": error, "stderr": reason, "exit_code": 1, "stdout": ""}
+
+
+def start_a2a_session(name, text, run):
+    target = find_a2a_target(name)
+    if target is None:
+        return 400, {"error": "unknown a2a target"}
+    turn = RemoteTurn("a2a-" + str(uuid.uuid4()))
+    refusal = admit_remote(turn)
+    if refusal:
+        return refusal
+
+    def record():
+        extra = {
+            "kind": "a2a",
+            "activity": "processing",
+            "result": "",
+            "preview": text[:80],
+            "expired": False,
+            "remote": turn.remote,
+        }
+        return record_dispatch(turn.sid, "a2a:" + name, run, extra=extra)
+
+    try:
+        turn.use(target)
+        turn.discover()
+        turn.begin(text, record)
+    except (RemoteError, OSError) as exc:
+        return remote_failure("a2a start failed", turn, exc)
+    finally:
+        if turn.began is None:
+            turn.leave()
+    return started(turn.sid, run)
+
+
+def remote_target(entry):
+    """The target of a session, None if it is gone or now names another machine."""
+    target = find_a2a_target(entry["target"][4:])
+    if target and remote_origin(target["url"]) == remote_origin(entry["remote"]["url"]):
+        return target
+    return None
+
+
+def continue_entry(sid, fields):
+    """Record the next turn. None if a /stop or the clean-up has come before it."""
+
+    def mutate(data):
+        entry = data["sessions"].get(sid) or {"expired": True}
+        return None if entry.get("expired") else change_entry(data, sid, fields)
+
+    return with_registry(mutate)
+
+
+def remote_send(sid, text):
+    expired = 410, {"error": "a2a session expired"}
+    real = resolve_a2a_sid(sid)
+    if real is None:
+        return None
+    turn = RemoteTurn(real)
+    refusal = admit_remote(turn)
+    if refusal:
+        return refusal
+    try:
+        # Only now: until it had the slot, another turn could change the entry.
+        record_ends()
+        entry = registry_session(real) or {"expired": True}
+        if entry.get("expired"):
+            return expired
+        target = remote_target(entry)
+        if target is None:
+            return 410, {"error": "a2a target is gone"}
+        turn.use(target)
+        turn.remote = dict(entry["remote"], open=False)
+        if entry["remote"]["open"]:
+            turn.question = read_acp_log(real)
+        else:
+            turn.remote["task"] = ""  # A task that is over takes no messages.
+        fields = {
+            "activity": "processing",
+            "attention": "",
+            "result": "",
+            "settled": False,
+            "duration_sec": None,
+            "remote": turn.remote,
+        }
+        if not turn.begin(text, lambda: continue_entry(real, fields)):
+            return expired
+    except RemoteError as exc:
+        return remote_failure("a2a send failed", turn, exc)
+    finally:
+        if turn.began is None:
+            turn.leave()
+    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+
+
+def remote_stop(sid):
+    """End the running turn and the conversation. An open question is withdrawn."""
+    real = resolve_a2a_sid(sid)
+    if real is None:
+        return None
+    turn = live_remote(real)
+    if turn is not None:
+        turn.stop()
+    entry = registry_session(real) or {}
+    settle_entry(real, attention="")
+    turn = live_remote(real)  # A /send may have been faster than that.
+    if turn is not None:
+        turn.stop()
+    elif entry.get("remote", {}).get("open"):
+        withdraw_question(real, entry)
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
+def withdraw_question(sid, entry):
+    """Cancel a task that waits for an answer, if its agent lets us."""
+    update_registry_session(sid, {"remote": dict(entry["remote"], open=False)})
+    turn, target = RemoteTurn(sid), remote_target(entry)
+    turn.remote = entry["remote"]
+    turn.text = read_acp_log(sid)
+    sure = False
+    try:
+        if target:
+            turn.use(target)
+            sure = turn.cancel()
+    except RemoteError:
+        pass
+    turn.end_log(turn.text, sure)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -4625,7 +5650,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         if not raw:
             return {}
-        data = json.loads(raw.decode("utf-8"))
+        data = json.loads(raw.decode("utf-8"), parse_int=short_int)
         if not isinstance(data, dict):
             raise ValueError("JSON object required")
         return clean_strings(data)
@@ -4639,24 +5664,6 @@ class Handler(BaseHTTPRequestHandler):
             payload["error"] = "timeout"
             self._send_json(504, payload)
             return
-        self._send_json(200, payload)
-
-    def _start_response(self, args, target, run):
-        code, stdout, stderr, timed_out = run_island(args, clip_output=False)
-        payload = clipped_payload(code, stdout, stderr)
-        if timed_out:
-            payload["error"] = "timeout"
-            self._send_json(504, payload)
-            return
-        sid = parse_start_sid(stdout) if code == 0 else None
-        if sid:
-            try:
-                record_dispatch(sid, target, run)
-                payload["sid"] = sid
-                if run:
-                    payload["run"] = run
-            except OSError as exc:
-                payload["registry_error"] = clip(str(exc))
         self._send_json(200, payload)
 
     def _merged_response(self, args, empty, merge):
@@ -4721,7 +5728,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         raw = self.rfile.read(length)
         try:
-            data = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"), parse_int=short_int)
         except (ValueError, UnicodeDecodeError):
             self._send_json(400, _mcp_error(None, -32700, "Parse error"))
             return
@@ -5041,27 +6048,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "text required"})
                 return
             sid = sid.strip()
+            for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send):
+                reply = send(sid, text)
+                if reply is not None:
+                    self._send_json(*reply)
+                    return
+            # Not before: the clean-up may just have removed the session.
             if self._bad_local_sid(sid):
-                return
-            acp_result = acp_send(sid, text)
-            if acp_result is not None:
-                status, payload = acp_result
-                self._send_json(status, payload)
-                return
-            cli_result = cli_send(sid, text)
-            if cli_result is not None:
-                status, payload = cli_result
-                self._send_json(status, payload)
-                return
-            grok_result = grokbot_send(sid, text)
-            if grok_result is not None:
-                status, payload = grok_result
-                self._send_json(status, payload)
-                return
-            gemini_result = gemini_send(sid, text)
-            if gemini_result is not None:
-                status, payload = gemini_result
-                self._send_json(status, payload)
                 return
             args = ["send", sid, text]
             if truthy(body.get("steer")):
@@ -5093,31 +6086,19 @@ class Handler(BaseHTTPRequestHandler):
             if self._bad_local_sid(sid):
                 return
             if path == "/stop":
-                acp_result = acp_stop(sid)
-                if acp_result is not None:
-                    status, payload = acp_result
-                    self._send_json(status, payload)
-                    return
-                cli_result = cli_stop(sid)
-                if cli_result is not None:
-                    status, payload = cli_result
-                    self._send_json(status, payload)
-                    return
-                grok_result = grokbot_stop(sid)
-                if grok_result is not None:
-                    status, payload = grok_result
-                    self._send_json(status, payload)
-                    return
-                gemini_result = gemini_stop(sid)
-                if gemini_result is not None:
-                    status, payload = gemini_result
-                    self._send_json(status, payload)
-                    return
+                for stop in (acp_stop, cli_stop, remote_stop, grokbot_stop, gemini_stop):
+                    reply = stop(sid)
+                    if reply is not None:
+                        self._send_json(*reply)
+                        return
             elif resolve_acp_sid(sid):
                 self._send_json(400, {"error": "acp session cannot resume or restart"})
                 return
             elif resolve_cli_sid(sid):
                 self._send_json(400, {"error": "cli session cannot resume or restart"})
+                return
+            elif resolve_a2a_sid(sid):
+                self._send_json(400, {"error": "a2a session cannot resume or restart"})
                 return
             elif resolve_grokbot_sid(sid):
                 self._send_json(400, {"error": "grokbot session cannot resume or restart"})
@@ -5196,8 +6177,9 @@ def main():
     FOLDER_ROOTS = read_folder_roots()
     _lock = lock_folder()
     ensure_logs_dir()
-    ensure_acp_targets_file()
-    ensure_cli_targets_file()
+    ensure_targets_file(ACP_TARGETS_PATH)
+    ensure_targets_file(CLI_TARGETS_PATH)
+    load_a2a_targets()  # It creates the file, and warns of tokens in it.
     httpd = listen(port)
     recover_sessions()
     if keep_days:

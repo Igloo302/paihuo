@@ -57,6 +57,7 @@ class HealthTest(ServerCase):
                 "island": count,
                 "acp": acp,
                 "cli": cli,
+                "a2a": 0,
                 "grokbot": grokbot,
                 "gemini": gemini,
             },
@@ -217,7 +218,7 @@ class HealthTest(ServerCase):
     def test_a_bad_targets_file_counts_as_empty(self):
         row = {"name": "a", "permission": "work", "extract": "last-line"}
         bad_home = json.dumps([dict(row, cmd="~a\0b/c")])
-        for name in ("ACP_TARGETS_PATH", "CLI_TARGETS_PATH"):
+        for name in ("ACP_TARGETS_PATH", "CLI_TARGETS_PATH", "A2A_TARGETS_PATH"):
             path = getattr(self.mod, name)
             for text in ("", "{", '{"a": 1}', "[" * 200000, bad_home):
                 with open(path, "w") as fh:
@@ -232,8 +233,7 @@ class HealthTest(ServerCase):
 
     def check_empty(self, name, what):
         targets = self.health()["targets"]
-        kind = "acp" if name == "ACP_TARGETS_PATH" else "cli"
-        self.assertEqual(targets[kind], 0, (name, what))
+        self.assertEqual(targets[name[:3].lower()], 0, (name, what))
 
 
 if __name__ == "__main__":

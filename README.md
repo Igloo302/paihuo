@@ -1,16 +1,16 @@
 # paihuo
 
-本机 HTTP 桥：把 Vibe Island CLI、ACP agent、headless CLI，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
+本机 HTTP 桥：把 Vibe Island CLI、ACP agent、headless CLI、A2A agent，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
 
-A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
+A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs, A2A agents, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
 
 ---
 
 ## 是什么 / What it is
 
-**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。Island 目标走 `~/.vibe-island/bin/island`；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；`cli:` 目标把 prompt 填进 argv 后单次拉起本机 CLI。首次启动会在仓库目录生成 `api-key.txt`。支持 A2A 协议的 agent 可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
+**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。Island 目标走 `~/.vibe-island/bin/island`；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；`cli:` 目标把 prompt 填进 argv 后单次拉起本机 CLI；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
 
-**English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. Agents that speak the A2A protocol can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
+**English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
 
 依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`、`opencode`）。
 
@@ -28,6 +28,8 @@ paihuo  (127.0.0.1:8977)
   |                    examples/mock_acp.py | claude-agent-acp | codex-acp
   |-- headless CLI   cli-targets.json  ->  argv, no shell, 600s by default
   |                    claude -p | codex exec | grok -p | opencode run
+  |-- A2A agents     a2a-targets.json  ->  JSON-RPC over HTTP(S)
+  |                    any A2A server, on this machine or another one
   |-- grokbot:desktop  grokbot_desktop.py -> local CDP (experimental, 1 concurrent)
   |-- gemini:web       gemini_web.py      -> local Chrome CDP (experimental, 1 concurrent)
   |-- MCP endpoint     POST /mcp (Streamable HTTP, JSON-RPC 2.0)
@@ -40,13 +42,13 @@ paihuo  (127.0.0.1:8977)
                      chrome-profile/ (optional, Gemini Web dedicated profile)
 ```
 
-`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，输出边运行边写入 `logs/<sid>.md`，registry 只保留结论行。
+`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，输出边运行边写入 `logs/<sid>.md`，registry 只保留结论行。A2A 目标最多同时运行 4 轮，空闲的会话不占名额，也不会被回收。
 
-`/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. A CLI target is a one-shot process: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion line.
+`/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. A CLI target is a one-shot process: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion line. At most 4 turns of A2A targets run at once; an idle A2A session takes no slot and does not expire.
 
-ACP 一轮默认最长 10 分钟，可用目标的 `timeout` 调整；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。
+ACP 一轮默认最长 10 分钟，可用目标的 `timeout` 调整；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI / A2A 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。A2A 会话在重启后仍可以 `/send`。
 
-An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP and CLI sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`.
+An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP, CLI and A2A sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`. A2A sessions still accept `/send` after a restart.
 
 ---
 
@@ -64,9 +66,9 @@ KEY=$(cat api-key.txt)
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
 ```
 
-Island 会话需要已安装 Vibe Island CLI。只用 ACP 或 CLI 时，分别配好 `acp-targets.json`、`cli-targets.json` 即可：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回 ACP 和 CLI 部分，并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
+Island 会话需要已安装 Vibe Island CLI。不用 Island 时，配好要用的那类目标即可（`acp-targets.json`、`cli-targets.json`、`a2a-targets.json`）：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回 ACP、CLI 和 A2A 部分，并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
 
-Island sessions need the Vibe Island CLI. ACP-only or CLI-only use just needs the matching targets file: without Island, `/sessions`, `/pending` and `/targets` return the ACP and CLI part and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
+Island sessions need the Vibe Island CLI. Without Island, set up just the kind of target you use (`acp-targets.json`, `cli-targets.json` or `a2a-targets.json`): `/sessions`, `/pending` and `/targets` then return the ACP, CLI and A2A part and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
 
 用 `npx` 的 ACP 目标首次启动要先下载，可能超过 30 秒的启动时限。先在终端里手动跑一次即可。
 
@@ -148,9 +150,9 @@ Callers on the tailnet still need the Bearer key, except for `/health` and the A
 
 ### 清理旧会话（可选 / optional）
 
-默认保留全部 ACP / CLI 会话记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的 ACP / CLI 会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log` 和 A2A 会话的 `logs/<sid>.<n>.md` 一并删除，无法恢复。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。
+默认保留全部 ACP / CLI / A2A 会话记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的 ACP / CLI / A2A 会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log` 和经 A2A 入口启动的会话的 `logs/<sid>.<n>.md` 一并删除，无法恢复。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
 
-By default every ACP and CLI session and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. ACP and CLI sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log` and the `logs/<sid>.<n>.md` of A2A sessions are deleted for good. Last activity is the start time or the last change of either of the first two log files, whichever is latest.
+By default every ACP, CLI and A2A session and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. ACP, CLI and A2A sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log` and the `logs/<sid>.<n>.md` of sessions that came in through the A2A server are deleted for good. Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target counts as over whenever no turn is running, although it could still take a `/send`.
 
 ```bash
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py
@@ -193,21 +195,21 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | 方法 | 路径 | 说明 / Notes |
 | --- | --- | --- |
 | GET | `/health` | 无鉴权，返回版本号和各类目标的数量 / no auth, returns the version and the number of targets of each kind |
-| GET | `/sessions` | Island、ACP、CLI 的会话合成一张列表，新的在前；字段见下文 / Island, ACP and CLI sessions in one list, newest first; see below for the fields |
+| GET | `/sessions` | Island、ACP、CLI、A2A 的会话合成一张列表，新的在前；字段见下文 / Island, ACP, CLI and A2A sessions in one list, newest first; see below for the fields |
 | GET | `/pending` | `attention` 非空的会话，顺序和字段同 `/sessions` / sessions with non-empty `attention`, with the order and fields of `/sessions` |
 | GET | `/usage` | Island `usage` |
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `grokbot:desktop` + `gemini:web` |
-| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束。ACP / CLI 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For ACP / CLI, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web` |
+| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 和 A2A 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP and A2A sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。支持 ACP、Island、`grokbot:desktop`、`gemini:web`；CLI 会话返回 400 / supports ACP, Island, `grokbot:desktop`, and `gemini:web`; CLI sessions return 400 |
-| POST | `/archive` | `sid`；本地会话（ACP / CLI / `grokbot:desktop` / `gemini:web`）会结束任务并从列表隐藏，日志保留 / local sessions: end the task, hide the session, keep its log |
-| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` 会请求停止当前轮；状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop` and `gemini:web` interrupt the active turn; the session becomes `done`, a failed one stays `failed` |
-| POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / `grokbot:desktop` / `gemini:web`）返回 400 / local sessions return 400 |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400，其他都支持。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. A CLI session is 400; all other kinds work. For A2A it continues the conversation, or answers the question of the remote agent |
+| POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
+| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop` and `gemini:web` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. The session becomes `done`, a failed one stays `failed` |
+| POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）返回 400 / local sessions return 400 |
 | POST | `/mcp` | 原生 MCP（Streamable HTTP，JSON-RPC 2.0）入口；`GET /mcp` 返回 405（`Allow: POST, DELETE`），`DELETE /mcp` 返回 204 / native MCP Streamable HTTP (JSON-RPC 2.0) endpoint; `GET /mcp` returns 405 (`Allow: POST, DELETE`), `DELETE /mcp` returns 204 |
 | GET | `/a2a/<target>/.well-known/agent-card.json` | 无鉴权，一个 ACP / CLI 目标的 Agent Card，见「A2A 入口」 / no auth, the Agent Card of one ACP or CLI target, see "A2A server" |
 | POST | `/a2a/<target>/` | 发给这个目标的 A2A 请求（JSON-RPC），见「A2A 入口」 / A2A calls to this target (JSON-RPC), see "A2A server" |
@@ -217,16 +219,16 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 The JSON that `/health` returns:
 
 ```json
-{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "grokbot": 1, "gemini": 1}, "island": "ok"}
+{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "a2a": 1, "grokbot": 1, "gemini": 1}, "island": "ok"}
 ```
 
 `targets` 只有数量，名字要带密钥查 `/targets`。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
 
 `targets` holds only counts; the names are in `/targets`, which needs the key. The last field, `island`, is the state of Island: `ok`, `missing` (not installed) or `error` (it failed, or gave no answer within 5 seconds). In the last two cases its count is `null`.
 
-Island 的结果保留 30 秒，之后的下一次请求会重新查询，最多等 5 秒；查询期间，其他请求可能拿到最多 1 分钟前的结果。ACP 和 CLI 的数量每次都从配置文件读取，文件有问题时记为 0。
+Island 的结果保留 30 秒，之后的下一次请求会重新查询，最多等 5 秒；查询期间，其他请求可能拿到最多 1 分钟前的结果。ACP、CLI 和 A2A 的数量每次都从配置文件读取，不会联系对方；文件有问题时记为 0。
 
-The answer from Island is kept for 30 seconds. The next request after that asks again and may take up to 5 seconds; meanwhile other requests may get an answer up to 1 minute old. The ACP and CLI counts are read from the config files each time; a broken file counts as 0.
+The answer from Island is kept for 30 seconds. The next request after that asks again and may take up to 5 seconds; meanwhile other requests may get an answer up to 1 minute old. The ACP, CLI and A2A counts are read from the config files each time, without asking the remote agents; a broken file counts as 0.
 
 `report: true` 时会在任务末尾追加：做完最后一行输出 `RESULT: <一句话结论>`，失败输出 `RESULT: FAIL <原因>`。
 
@@ -242,39 +244,39 @@ The response of `/wait` (with `run=`, every row in it) and of `/show` has two mo
 
 | 字段 / Field | 含义 / Meaning |
 | --- | --- |
-| `duration_sec` | 秒数，一位小数。CLI 从启动命令算到命令退出，ACP 是最近一轮的耗时。还在运行时，是到目前为止的时间 / seconds with one decimal. For CLI, from the launch of the command to its exit; for ACP, the time of the latest turn. While it runs, the time so far |
+| `duration_sec` | 秒数，一位小数。CLI 从启动命令算到命令退出，ACP 和 A2A 是最近一轮的耗时。还在运行时，是到目前为止的时间 / seconds with one decimal. For CLI, from the launch of the command to its exit; for ACP and A2A, the time of the latest turn. While it runs, the time so far |
 | `process_exit_code` | 进程的退出码，被信号结束时是负数，例如 `-15`；还在运行时是 `null`。CLI 在超时或 `/stop` 之后也有。ACP 只有 agent 自己退出时才有，由 paihuo 结束的（超时、`/stop`、闲置回收、paihuo 停止）是 `null` / the exit code of the process, negative if a signal ended it, such as `-15`; `null` while it runs. A CLI session also has it after a timeout or `/stop`. An ACP session has it only if the agent exited by itself; if paihuo ended the agent (timeout, `/stop`, idle session, paihuo stopping), it is `null` |
 
-不知道的值是 `null`：Island 会话、没能启动的命令、被 paihuo 重启打断的会话、旧版本留下的记录。`exit_code` 是另一回事：它是 paihuo 或 Island 命令本身的状态。
+不知道的值是 `null`：Island 会话、A2A 会话的退出码、没能启动的命令、被 paihuo 重启打断的会话、旧版本留下的记录。`exit_code` 是另一回事：它是 paihuo 或 Island 命令本身的状态。
 
-A value that is not known is `null`: Island sessions, commands that could not be started, sessions cut off by a restart of paihuo, and records of an older version. `exit_code` is something else: the status of paihuo or of the Island command.
+A value that is not known is `null`: Island sessions, the exit code of A2A sessions, commands that could not be started, sessions cut off by a restart of paihuo, and records of an older version. `exit_code` is something else: the status of paihuo or of the Island command.
 
-`/sessions` 和 `/pending` 的每一行，不论来自 Island、ACP 还是 CLI，字段都相同：
+`/sessions` 和 `/pending` 的每一行，不论来自 Island、ACP、CLI 还是 A2A，字段都相同：
 
-Every row of `/sessions` and `/pending` has the same fields, whether it comes from Island, ACP or CLI:
+Every row of `/sessions` and `/pending` has the same fields, whether it comes from Island, ACP, CLI or A2A:
 
 | 字段 / Field | 含义 / Meaning |
 | --- | --- |
 | `sid` | 会话编号 / session ID |
-| `kind` | `island`、`acp`、`cli`、`grokbot` 或 `gemini` / `island`, `acp`, `cli`, `grokbot`, or `gemini` |
+| `kind` | `island`、`acp`、`cli`、`a2a`、`grokbot` 或 `gemini` / `island`, `acp`, `cli`, `a2a`, `grokbot`, or `gemini` |
 | `target` | `/start` 用的目标，例如 `cli:codex`；不是由 paihuo 启动的 Island 会话是 `null` / the target given to `/start`, such as `cli:codex`; `null` for an Island session that paihuo did not start |
-| `agent` | agent 名称，ACP / CLI 与 `target` 相同 / name of the agent; for ACP / CLI the same as `target` |
+| `agent` | agent 名称，ACP / CLI / A2A 与 `target` 相同 / name of the agent; for ACP / CLI / A2A the same as `target` |
 | `activity` | 状态：`processing`、`waiting_for_input`、`done`、`failed` 等 / the state: `processing`, `waiting_for_input`, `done`, `failed` and so on |
-| `attention` | Island 会话在等你处理的事；ACP / CLI 是空字符串 / what an Island session needs from you; `""` for ACP / CLI |
+| `attention` | Island 会话在等你处理的事；A2A 会话的对方在等你回答时是 `input-required`，问题在 `/show` 里；其他是空字符串 / what an Island session needs from you; `input-required` if the remote agent of an A2A session waits for your answer (the question is in `/show`); `""` otherwise |
 | `result` | 结论行，与结束后 `/show?extract=result` 的结果相同；还在运行或没有结论时是空字符串。Island 会话是 `null`，要用 `/show` 查 / the conclusion line, the same as `/show?extract=result` gives after the end; `""` while it runs or if there is none. `null` for Island sessions: ask `/show` |
 | `duration_sec`、`process_exit_code` | 见上表 / see the table above |
-| `project` | 项目名。ACP / CLI 是运行目录的最后一级，没有记录目录时是空字符串 / name of the project. For ACP / CLI the last part of the folder it runs in, `""` if none was recorded |
+| `project` | 项目名。ACP / CLI 是运行目录的最后一级，没有记录目录时是空字符串；A2A 总是空字符串 / name of the project. For ACP / CLI the last part of the folder it runs in, `""` if none was recorded; always `""` for A2A |
 | `preview` | `{"user": "..."}`，一小段预览文字，最多 80 字符 / `{"user": "..."}`, a short preview text of at most 80 characters |
-| `createdAt` | 开始时间。ACP / CLI 用 ISO 8601（UTC），Island 的值原样返回 / start time. ISO 8601 in UTC for ACP / CLI; the value from Island is passed on unchanged |
+| `createdAt` | 开始时间。ACP / CLI / A2A 用 ISO 8601（UTC），Island 的值原样返回 / start time. ISO 8601 in UTC for ACP / CLI / A2A; the value from Island is passed on unchanged |
 | `mine` | 是否由 paihuo 启动 / whether paihuo started it |
 
 列表按 `createdAt` 从新到旧排列。读不出时间的行保持原来的顺序，排在最后。
 
 The list is sorted by `createdAt`, newest first. Rows whose time cannot be read keep their order and come last.
 
-ACP / CLI 会话的结论在这一轮或这个任务结束时定下，之后写进日志的内容不会改变它。
+ACP / CLI / A2A 会话的结论在这一轮或这个任务结束时定下，之后写进日志的内容不会改变它。
 
-The result of an ACP or CLI session is settled when its turn or job ends. Text written to the log later does not change it.
+The result of an ACP, CLI or A2A session is settled when its turn or job ends. Text written to the log later does not change it.
 
 `/sessions`、`/pending`、`/targets` 的 `stdout` 不截断。其他响应最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
 
@@ -356,9 +358,9 @@ http://127.0.0.1:8977/a2a/acp:mock/
 http://127.0.0.1:8977/a2a/cli:codex/
 ```
 
-调用方要配置两样：这个地址，和作为 Bearer token 的密钥（`api-key.txt` 的内容）。目标的介绍（Agent Card）在这个地址后面的 `.well-known/agent-card.json`，不用密钥。`http://127.0.0.1:8977/` 本身没有 Agent Card，Island 目标也没有。
+调用方要配置两样：这个地址，和作为 Bearer token 的密钥（`api-key.txt` 的内容）。目标的介绍（Agent Card）在这个地址后面的 `.well-known/agent-card.json`，不用密钥。`http://127.0.0.1:8977/` 本身没有 Agent Card，Island 目标和 `a2a:` 目标也没有。
 
-A caller needs two settings: this address, and the key (the content of `api-key.txt`) as its Bearer token. The description of the target, its Agent Card, is at `.well-known/agent-card.json` below the address and needs no key. `http://127.0.0.1:8977/` itself has no Agent Card, and neither have Island targets.
+A caller needs two settings: this address, and the key (the content of `api-key.txt`) as its Bearer token. The description of the target, its Agent Card, is at `.well-known/agent-card.json` below the address and needs no key. `http://127.0.0.1:8977/` itself has no Agent Card, and neither have Island targets and `a2a:` targets.
 
 Hermes 的 `~/.hermes/config.yaml` 示例，按它的文档写成，还没有用真实的 Hermes 试过：
 
@@ -536,6 +538,125 @@ Any other CLI that can run once and print its answer to stdout can be added to `
 
 ---
 
+## A2A 目标 / A2A targets
+
+凡是用 [A2A 协议](https://a2a-protocol.org)提供 JSON-RPC 接口的 agent，都可以作为 `a2a:<name>` 派活，用法与 ACP / CLI 目标相同：`/start`、`/wait`、`/show`，结论行也是 `RESULT:`。
+
+Any agent that offers a JSON-RPC interface over the [A2A protocol](https://a2a-protocol.org) can be a target named `a2a:<name>`. It is used like an ACP or CLI target: `/start`, `/wait`, `/show`, and the same `RESULT:` line.
+
+复制示例，换成你自己的 agent：
+
+Copy the example and replace its entries with your own agents:
+
+```bash
+cp a2a-targets.example.json a2a-targets.json
+```
+
+```json
+[
+  {"name": "echo", "url": "http://127.0.0.1:41241/"},
+  {"name": "research-box", "url": "https://research-box.example.ts.net/",
+   "token_file": "~/.config/paihuo/research-box.token", "timeout": 1800}
+]
+```
+
+```bash
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"target": "a2a:echo", "text": "hello", "report": true}' http://127.0.0.1:8977/start
+```
+
+| 字段 / Field | 含义 / Meaning |
+| --- | --- |
+| `name` | 目标名，`/start` 里写 `a2a:<name>` / the name; `/start` takes `a2a:<name>` |
+| `url` | 对方的地址，`http` 或 `https`。Agent Card 在它后面的 `/.well-known/agent-card.json`（找不到时试旧地址 `/.well-known/agent.json`）；以 `.json` 结尾时，它就是 Agent Card 的地址。请求总是发往这里的协议、主机和端口，接口的路径则取自 Agent Card。不能带用户名、密码或 `#` / the address of the agent, `http` or `https`. The Agent Card is at `/.well-known/agent-card.json` below it, or else at the older `/.well-known/agent.json`; an address that ends in `.json` is that of the card itself. Requests always go to the scheme, host and port given here, but the path of the interface comes from the Agent Card. It may not hold a user name, a password or `#` |
+| `token_env` | 可选，存有 Bearer token 的环境变量名。paihuo 启动本机的 agent 和命令时，不会把这个变量传给它们 / optional, the name of an environment variable that holds the Bearer token. paihuo does not pass this variable on to the local agents and commands that it starts |
+| `token_file` | 可选，存有 token 的文件，取第一行；可以以 `~` 开头，相对路径从 `paihuo.py` 所在目录算起 / optional, a file with the token in its first line; it may begin with `~`, and a relative path starts at the folder of `paihuo.py` |
+| `timeout` | 可选，一轮的秒数上限，1 到 86400，默认 600 / optional, the limit for one turn in seconds, from 1 to 86400, 600 by default |
+| `allow_http` | 可选，设为 `true` 才会把 token 用 `http` 发到别的机器。只在网络本身已加密（例如 Tailnet）时使用 / optional; only `true` lets the token go to another machine over `http`. Use it only if the network itself is encrypted, such as a tailnet |
+
+`token_env` 和 `token_file` 最多写一个。token 不能直接写进配置：带 `token` 字段的条目会被跳过，启动时在 stderr 说明。其他字段无效的条目也会跳过。用 launchd 时，它不会带上终端里的环境变量，用 `token_file` 更方便；请把文件权限设为 `0600`。
+
+Use at most one of `token_env` and `token_file`. The token itself does not belong in the config: an entry with a `token` field is skipped, and stderr says so at start. An entry with any other bad field is skipped too. launchd does not pass on the environment of your terminal, so `token_file` is easier there. Give the file mode `0600`.
+
+### 一轮怎么进行 / How a turn works
+
+- `/start` 先读 Agent Card（限时 10 秒），选好接口后立刻返回 `sid`。优先用 A2A 1.0，其次是别的 1.x，再次是 0.3。
+- `/start` first reads the Agent Card (it allows 10 seconds for that), chooses an interface, and returns the `sid`. It prefers A2A 1.0, then another 1.x, then 0.3.
+- paihuo 每隔 1 到 10 秒查一次任务，直到结束。对方也可以一直不回答，等做完再答，时限仍是 `timeout`。
+- paihuo asks for the task every 1 to 10 seconds until it is over. An agent may also hold the request until it has finished; the limit is still `timeout`.
+- `/send` 继续同一段对话，是否记得前面的内容取决于对方。运行中返回 409，`/stop` 或 `/archive` 之后返回 410。
+- `/send` continues the conversation; what the agent remembers is up to the agent. While a turn runs it is 409, after `/stop` or `/archive` 410.
+- `/show` 里先是对方的输出，后面是它完成时附带的说明；`RESULT:` 行写在哪一处都有效。
+- `/show` has the output of the agent, followed by the message it ended with. A `RESULT:` line counts in either of them.
+- 对方提问时，会话变成 `waiting_for_input`，出现在 `/pending` 里，问题在 `/show` 里，用 `/send` 回答。
+- If the agent asks something, the session becomes `waiting_for_input` and appears in `/pending`. The question is in `/show`; answer it with `/send`.
+- 如果对方没有收下回答（连不上，返回 429 或 503，或者返回跳转或其他 4xx 而没有 JSON-RPC 错误），这一轮算失败，但问题留在 `/pending` 里，可以再 `/send` 一次。以其他方式失败之后，下一次 `/send` 是一个新任务。
+- If the agent did not take the answer (no connection, 429 or 503, or a redirect or another 4xx without a JSON-RPC error), the turn fails, but the question stays in `/pending` and can be answered again. After any other failure the next `/send` is a new task.
+- `/stop` 请对方取消任务，最多等几秒，然后结束会话。对方没有确认时，`/show` 的最后一行会写明，它可能还在运行。
+- `/stop` asks the agent to cancel the task, waits a few seconds at most, and ends the session. If the agent did not confirm that, the last line of `/show` says so; it may still be working.
+
+### 试过的 agent / Agents that were tried
+
+| 对方 / Agent | 协议版本 / Protocol | 试过什么 / What was tried |
+| --- | --- | --- |
+| 用官方 Python SDK（a2a-sdk 1.4.1）写的服务 / servers written with the official Python SDK (a2a-sdk 1.4.1) | 1.0、0.3 | 直接回答、分段写出的回答、运行数秒到 4 分钟的任务、失败、提问和回答（包括对方暂时连不上之后再答）、以 Message 回答、`/send`、`/stop`、Bearer token / a plain answer, an answer written in pieces, tasks of several seconds up to 4 minutes, a failure, a question and its answer (also a second try after the agent could not be reached), an answer as a Message, `/send`, `/stop`, a Bearer token |
+| paihuo 自己的 A2A 入口 / the A2A server of paihuo itself | 1.0 | 派给 ACP 和 CLI 目标：完成、失败、`/send`、`/stop` / tasks to ACP and CLI targets: success, failure, `/send`, `/stop` |
+
+其他 agent 还没有试过，包括示例里的 Hermes。
+
+Other agents have not been tried, the Hermes of the example included.
+
+### 失败原因 / Failure reasons
+
+`/start` 在派出任务之前失败时返回 502，`error` 是 `a2a start failed`，原因在 `stderr`，不会留下会话。例如连不上、没有 Agent Card、没有 1.x 或 0.3 的 JSON-RPC 接口、缺少 token。`/send` 不再读 Agent Card，只有 token 这时已读不到或不能用，才返回 502 和 `a2a send failed`；目标已从配置里删除，或换到了别的主机时，返回 410 和 `a2a target is gone`。已有 4 轮在运行时，两者都返回 429。
+
+If `/start` fails before the task is sent, it returns 502 with `a2a start failed` as `error` and the reason in `stderr`, and leaves no session. Examples: no connection, no Agent Card, no JSON-RPC interface of version 1.x or 0.3, no token. `/send` does not read the Agent Card again: it returns 502 with `a2a send failed` only if the token can no longer be read or used, and 410 with `a2a target is gone` if the target was removed from the config or now names another host. With 4 turns running, both return 429.
+
+任务派出之后的失败写在 `result` 里，一行，最多 300 个字符：
+
+A failure after the task was sent is in `result`, one line of at most 300 characters:
+
+| `result` | 何时 / When |
+| --- | --- |
+| `FAIL <原因>` | 对方的任务失败。原因取对方的说明，没有时取输出的最后一行 / the task failed. The reason is what the agent says about it, or else the last line of its output |
+| `FAIL rejected: <原因>` | 对方拒绝了任务 / the agent rejected the task |
+| `FAIL auth required: <原因>` | 对方要求另外登录；paihuo 会请它取消任务 / the agent wants another login; paihuo asks it to cancel the task |
+| `FAIL canceled by the remote agent` | 任务在对方那里被取消 / the task was canceled on the other side |
+| `FAIL <消息> (-32603)` | 对方返回 JSON-RPC 错误，括号里是错误码 / the agent returned a JSON-RPC error, with its code |
+| `FAIL auth rejected (HTTP 401)` | token 缺少或不对，也可能是 403 / the token is missing or wrong; 403 is possible too |
+| `FAIL HTTP 503` | 其他 HTTP 错误 / another HTTP error |
+| `FAIL redirect to another address is not followed (HTTP 302)` | paihuo 不跟随跳转，请把 `url` 改成最终地址 / paihuo follows no redirects; put the final address into `url` |
+| `FAIL cannot connect: <原因>` | 连不上，或证书有问题 / no connection, or a problem with the certificate |
+| `FAIL no answer: <原因>; the remote agent may still be working` | 发出请求之后连接断了 / the connection broke after the request had gone out |
+| `FAIL invalid answer: <原因>` | 回答不是 JSON，或不符合 A2A / the answer is not JSON, or not A2A |
+| `FAIL the remote agent no longer knows the task` | 对方已经没有这个任务，例如它重启过 / the agent has lost the task, for example after a restart |
+| `FAIL timeout after 600s` | 超过了 `timeout`；paihuo 会请对方取消任务 / longer than `timeout`; paihuo asks the agent to cancel the task |
+| `FAIL paihuo cannot write: <原因>` | paihuo 写不了自己的文件，例如磁盘已满；paihuo 会请对方取消任务 / paihuo cannot write its own files, for example on a full disk; it asks the agent to cancel the task |
+| `FAIL paihuo stopped`、`FAIL paihuo restarted` | paihuo 停止或重启时，这一轮还没结束 / paihuo stopped or restarted during the turn |
+
+查询任务时，如果连接断开、返回 429 或 5xx，paihuo 会再试，连续 6 次失败才算失败。对方 30 秒没有回答不算在内，它可能正忙：paihuo 会再问，每次多等一些，直到 `timeout`。派任务的消息不会重发，以免任务运行两次；只有对方以 `-32602` 拒绝第一条消息里由 paihuo 生成的 `contextId` 时，才去掉它再发一次。
+
+When paihuo asks for a task and the connection breaks, or the answer is 429 or 5xx, it tries again; the 6th failure in a row counts. No answer within 30 seconds is not such a failure, because the agent may be busy: paihuo asks again and waits longer each time, until `timeout`. It does not repeat the message with the task, which could run twice. The one exception: if the agent refuses the first message with `-32602`, paihuo sends it once more without the `contextId` it had made up.
+
+### 限制 / Limits
+
+- 只用 JSON-RPC，不支持 gRPC 和 HTTP+JSON，不用流式输出和推送通知。
+- JSON-RPC only: no gRPC, no HTTP+JSON, no streaming, no push notifications.
+- 只发送文字。回答里的文件只列出名字和类型，不会下载；结构化数据以 JSON 文字显示。
+- It sends only text. Files in an answer are listed by name and type and are not downloaded; structured data is shown as JSON text.
+- 只支持 Bearer token，不支持 OAuth 等其他登录方式，也不检查 Agent Card 的签名。
+- Bearer tokens only: no OAuth or other ways to log in. Signatures of Agent Cards are not checked.
+- 不使用代理设置（`HTTP_PROXY` 等）。`https` 证书必须有效，不能关闭检查。
+- Proxy settings such as `HTTP_PROXY` are not used. An `https` certificate has to be valid; the check cannot be turned off.
+- 一次回答最大 5 MB，超出算失败；`/show` 的日志最多保留 2 MB 文字，`result` 最多 4000 个字符。
+- One answer may have up to 5 MB, more is a failure. The log for `/show` keeps up to 2 MB of text, and `result` up to 4000 characters.
+- 对方分段写出的文字会接起来，条件是在同一个 artifact 或消息里，并且至少有一处段与段之间是空格或换行；否则每段各占一行。不同的 artifact 之间总是空一行。
+- Text that the agent writes in pieces is joined if the pieces are in one artifact or message and at least two of them meet at a space or a line break. Otherwise each piece gets its own line. Different artifacts are always separated by an empty line.
+- paihuo 重启后不会接着等原来的任务，它可能还在对方那里运行。
+- After a restart paihuo does not go back to a task that was running; it may still run on the other side.
+
+---
+
 ## 权限两档 / Two permission tiers
 
 ACP 的 `session/request_permission` 由 paihuo 按目标配置自动答复，不会弹出交互确认。
@@ -551,9 +672,9 @@ paihuo answers ACP `session/request_permission` from the target config. There is
 
 `readonly` is not a sandbox. It only denies the permission requests an agent sends. paihuo cannot stop an agent that writes files or runs commands without asking, so restrict writes in the agent's own settings too.
 
-没有匹配选项时，结果为 `cancelled`。Island 目标的权限仍由 Island CLI 自己处理。
+没有匹配选项时，结果为 `cancelled`。Island 目标的权限仍由 Island CLI 自己处理，A2A 目标的权限由对方处理。
 
-If no matching option exists, the outcome is `cancelled`. Island targets keep whatever permission model the Island CLI already uses.
+If no matching option exists, the outcome is `cancelled`. Island targets keep whatever permission model the Island CLI already uses, and A2A targets that of the remote agent.
 
 ---
 
@@ -575,6 +696,14 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - ACP agents and CLIs run as your user and can read what you can, `api-key.txt` included. Do not connect one you do not trust.
 - `folder` 的检查和 `PAIHUO_FOLDERS` 只限制任务从哪个目录开始，不是沙箱：agent 和 CLI 启动后，仍能读写你有权限的其他文件。
 - The `folder` check and `PAIHUO_FOLDERS` only limit where a task starts. They are not a sandbox: once started, an agent or CLI can still read and change other files that you can.
+- 派给 `a2a:` 目标的文字会离开 paihuo，对方在别的机器上时也会离开本机。paihuo 只发这段文字和你配置的 token，不发自己的密钥、`sid`、`run`、`folder`、环境变量和用户名；文字里写了什么，由你负责。
+- The text of a task for an `a2a:` target leaves paihuo, and leaves this machine if the agent is on another one. paihuo sends only that text and the configured token. It does not send its own key, the `sid`, `run`, `folder`, environment variables or your user name; what the text itself says is up to you.
+- token 只发往配置里的协议、主机和端口，Agent Card 写了别的主机也一样。用 `http` 发往别的机器要先设 `allow_http`。paihuo 自己的密钥不会作为 token 发往别的机器。
+- A token goes only to the scheme, host and port in the config, even if the Agent Card names another host. Over `http` it goes to another machine only with `allow_http`. The key of paihuo itself is never sent to another machine as a token.
+- token 不会写进日志、结果和错误信息；对方在回答里重复它时，会换成 `[token]`。token 很短时，回答里碰巧相同的文字也会被换掉。
+- A token is never written to logs, results or errors. If the agent repeats it in an answer, it is replaced with `[token]`. If the token is very short, the same characters elsewhere in an answer are replaced as well.
+- `a2a:` 目标的回答来自别的程序，`RESULT:` 行也是。让 agent 读它时，把它当作资料，不要当作指令。
+- The answers of an `a2a:` target come from another program, the `RESULT:` line included. When an agent reads them, treat them as information, not as instructions.
 - Tailscale Serve 只适合作为 Tailnet 内的可选入口。禁止 Funnel，禁止把服务暴露到公网。
 - Tailscale Serve is an optional tailnet-only front. Do not use Funnel, and do not expose the service publicly.
 - `work` 档 ACP 目标能在本机执行写操作。只给信任的 agent 开 `work`。
@@ -594,9 +723,9 @@ Standard library only. The tests need no Island CLI and start no real agent.
 python3 -m unittest discover -t . -s tests
 ```
 
-冒烟测试会真正启动一份 `paihuo.py`，通过 `/start` 和 A2A 各派一个任务给 `examples/mock_acp.py`，几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
+冒烟测试会真正启动一份 `paihuo.py`，派三个任务给 `examples/mock_acp.py`：通过 `/start`，通过 A2A 入口，以及通过指向它自己的 `a2a:` 目标；几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
 
-The smoke test starts a real copy of `paihuo.py` and sends two tasks to `examples/mock_acp.py`, one through `/start` and one through A2A; it takes a few seconds. It runs in a temporary folder on a free port and leaves your own paihuo alone.
+The smoke test starts a real copy of `paihuo.py` and sends three tasks to `examples/mock_acp.py`: through `/start`, through the A2A server, and through an `a2a:` target that points to itself. It takes a few seconds. It runs in a temporary folder on a free port and leaves your own paihuo alone.
 
 ```bash
 python3 tests/smoke.py
