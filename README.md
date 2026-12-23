@@ -377,8 +377,8 @@ The state of a task that is over:
 
 Messages with the same `contextId` belong to one conversation, and each message is a new task:
 
-- ACP agent 记得前面的内容。会话已经结束时（闲置 15 分钟、被取消、让出名额，或 paihuo 重启过），paihuo 会另开一个，并在 `metadata.paihuo.note` 里说明它不记得之前的任务。
-- An ACP agent remembers what came before. If its session is over (idle for 15 minutes, canceled, its slot given up, or paihuo restarted), paihuo starts a new one and says in `metadata.paihuo.note` that it does not remember the earlier tasks.
+- ACP agent 记得前面的内容。会话已经结束时（闲置 15 分钟、超时、被取消、让出名额、agent 进程已退出，或 paihuo 重启过），paihuo 会另开一个，并在 `metadata.paihuo.note` 里说明它不记得之前的任务。
+- An ACP agent remembers what came before. If its session is over (idle for 15 minutes, timed out, canceled, its slot given up, the agent process gone, or paihuo restarted), paihuo starts a new one and says in `metadata.paihuo.note` that it does not remember the earlier tasks.
 - CLI 目标每次都重新开始，不记得前面的内容。
 - A CLI target starts afresh each time and remembers nothing.
 - 同一段对话一次只能有一个任务；还在运行时发来的消息会被拒绝（`-32004`）。
@@ -392,14 +392,16 @@ Messages with the same `contextId` belong to one conversation, and each message 
 
 - 只收发文字，不支持文件、流式输出和推送通知。
 - Text only: no files, no streaming, no push notifications.
-- 一个任务最多返回 100,000 个字符，超出时去掉开头。
-- A task returns at most 100,000 characters. If there are more, the beginning is cut off.
+- 一个任务最多返回 100,000 个字符，超出时去掉开头。ACP agent 一轮写的内容只记录前 2 MB，后面的会丢失，包括 `RESULT:` 行。
+- A task returns at most 100,000 characters. If there are more, the beginning is cut off. Of what an ACP agent writes in one turn, only the first 2 MB are recorded; the rest is lost, a `RESULT:` line included.
+- 任务结束后才写出的内容（例如命令留下的后台进程的输出）不算在任务里。
+- What is written after the end of a task, for example by a background process that a command leaves behind, is not part of the task.
 - 用 `/start` 派的任务在 A2A 里看不到。反过来，A2A 派的任务在 `/sessions` 里能看到。
 - Tasks started with `/start` cannot be seen through A2A. Tasks started through A2A do appear in `/sessions`.
 - 4 个 ACP 名额都在忙，或被 `/start` 的会话占着时，新任务返回错误 `-32603`，内容是 `acp concurrency limit`；CLI 任务同样最多 4 个。
 - If all 4 ACP slots are busy, or held by sessions from `/start`, a new task gets error `-32603` with `acp concurrency limit`. CLI tasks have a limit of 4 as well.
-- 同一条消息发两次，会运行两次。
-- A message that is sent twice runs twice.
+- paihuo 不识别重复的消息：同一条消息发两次，就是两条消息，可能运行两次。
+- paihuo does not recognize repeated messages: one that is sent twice counts as two messages and may run twice.
 - 被 `PAIHUO_KEEP_DAYS` 清理掉的任务，查询时返回 `-32001`（没有这个任务）。
 - A task that `PAIHUO_KEEP_DAYS` has removed is unknown: `-32001`.
 
