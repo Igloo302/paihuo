@@ -68,11 +68,27 @@ def wait_until_up(proc, base):
     return None, None
 
 
+def round_trip(base, key, target):
+    """Send a task to a target and return its sid."""
+    task = {"target": target, "text": "smoke test", "report": True}
+    status, reply = request(base + "/start", key, task)
+    sid = (reply or {}).get("sid")
+    check("%s: /start sends a task" % target, bool(sid), (status, reply))
+
+    status, reply = request(base + "/wait?timeout=30&sid=" + sid, key)
+    ok = status == 200 and reply.get("activity") == "waiting_for_input"
+    check("%s: /wait sees it finish" % target, ok, (status, reply))
+
+    status, reply = request(base + "/show?extract=result&sid=" + sid, key)
+    ok = status == 200 and reply.get("result") == "mock acp ok"
+    check("%s: /show returns its result" % target, ok, (status, reply))
+
+
 def run(proc, folder, base):
     status, reply = wait_until_up(proc, base)
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
-    counts = {"island": None, "acp": 1, "cli": 0, "grokbot": 1, "gemini": 1}
+    counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 1, "gemini": 1}
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
     for path, body in (("/sessions", None), ("/start", {})):
@@ -85,19 +101,7 @@ def run(proc, folder, base):
     ok = status == 200 and reply.get("island") == "missing"
     check("/sessions works without Vibe Island", ok, (status, reply))
 
-    task = {"target": "acp:mock", "text": "smoke test", "report": True}
-    status, reply = request(base + "/start", key, task)
-    sid = (reply or {}).get("sid")
-    check("/start sends a task to the mock agent", bool(sid), (status, reply))
-
-    status, reply = request(base + "/wait?timeout=30&sid=" + sid, key)
-    ok = status == 200 and reply.get("activity") == "waiting_for_input"
-    check("/wait sees it finish", ok, (status, reply))
-
-    status, reply = request(base + "/show?extract=result&sid=" + sid, key)
-    ok = status == 200 and reply.get("result") == "mock acp ok"
-    check("/show returns its result", ok, (status, reply))
-
+    round_trip(base, key, "acp:mock")
     a2a = base + "/a2a/acp:mock/"
     status, card = request(a2a + ".well-known/agent-card.json")
     [first, *_rest] = (card or {}).get("supportedInterfaces") or [{}]
@@ -122,6 +126,9 @@ def run(proc, folder, base):
     status, reply = request(a2a, key, call)
     ok = (reply or {}).get("result") == task
     check("A2A: GetTask returns the same task", ok, (status, reply))
+
+    # paihuo as its own remote agent: out as a client, back in as a server.
+    round_trip(base, key, "a2a:self")
 
     status, reply = request(
         base + "/mcp",
@@ -150,6 +157,10 @@ def main():
         with open(os.path.join(folder, "acp-targets.json"), "w") as fh:
             json.dump([MOCK], fh)
         port = free_port()
+        itself = "http://127.0.0.1:%d/a2a/acp:mock/" % port
+        with open(os.path.join(folder, "a2a-targets.json"), "w") as fh:
+            row = {"name": "self", "url": itself, "token_file": "api-key.txt"}
+            json.dump([row], fh)
         # An empty home folder: no Vibe Island, whatever this machine has.
         env = dict(os.environ, HOME=folder, PAIHUO_PORT=str(port))
         env.pop("PAIHUO_KEEP_DAYS", None)

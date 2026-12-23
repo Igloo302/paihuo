@@ -5,7 +5,7 @@ description: 通过本机的 paihuo 给其他 agent 派活（Claude Code、Codex
 
 # 用 paihuo 派活
 
-paihuo 是本机的 HTTP 服务，把任务交给这台电脑上的其他 agent 去做。你负责派活、等待、把结论告诉用户。
+paihuo 是本机的 HTTP 服务，把任务交给其他 agent 去做。它们大多在这台电脑上，`a2a:` 开头的可能在别的机器上。你负责派活、等待、把结论告诉用户。
 
 ## 准备
 
@@ -52,6 +52,8 @@ JSON
 - `text`：对方看不到你和用户的对话，所以要写全：做什么、在哪里、不能动什么、怎样算完成。它是 JSON 字符串，里面的 `"` 写成 `\"`，换行写成 `\n`
 - `folder`：在哪个目录里做，写绝对路径或以 `~` 开头。要看或改某个项目就必须写，不写时对方在 paihuo 自己的工作目录里做，看不到项目。用户没说是哪个目录，就先问
 - `report`：写 `true`，对方就会用一行 `RESULT: …` 收尾
+- 目标是 `a2a:` 开头时，对方只收到 `text` 里的文字，看不到这台电脑上的文件，`folder` 不起作用。`text` 可能会离开这台电脑，里面有不便外传的内容时，先问用户
+- 响应里有 `ignored` 时，列出的是这个目标用不上、没有生效的参数
 
 **3. 等它做完。**
 
@@ -91,8 +93,9 @@ paihuo '/show?sid=<sid>&extract=result'
 | 401 `unauthorized` | 密钥不对 | 检查 `PAIHUO_DIR` |
 | 400 `unknown … target` | 没有这个目标 | 用 `/targets` 里的 `id` |
 | 400、403，提到 `folder` | 目录不存在，或不允许使用 | 告诉用户，由用户决定是否放行。不要自己换一个目录 |
-| 409 `acp turn in progress` | 上一轮还没做完 | 先 `/wait` |
-| 410 `acp session expired` | 会话已经结束 | 重新 `/start`，把前情写进 `text` |
+| 409 `… turn in progress` | 上一轮还没做完 | 先 `/wait` |
+| 410 `… session expired` | 会话已经结束 | 重新 `/start`，把前情写进 `text` |
+| 410 `a2a target is gone` | 配置里已经没有这个目标 | 告诉用户 |
 | 429 `… concurrency limit` | 同时做的活太多 | 等一个做完再派 |
 | 502 `… start failed` | 对方没能启动 | 把 `stderr` 告诉用户 |
 

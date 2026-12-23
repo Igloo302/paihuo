@@ -71,6 +71,14 @@ class HttpTest(ServerCase):
         path = "/show?sid=%s&limit=%s" % (sid, big)
         self.assertEqual(self.call("GET", path)[0], 200)
 
+    def test_a_number_that_takes_minutes_to_read_is_refused(self):
+        raw = b'{"target": "acp:ok", "text": "x", "n": ' + b"9" * 5000 + b"}"
+        status, payload = self.call("POST", "/start", raw=raw)
+        self.assertEqual((status, payload), (400, {"error": "invalid json"}))
+        for path in ("/mcp", "/a2a/acp:ok/"):
+            payload = self.call("POST", path, raw=raw)[1]
+            self.assertEqual(payload["error"]["code"], -32700, path)
+
     def test_silent_connections_are_dropped(self):
         self.assertEqual(self.mod.Handler.timeout, self.mod.SOCKET_TIMEOUT_SEC)
         self.mod.Handler.timeout = 0.3

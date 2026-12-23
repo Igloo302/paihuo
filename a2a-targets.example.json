@@ -1,0 +1,17 @@
+[
+  {
+    "name": "hermes",
+    "url": "http://127.0.0.1:9900/",
+    "token_env": "HERMES_A2A_TOKEN"
+  },
+  {
+    "name": "research-box",
+    "url": "https://research-box.example.ts.net/",
+    "token_file": "~/.config/paihuo/research-box.token",
+    "timeout": 1800
+  },
+  {
+    "name": "echo",
+    "url": "http://127.0.0.1:41241/"
+  }
+]

@@ -23,6 +23,13 @@ class ExampleConfigTest(ServerCase):
             self.mod.load_acp_targets,
         )
 
+    def test_every_a2a_example_is_usable(self):
+        self.names(
+            "a2a-targets.example.json",
+            self.mod.A2A_TARGETS_PATH,
+            self.mod.load_a2a_targets,
+        )
+
     def test_every_cli_example_is_usable_and_documented(self):
         names = self.names(
             "cli-targets.example.json",

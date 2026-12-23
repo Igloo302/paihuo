@@ -5,6 +5,7 @@ registry.json.tmp
 paihuo.lock
 acp-targets.json
 cli-targets.json
+a2a-targets.json
 logs/
 workspace/
 chrome-profile/

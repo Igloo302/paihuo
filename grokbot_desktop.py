@@ -61,6 +61,11 @@ def _pgrep_running():
         return False
 
 
+def child_env():
+    """The environment for the app. paihuo puts its own function here."""
+    return dict(os.environ)
+
+
 def _start_app():
     args = [
         "open",
@@ -70,7 +75,9 @@ def _start_app():
         "--remote-debugging-port=%s" % CDP_PORT,
         "--remote-debugging-address=127.0.0.1",
     ]
-    subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.Popen(
+        args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env()
+    )
 
 
 def launch(timeout=30):
