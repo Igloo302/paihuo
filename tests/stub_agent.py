@@ -188,6 +188,9 @@ def main():
             say(mode, turn, msg["params"]["prompt"][0]["text"])
             stop = {"refusal": "refusal", "gives-up": "cancelled"}.get(mode, "end_turn")
             send(dict(reply, result={"stopReason": stop}))
+            if mode == "late-words":
+                time.sleep(0.3)
+                chunk("late words\n")
             if mode == "exit-after":
                 return
             if mode == "exit-slowly":

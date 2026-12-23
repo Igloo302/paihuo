@@ -26,6 +26,7 @@ MODES = (
     "emoji",
     "lone",
     "first-only",
+    "late-words",
     "slow-second",
     "slow-start",
     "hang",

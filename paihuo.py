@@ -6,6 +6,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -990,12 +991,21 @@ def acp_stderr_path(sid):
     return os.path.join(LOGS_DIR, sid + ".stderr.log")
 
 
-def read_acp_log(sid):
+def read_acp_log(sid, size=-1):
+    """The log of a session, or only the first `size` bytes of it."""
     try:
-        with open(acp_log_path(sid), encoding="utf-8", errors="replace") as fh:
-            return fh.read()
+        with open(acp_log_path(sid), "rb") as fh:
+            raw = io.BytesIO(fh.read(size))
     except FileNotFoundError:
         return ""
+    return io.TextIOWrapper(raw, encoding="utf-8", errors="replace").read()
+
+
+def log_size(sid):
+    try:
+        return os.path.getsize(acp_log_path(sid))
+    except OSError:
+        return 0
 
 
 def extract_result_from_text(text):
@@ -2906,11 +2916,13 @@ def keep_a2a_log(sid):
 
 def a2a_text(sid, number, entry):
     """What the agent wrote in one turn, without the JSON around it."""
-    kept = a2a_log_names(sid, entry)[number - 1]
+    turns, kept = a2a_turns(entry), a2a_log_names(sid, entry)[number - 1]
+    # What comes later, from a child left behind for example, is not part of it.
+    size = turns[number - 1].get("size", -1)
     # In this order: the next turn may move the log in between.
-    text = read_acp_log(sid) if number == len(a2a_turns(entry)) else ""
+    text = read_acp_log(sid, size) if number == len(turns) else ""
     if os.path.exists(acp_log_path(kept)):
-        text = read_acp_log(kept)
+        text = read_acp_log(kept, size)
     kind, path = parse_cli_extract(entry.get("extract"))
     if kind == "json-field":
         try:
@@ -2959,7 +2971,7 @@ def track_a2a_turn(sid, entry):
     if turn["state"] == "working":
         turns.append(turn)
     elif turns[-1]["state"] == "working":
-        turns[-1] = turn
+        turns[-1] = dict(turn, size=log_size(sid))
 
 
 def a2a_sessions(target):

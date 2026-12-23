@@ -61,8 +61,13 @@ class TasksCase(A2aCase):
         path = os.path.join(self.dir, "cli-targets.json")
         with open(path) as fh:
             targets = json.load(fh)
-        for name, extract in (("scripted", "last-line"), ("field", "json-field:text")):
-            args = [STUB_CLI, "scripted", "{prompt}"]
+        for name, mode, extract in (
+            ("scripted", "scripted", "last-line"),
+            ("field", "scripted", "json-field:text"),
+            ("late", "late-output", "last-line"),
+            ("late-field", "late-output", "json-field:text"),
+        ):
+            args = [STUB_CLI, mode, "{prompt}"]
             entry = {"name": name, "cmd": sys.executable, "args": args}
             targets.append(dict(entry, extract=extract))
         with open(path, "w") as fh:
@@ -319,6 +324,20 @@ class ContextTest(TasksCase):
         self.assertGreater(len(seen), 15)
         self.assertNotIn(False, seen)
 
+    def test_a_turn_that_begins_during_a_look_does_not_change_the_answer(self):
+        first = self.send("acp:echo", "one", contextId="c")
+        real, looks = self.mod.read_acp_log, []
+
+        def slow(sid, *args):
+            looks.append(sid)
+            if len(looks) == 1:
+                self.send("acp:echo", "two", contextId="c")
+            return real(sid, *args)
+
+        self.mod.read_acp_log = slow
+        self.assertEqual(self.task("acp:echo", first["id"]), first)
+        self.assertGreater(len(looks), 1)
+
     def test_a_turn_without_text_does_not_get_the_text_of_the_next(self):
         first = self.send("acp:silent", contextId="c")
         self.assertEqual(self.state(first), "COMPLETED")
@@ -484,6 +503,37 @@ class OutcomeTest(TasksCase):
         self.call("POST", "/stop", {"sid": sid})
         self.assertEqual(self.entry(sid)["activity"], "done")
         self.assertEqual(self.task("acp:ok", sid), task)
+
+    def test_output_after_the_end_does_not_belong_to_the_task(self):
+        self.mod.CLI_CHILD_WAIT_SEC = 0
+        gate = os.path.join(self.dir, "gate")
+        for target, before, after in (
+            ("cli:late", "the answer", "server ready"),
+            ("cli:late", "the answer", "x" * 150000),
+            ("cli:late-field", '{"text": "the answer"}', '{"text": "listening"}'),
+            ("cli:late", "the answer \u6d3b", "\u6d3b"),
+            ("cli:late", "", "server ready"),
+        ):
+            task = self.send(target, json.dumps([gate, before, after]))
+            if before:
+                self.assertIn("the answer", self.text(task))
+            else:
+                self.assertEqual(self.reason(task), "FAIL extract")
+            open(gate, "w").close()
+            log = self.mod.acp_log_path(task["id"])
+            size = len((before + after).encode()) + 2
+            self.until(lambda: os.path.getsize(log) == size)
+            self.assertEqual(self.task(target, task["id"]), task)
+            self.assertEqual(self.finished(target, task["id"]), task)
+            os.unlink(gate)
+
+    def test_words_after_the_turn_do_not_belong_to_the_task(self):
+        task = self.send("acp:late-words", contextId="c")
+        self.assertEqual(self.text(task), "RESULT: ok 1")
+        self.until(lambda: "late" in self.mod.read_acp_log(task["id"]))
+        self.assertEqual(self.task("acp:late-words", task["id"]), task)
+        self.send("acp:late-words", contextId="c")
+        self.assertEqual(self.task("acp:late-words", task["id"]), task)
 
     def test_a_long_text_keeps_its_end(self):
         text = "x" * 150000 + "\nRESULT: all good"
