@@ -5,6 +5,7 @@ registry.json.tmp
 acp-targets.json
 cli-targets.json
 logs/
+workspace/
 *.log
 stdout.log
 stderr.log

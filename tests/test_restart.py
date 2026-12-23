@@ -1,0 +1,122 @@
+"""What happens to sessions when paihuo itself stops or restarts."""
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from tests.harness import http_json, write_state_dir
+
+
+class RestartTest(unittest.TestCase):
+    """Runs the real main() in a child process."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="paihuo-test-")
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        write_state_dir(self.dir)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            self.port = sock.getsockname()[1]
+
+    def boot(self):
+        code = (
+            "import paihuo; paihuo.PORT = %d; paihuo.WAIT_POLL_SEC = 0.05; "
+            "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % self.port
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", code],
+            cwd=self.dir,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(self.end, proc)
+        for _ in range(100):
+            try:
+                if http_json(self.port, "GET", "/health")[0] == 200:
+                    return proc
+            except OSError:
+                time.sleep(0.05)
+        self.fail("server did not start")
+
+    @staticmethod
+    def end(proc, sig=signal.SIGKILL):
+        if proc.poll() is None:
+            proc.send_signal(sig)
+        return proc.wait(timeout=15)
+
+    def call(self, method, path, body=None):
+        with open(os.path.join(self.dir, "api-key.txt")) as fh:
+            return http_json(self.port, method, path, body, fh.read().strip())
+
+    def start(self, target):
+        body = {"target": target, "text": "x"}
+        return self.call("POST", "/start", body)[1]["sid"]
+
+    def test_unfinished_sessions_do_not_stay_processing_after_a_crash(self):
+        proc = self.boot()
+        busy, idle = self.start("acp:hang"), self.start("acp:ok")
+        job = self.start("cli:sleep")
+        self.call("GET", "/wait?sid=%s&timeout=5" % idle)
+        self.end(proc)
+        self.boot()
+        for sid in (busy, job):
+            payload = self.call("GET", "/wait?sid=%s&timeout=2" % sid)[1]
+            self.assertEqual(payload["activity"], "failed")
+            found = self.call("GET", "/show?sid=%s&extract=result" % sid)[1]
+            self.assertEqual(found["result"], "FAIL paihuo restarted")
+        payload = self.call("GET", "/wait?sid=%s&timeout=2" % idle)[1]
+        self.assertEqual(payload["activity"], "done")
+        found = self.call("GET", "/show?sid=%s&extract=result" % idle)[1]
+        self.assertEqual(found["result"], "ok 1")
+
+    @staticmethod
+    def children(pid):
+        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
+        pairs = [row.split() for row in rows.splitlines()]
+        return [int(child) for child, parent in pairs if int(parent) == pid]
+
+    def test_a_signal_ends_the_agents_and_paihuo_exits_cleanly(self):
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum):
+                self.check_exit(signum)
+
+    def check_exit(self, signum):
+        proc = self.boot()
+        # Neither of them ends by itself when paihuo goes away.
+        sids = [self.start("acp:deaf"), self.start("cli:sleep")]
+        agents = self.children(proc.pid)
+        self.assertEqual(len(agents), 2)
+        self.assertEqual(self.end(proc, signum), 0)
+        for pid in agents:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        with open(os.path.join(self.dir, "registry.json")) as fh:
+            sessions = json.load(fh)["sessions"]
+        for sid in sids:
+            self.assertEqual(sessions[sid]["activity"], "failed")
+            self.assertEqual(sessions[sid]["result"], "FAIL paihuo stopped")
+
+    def test_a_second_instance_leaves_the_first_ones_sessions_alone(self):
+        self.boot()
+        busy, idle = self.start("acp:hang"), self.start("acp:ok")
+        self.call("GET", "/wait?sid=%s&timeout=5" % idle)
+        code = "import paihuo; paihuo.PORT = %d; paihuo.main()" % self.port
+        second = subprocess.run(
+            [sys.executable, "-c", code], cwd=self.dir, capture_output=True, timeout=15
+        )
+        self.assertNotEqual(second.returncode, 0)
+        payload = self.call("GET", "/wait?sid=%s&timeout=1" % busy)[1]
+        self.assertEqual(payload["activity"], "processing")
+        status, payload = self.call("POST", "/send", {"sid": idle, "text": "x"})
+        self.assertEqual(status, 200, payload)
+
+
+if __name__ == "__main__":
+    unittest.main()
