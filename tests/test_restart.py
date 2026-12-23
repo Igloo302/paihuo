@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-from tests.harness import http_json, write_state_dir
+from tests.harness import STUB_CLI, http_json, write_state_dir
 
 
 class RestartTest(unittest.TestCase):
@@ -58,6 +58,29 @@ class RestartTest(unittest.TestCase):
     def start(self, target):
         body = {"target": target, "text": "x"}
         return self.call("POST", "/start", body)[1]["sid"]
+
+    def shown(self, sid):
+        payload = self.call("GET", "/show?sid=" + sid)[1]
+        return json.loads(payload["stdout"])["items"]
+
+    def test_a_half_written_result_is_not_a_result_after_a_crash(self):
+        target = {"name": "half", "cmd": sys.executable, "extract": "last-line"}
+        target["args"] = [STUB_CLI, "scripted", "{prompt}"]
+        with open(os.path.join(self.dir, "cli-targets.json"), "w") as fh:
+            json.dump([target], fh)
+        proc = self.boot()
+        text = json.dumps({"out": "RESULT: al", "sleep": 4, "code": 0})
+        body = {"target": "cli:half", "text": text}
+        sid = self.call("POST", "/start", body)[1]["sid"]
+        for _ in range(100):
+            if self.shown(sid):
+                break
+            time.sleep(0.05)
+        self.end(proc)
+        self.boot()
+        found = self.call("GET", "/show?sid=%s&extract=result" % sid)[1]
+        self.assertEqual(found["result"], "FAIL paihuo restarted")
+        self.assertEqual(self.shown(sid), [{"text": "RESULT: al"}])
 
     def test_unfinished_sessions_do_not_stay_processing_after_a_crash(self):
         proc = self.boot()

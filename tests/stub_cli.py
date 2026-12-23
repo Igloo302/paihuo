@@ -3,8 +3,15 @@
 
 import json
 import os
+import subprocess
 import sys
 import time
+
+
+def write_bytes(text):
+    """Write one byte per character, so a caller can send broken UTF-8."""
+    sys.stdout.buffer.write(text.encode("latin-1"))
+    sys.stdout.buffer.flush()
 
 
 def main():
@@ -33,6 +40,28 @@ def main():
         sys.stdout.flush()
         time.sleep(script.get("sleep", 0))
         sys.exit(script["code"])
+    elif mode == "two-parts":
+        gate, before, after = json.loads(prompt)
+        sys.stderr.write("stub: warming up\n")
+        sys.stderr.flush()
+        write_bytes(before)
+        for _ in range(1500):
+            if os.path.exists(gate):
+                break
+            time.sleep(0.02)
+        write_bytes(after)
+    elif mode == "late-child":
+        print("parent done", flush=True)
+        subprocess.Popen(["/bin/sh", "-c", "sleep 0.2; echo RESULT: from the child"])
+    elif mode in ("with-child", "leave-child", "stubborn-child"):
+        trap = "trap '' TERM; " if mode == "stubborn-child" else ""
+        script = trap + "echo $$; while :; do sleep 0.1; done"
+        # The parent says its line only once the child is up.
+        child = subprocess.Popen(["/bin/sh", "-c", script], stdout=subprocess.PIPE)
+        print(int(child.stdout.readline()), flush=True)
+        if mode != "leave-child":
+            time.sleep(20)
+        print("parent done")
 
 
 if __name__ == "__main__":
