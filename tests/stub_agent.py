@@ -57,8 +57,12 @@ def ask_permission(size):
     return outcome.get("optionId") or outcome["outcome"]
 
 
-def say(mode, turn):
-    if mode == "long":
+def say(mode, turn, prompt):
+    if mode == "echo" or (mode == "silent" and turn > 1):
+        chunk(prompt)
+    elif mode == "silent":
+        pass
+    elif mode == "long":
         for n in range(400):
             chunk("line %04d %s\n" % (n, "x" * 40))
         chunk("RESULT: long ok\n")
@@ -181,9 +185,12 @@ def main():
                 continue
             if mode == "slow-second" and turn > 1:
                 time.sleep(0.6)
-            say(mode, turn)
-            stop = "refusal" if mode == "refusal" else "end_turn"
+            say(mode, turn, msg["params"]["prompt"][0]["text"])
+            stop = {"refusal": "refusal", "gives-up": "cancelled"}.get(mode, "end_turn")
             send(dict(reply, result={"stopReason": stop}))
+            if mode == "late-words":
+                time.sleep(0.3)
+                chunk("late words\n")
             if mode == "exit-after":
                 return
             if mode == "exit-slowly":

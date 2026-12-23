@@ -1,5 +1,6 @@
 """Authentication, input validation and file modes."""
 
+import http.client
 import json
 import os
 import socket
@@ -24,6 +25,22 @@ class HttpTest(ServerCase):
     def test_wrong_keys_get_401_even_when_not_ascii(self):
         for key in ("nope", "\u00e9\u00e9", "\u5bc6\u94a5"):
             self.assertEqual(self.call("GET", "/usage", key=key)[0], 401, key)
+
+    def test_the_word_bearer_may_be_written_in_any_case(self):
+        for header, status in (
+            ("bearer " + self.mod.API_KEY, 200),
+            ("BEARER  " + self.mod.API_KEY, 200),
+            ("bearer nope", 401),
+            ("Bearer", 401),
+            ("Bearer ", 401),
+            ("Basic " + self.mod.API_KEY, 401),
+            ("Bearer" + self.mod.API_KEY, 401),
+            (self.mod.API_KEY, 401),
+        ):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            conn.request("GET", "/targets", headers={"Authorization": header})
+            self.assertEqual(conn.getresponse().status, status, header[:7])
+            conn.close()
 
     def test_bad_numbers_get_400(self):
         for path in (

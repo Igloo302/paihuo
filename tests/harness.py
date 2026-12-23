@@ -9,6 +9,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 
@@ -25,6 +26,7 @@ MODES = (
     "emoji",
     "lone",
     "first-only",
+    "late-words",
     "slow-second",
     "slow-start",
     "hang",
@@ -55,6 +57,9 @@ MODES = (
     "cwd",
     "stubborn-child",
     "crash",
+    "echo",
+    "silent",
+    "gives-up",
 )
 
 
@@ -221,3 +226,99 @@ class ServerCase(unittest.TestCase):
     def rows(self, path="/sessions"):
         payload = self.call("GET", path)[1]
         return payload, json.loads(payload["stdout"])
+
+
+class A2aCase(ServerCase):
+    """Talks to /a2a/<target>/ the way an A2A client does."""
+
+    def setUp(self):
+        super().setUp()
+        self.mod.A2A_KEEP_ALIVE_SEC = 0.1
+
+    def http(self, method, path, body=None, key=None, headers=None, timeout=30):
+        """Returns (status, headers, body). Without a key it sends none."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
+        headers = dict(headers or {})
+        if key is not None:
+            headers["Authorization"] = "Bearer " + key
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            return resp.status, resp.headers, resp.read()
+        finally:
+            conn.close()
+
+    def post(self, target, raw, headers=None, timeout=30):
+        """POST a body as it is and return the JSON-RPC reply."""
+        if headers is None:
+            headers = {"Content-Type": "application/json"}
+        status, _headers, body = self.http(
+            "POST", "/a2a/%s/" % target, raw, self.mod.API_KEY, headers, timeout
+        )
+        self.assertEqual(status, 200, body)
+        reply = json.loads(body.decode("utf-8"))
+        self.assertEqual(reply["jsonrpc"], "2.0")
+        self.assertEqual(len(reply), 3, reply)
+        return reply
+
+    def rpc(self, target, method, params=None, **options):
+        call = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}
+        return self.post(target, json.dumps(call).encode("utf-8"), **options)
+
+    def ok(self, *args, **options):
+        reply = self.rpc(*args, **options)
+        self.assertIn("result", reply, reply)
+        return reply["result"]
+
+    def fails(self, code, *args, **options):
+        """The call is refused with this code; returns the message."""
+        reply = self.rpc(*args, **options)
+        self.assertIn("error", reply, reply)
+        self.assertEqual(reply["error"]["code"], code, reply)
+        for detail in reply["error"].get("data", []):
+            self.assertIn("@type", detail)
+        return reply["error"]["message"]
+
+    @staticmethod
+    def message(text="hello", **fields):
+        message = {"messageId": "m1", "role": "ROLE_USER", "parts": [{"text": text}]}
+        return dict(message, **fields)
+
+    def send(self, target, text="hello", at_once=False, extra=None, **fields):
+        """SendMessage; returns the task. `fields` go into the message."""
+        params = {"message": self.message(text, **fields)}
+        params["configuration"] = {"returnImmediately": at_once}
+        if extra is not None:
+            params["metadata"] = {"paihuo": extra}
+        result = self.ok(target, "SendMessage", params)
+        self.assertEqual(list(result), ["task"])
+        return result["task"]
+
+    def task(self, target, task_id):
+        return self.ok(target, "GetTask", {"id": task_id})
+
+    def finished(self, target, task_id, limit=10):
+        """Poll like a client until the task is over."""
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            task = self.task(target, task_id)
+            if self.state(task) != "WORKING":
+                return task
+            time.sleep(0.02)
+        self.fail("the task did not end")
+
+    @staticmethod
+    def state(task):
+        return task["status"]["state"].replace("TASK_STATE_", "")
+
+    def text(self, task):
+        """The text of the only artifact."""
+        [artifact] = task["artifacts"]
+        [part] = artifact["parts"]
+        return part["text"]
+
+    def reason(self, task):
+        """The text of the status message of a task without a result."""
+        self.assertNotIn("artifacts", task)
+        [part] = task["status"]["message"]["parts"]
+        return part["text"]
