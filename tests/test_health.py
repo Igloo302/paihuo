@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import threading
 import time
 import unittest
@@ -107,6 +108,47 @@ class HealthTest(ServerCase):
         self.island("wait_for_gate()\ntargets(1)\n")
         self.assertEqual(self.health(), self.expected("error", None))
         self.assertFalse(os.path.exists(self.gate))
+
+    def test_an_island_that_hangs_leaves_no_process_behind(self):
+        self.mod.HEALTH_ISLAND_SEC = 0.5
+        pid_file = os.path.join(self.dir, "child-pid")
+        self.island(
+            "import subprocess\n"
+            "child = subprocess.Popen(['sleep', '30'])\n"
+            "with open(%r, 'w') as fh:\n"
+            "    fh.write(str(child.pid))\n"
+            "child.wait()\n" % pid_file
+        )
+        self.assertEqual(self.health(), self.expected("error", None))
+        with open(pid_file) as fh:
+            pid = int(fh.read())
+        self.addCleanup(self.end, pid)
+        deadline = time.monotonic() + 3
+        while self.is_running(pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(self.is_running(pid))
+
+    @staticmethod
+    def is_running(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    @staticmethod
+    def end(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def test_a_missing_targets_file_counts_as_empty_and_stays_missing(self):
+        for path in (self.mod.ACP_TARGETS_PATH, self.mod.CLI_TARGETS_PATH):
+            os.unlink(path)
+        self.assertEqual(self.health(), self.expected("missing", None, acp=0, cli=0))
+        self.assertFalse(os.path.exists(self.mod.ACP_TARGETS_PATH))
+        self.assertFalse(os.path.exists(self.mod.CLI_TARGETS_PATH))
 
     def test_island_is_not_asked_again_for_a_while(self):
         for script, state, count in (

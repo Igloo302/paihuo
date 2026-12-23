@@ -166,17 +166,34 @@ def island_installed():
     return os.path.exists(ISLAND)
 
 
-def run_island(args, timeout=TIMEOUT_SEC, clip_output=True):
+def run_in_own_group(cmd, timeout, **options):
+    """subprocess.run(), but a timeout also ends what the command has started."""
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        **options
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def run_island(args, timeout=TIMEOUT_SEC, clip_output=True, own_group=False):
     cmd = [ISLAND, "--json"] + list(args)
+    options = {"encoding": "utf-8", "errors": "replace", "shell": False}
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            shell=False,
-        )
+        if own_group:
+            proc = run_in_own_group(cmd, timeout, **options)
+        else:
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout, **options)
         stdout = proc.stdout or ""
         stderr = proc.stderr or ""
         if clip_output:
@@ -2302,8 +2319,12 @@ def name_ignored(payload, body):
 
 def ask_island_health():
     """Island's state and number of targets, by the same rules as /targets."""
+    # Anyone can call this again and again, so a timeout must leave nothing behind.
     code, stdout, _stderr, _timed_out = run_island(
-        ["start", "--list"], timeout=HEALTH_ISLAND_SEC, clip_output=False
+        ["start", "--list"],
+        timeout=HEALTH_ISLAND_SEC,
+        clip_output=False,
+        own_group=True,
     )
     if code == 0:
         try:
@@ -2338,9 +2359,10 @@ def island_health():
         HEALTH_LOCK.release()
 
 
-def count_targets(load):
+def count_targets(path, load):
     try:
-        return len(load())
+        # load() would create a missing file; without a key nothing is written.
+        return len(load()) if os.path.exists(path) else 0
     except (OSError, ValueError, RecursionError):
         return 0  # A bad targets file must not make paihuo look dead.
 
@@ -2353,8 +2375,8 @@ def health_payload():
         "version": VERSION,
         "targets": {
             "island": count,
-            "acp": count_targets(load_acp_targets),
-            "cli": count_targets(load_cli_targets),
+            "acp": count_targets(ACP_TARGETS_PATH, load_acp_targets),
+            "cli": count_targets(CLI_TARGETS_PATH, load_cli_targets),
         },
         "island": state,
     }
