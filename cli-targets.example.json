@@ -1,0 +1,20 @@
+[
+  {
+    "name": "claude",
+    "cmd": "claude",
+    "args": ["-p", "{prompt}"],
+    "extract": "last-line"
+  },
+  {
+    "name": "codex",
+    "cmd": "codex",
+    "args": ["exec", "{prompt}"],
+    "extract": "last-line"
+  },
+  {
+    "name": "grok",
+    "cmd": "grok",
+    "args": ["-p", "{prompt}"],
+    "extract": "last-line"
+  }
+]

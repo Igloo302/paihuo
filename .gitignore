@@ -3,6 +3,7 @@ api-key.txt
 registry.json
 registry.json.tmp
 acp-targets.json
+cli-targets.json
 logs/
 *.log
 stdout.log

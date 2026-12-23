@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal local HTTP wrapper around the Vibe Island CLI and ACP agents."""
+"""Minimal local HTTP wrapper around the Vibe Island CLI, ACP agents, and headless CLIs."""
 
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
 SHOW_EXTRACT_LIMIT = 50
 REGISTRY_THREAD_LOCK = threading.Lock()
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
+CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 ACP_LINE_MAX = 1_000_000
 ACP_TURN_MAX = 2_000_000
@@ -508,6 +509,9 @@ def lookup_session(sid):
     acp_row = lookup_acp_session_row(sid)
     if acp_row is not None:
         return acp_row, None, ""
+    cli_row = lookup_cli_session_row(sid)
+    if cli_row is not None:
+        return cli_row, None, ""
     return lookup_island_session(sid)
 
 
@@ -1344,6 +1348,529 @@ def acp_stop(sid):
 
 
 
+CLI_TURN_HARD_SEC = 600
+CLI_MAX_CONCURRENT = 4
+CLI_LIVE = {}
+CLI_LIVE_LOCK = threading.Lock()
+
+
+def resolve_cli_exec_path(value):
+    if not isinstance(value, str):
+        return value
+    raw = value.strip()
+    if not raw:
+        return raw
+    expanded = os.path.expanduser(raw)
+    if os.path.isabs(expanded):
+        return expanded
+    looks_like_path = (
+        raw.startswith((".", "~"))
+        or os.sep in raw
+        or (os.altsep and os.altsep in raw)
+        or raw.endswith((".py", ".js", ".mjs", ".cjs", ".sh"))
+    )
+    if looks_like_path and not raw.startswith("@") and "{prompt}" not in raw:
+        return os.path.abspath(os.path.join(BASE_DIR, expanded))
+    return raw
+
+
+def ensure_cli_targets_file():
+    if os.path.exists(CLI_TARGETS_PATH):
+        return
+    tmp_path = CLI_TARGETS_PATH + ".tmp"
+    with open(tmp_path, "w") as fh:
+        fh.write("[]\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, CLI_TARGETS_PATH)
+
+
+def parse_cli_extract(value):
+    if value == "last-line":
+        return "last-line", None
+    if isinstance(value, str) and value.startswith("json-field:"):
+        path = value[len("json-field:") :].strip()
+        if path:
+            return "json-field", path
+    return None, None
+
+
+def load_cli_targets():
+    ensure_cli_targets_file()
+    try:
+        with open(CLI_TARGETS_PATH, "r") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        cmd = item.get("cmd")
+        args = item.get("args")
+        extract = item.get("extract")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(cmd, str) or not cmd.strip():
+            continue
+        if args is None:
+            args = []
+        if not isinstance(args, list) or any(not isinstance(a, str) for a in args):
+            continue
+        kind, path = parse_cli_extract(extract)
+        if kind is None:
+            continue
+        out.append(
+            {
+                "name": name.strip(),
+                "cmd": resolve_cli_exec_path(cmd.strip()),
+                "args": [resolve_cli_exec_path(a) for a in args],
+                "extract": extract,
+                "extract_kind": kind,
+                "extract_path": path,
+            }
+        )
+    return out
+
+
+def find_cli_target(name):
+    for item in load_cli_targets():
+        if item["name"] == name:
+            return item
+    return None
+
+
+def cli_target_rows():
+    rows = []
+    for item in load_cli_targets():
+        rows.append(
+            {
+                "id": "cli:" + item["name"],
+                "label": item["name"],
+                "agent": "cli",
+                "agentKey": "cli",
+                "folder": None,
+            }
+        )
+    return rows
+
+
+def merge_cli_targets_stdout(stdout):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected targets payload")
+    targets = data.get("targets")
+    if not isinstance(targets, list):
+        raise ValueError("targets is not a list")
+    targets.extend(cli_target_rows())
+    data["targets"] = targets
+    return json.dumps(data, ensure_ascii=False)
+
+
+def is_cli_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("kind") == "cli":
+        return True
+    target = entry.get("target")
+    return isinstance(target, str) and target.startswith("cli:")
+
+
+def resolve_cli_sid(sid):
+    data = load_registry()
+    sessions = data.get("sessions") or {}
+    if sid in sessions and is_cli_entry(sessions.get(sid)):
+        return sid
+    if len(sid) < 6:
+        return None
+    hits = []
+    for key, entry in sessions.items():
+        if isinstance(key, str) and key.startswith(sid) and is_cli_entry(entry):
+            hits.append(key)
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def lookup_cli_session_row(sid):
+    real = resolve_cli_sid(sid)
+    if not real:
+        if isinstance(sid, str) and sid.startswith("cli-"):
+            entry = registry_session(sid)
+            if is_cli_entry(entry):
+                real = sid
+        if not real:
+            return None
+    entry = registry_session(real) or {}
+    live = None
+    with CLI_LIVE_LOCK:
+        live = CLI_LIVE.get(real)
+    activity = entry.get("activity") or "done"
+    if live is not None:
+        activity = live.get("activity") or activity
+    preview = entry.get("preview") or ""
+    if not isinstance(preview, str):
+        preview = str(preview)
+    return {
+        "sid": real,
+        "agent": {"name": entry.get("target") or "cli"},
+        "activity": activity,
+        "attention": "",
+        "project": "",
+        "preview": {"user": preview[:80]},
+        "createdAt": entry.get("at"),
+        "mine": True,
+        "kind": "cli",
+        "expired": bool(entry.get("expired")),
+    }
+
+
+def cli_session_rows():
+    data = load_registry()
+    sessions = data.get("sessions") or {}
+    rows = []
+    for sid, entry in sessions.items():
+        if not isinstance(sid, str) or not is_cli_entry(entry):
+            continue
+        row = lookup_cli_session_row(sid)
+        if row:
+            rows.append(row)
+    return rows
+
+
+def merge_cli_sessions_stdout(stdout):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected simplified sessions payload")
+    rows = data.get("sessions")
+    if not isinstance(rows, list):
+        raise ValueError("sessions is not a list")
+    seen = set()
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("sid"), str):
+            seen.add(row.get("sid"))
+    for row in cli_session_rows():
+        sid = row.get("sid")
+        if sid in seen:
+            continue
+        rows.append(
+            {
+                "sid": sid,
+                "agent": _agent_name(row.get("agent")),
+                "activity": row.get("activity"),
+                "attention": row.get("attention"),
+                "project": row.get("project"),
+                "preview": row.get("preview") or {"user": ""},
+                "createdAt": row.get("createdAt"),
+                "mine": True,
+            }
+        )
+    data["sessions"] = rows
+    return json.dumps(data, ensure_ascii=False)
+
+
+def fill_prompt_args(args, prompt):
+    filled = []
+    saw = False
+    for item in args:
+        if "{prompt}" in item:
+            filled.append(item.replace("{prompt}", prompt))
+            saw = True
+        else:
+            filled.append(item)
+    if not saw:
+        filled.append(prompt)
+    return filled
+
+
+def json_field_value(data, path):
+    cur = data
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur.get(part)
+            continue
+        if isinstance(cur, list) and part.isdigit():
+            idx = int(part)
+            if 0 <= idx < len(cur):
+                cur = cur[idx]
+                continue
+        return None
+    if cur is None:
+        return None
+    if isinstance(cur, str):
+        return cur
+    if isinstance(cur, (int, float, bool)):
+        return str(cur)
+    return json.dumps(cur, ensure_ascii=False)
+
+
+def extract_cli_conclusion(stdout, target):
+    text = stdout or ""
+    kind = target.get("extract_kind")
+    if kind == "last-line":
+        found = None
+        for line in text.splitlines():
+            if line.strip():
+                found = line.strip()
+        return found
+    if kind == "json-field":
+        payload = None
+        stripped = text.strip()
+        try:
+            payload = json.loads(stripped)
+        except (ValueError, json.JSONDecodeError, TypeError):
+            for line in reversed(stripped.splitlines()):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    payload = json.loads(line)
+                    break
+                except (ValueError, json.JSONDecodeError, TypeError):
+                    payload = None
+        if payload is None:
+            return None
+        value = json_field_value(payload, target.get("extract_path") or "")
+        if isinstance(value, str):
+            value = value.strip()
+        return value or None
+    return None
+
+
+def kill_process_group(proc):
+    if proc is None:
+        return
+    pid = proc.pid
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            pass
+
+
+def cli_live_count():
+    with CLI_LIVE_LOCK:
+        return len(CLI_LIVE)
+
+
+def write_cli_log(sid, text):
+    ensure_logs_dir()
+    path = acp_log_path(sid)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write(text or "")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def write_cli_stderr(sid, text):
+    ensure_logs_dir()
+    path = acp_stderr_path(sid)
+    with open(path, "wb") as fh:
+        if isinstance(text, str):
+            fh.write(text.encode("utf-8", "replace"))
+        elif text:
+            fh.write(text)
+
+
+def run_cli_job(sid, target, prompt, cwd):
+    argv = [target["cmd"]] + fill_prompt_args(target["args"], prompt)
+    proc = None
+    stdout = ""
+    stderr = ""
+    timed_out = False
+    stopped = False
+    try:
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            start_new_session=True,
+            shell=False,
+        )
+        with CLI_LIVE_LOCK:
+            live = CLI_LIVE.get(sid)
+            if live is not None:
+                live["proc"] = proc
+                stopped = bool(live.get("stopped"))
+        if stopped:
+            kill_process_group(proc)
+        try:
+            out_b, err_b = proc.communicate(timeout=CLI_TURN_HARD_SEC)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            kill_process_group(proc)
+            try:
+                out_b, err_b = proc.communicate(timeout=2)
+            except Exception:
+                out_b, err_b = b"", b""
+        stdout = (out_b or b"").decode("utf-8", "replace")
+        stderr = (err_b or b"").decode("utf-8", "replace")
+    except Exception as exc:
+        stderr = str(exc)
+        if proc is not None:
+            kill_process_group(proc)
+    with CLI_LIVE_LOCK:
+        live = CLI_LIVE.get(sid) or {}
+        stopped = stopped or bool(live.get("stopped"))
+    write_cli_log(sid, stdout)
+    write_cli_stderr(sid, stderr)
+    code = proc.returncode if proc is not None else 1
+    if stopped:
+        update_registry_session(
+            sid, {"activity": "done", "result": "FAIL stopped", "expired": True}
+        )
+    elif timed_out:
+        update_registry_session(
+            sid,
+            {
+                "activity": "failed",
+                "result": "FAIL timeout after %ss" % CLI_TURN_HARD_SEC,
+                "expired": True,
+            },
+        )
+    elif code != 0:
+        conclusion = extract_cli_conclusion(stdout, target)
+        update_registry_session(
+            sid,
+            {
+                "activity": "failed",
+                "result": conclusion
+                if conclusion
+                else ("FAIL exit %s" % code),
+                "preview": (stdout or stderr or "")[:80],
+                "expired": True,
+            },
+        )
+    else:
+        conclusion = extract_cli_conclusion(stdout, target)
+        fields = {
+            "activity": "done",
+            "preview": (stdout or "")[:80],
+            "expired": True,
+        }
+        if conclusion is not None:
+            fields["result"] = conclusion
+        else:
+            fields["activity"] = "failed"
+            fields["result"] = "FAIL extract"
+        update_registry_session(sid, fields)
+    with CLI_LIVE_LOCK:
+        CLI_LIVE.pop(sid, None)
+
+
+def start_cli_session(name, text, run, folder):
+    target = find_cli_target(name)
+    if target is None:
+        return 400, {"error": "unknown cli target"}
+    if cli_live_count() >= CLI_MAX_CONCURRENT:
+        return 429, {"error": "cli concurrency limit"}
+    cwd = BASE_DIR
+    if isinstance(folder, str) and folder.strip():
+        cwd = os.path.abspath(os.path.expanduser(folder.strip()))
+        if not os.path.isdir(cwd):
+            return 400, {"error": "folder must be an existing directory"}
+    sid = "cli-" + str(uuid.uuid4())
+    extra = {
+        "kind": "cli",
+        "activity": "processing",
+        "result": "",
+        "preview": text[:80],
+        "expired": False,
+        "extract": target["extract"],
+    }
+    record_dispatch(sid, "cli:" + name, run, extra=extra)
+    with CLI_LIVE_LOCK:
+        CLI_LIVE[sid] = {"proc": None, "activity": "processing", "stopped": False}
+    worker = threading.Thread(
+        target=run_cli_job, args=(sid, target, text, cwd), daemon=True
+    )
+    worker.start()
+    payload = {
+        "exit_code": 0,
+        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
+        "stderr": "",
+        "sid": sid,
+    }
+    if run:
+        payload["run"] = run
+    return 200, payload
+
+
+def cli_show_stdout(sid, limit, offset):
+    real = resolve_cli_sid(sid)
+    if not real:
+        return None
+    text = read_acp_log(real)
+    items = []
+    if text:
+        for line in text.splitlines():
+            items.append({"text": line})
+        if not items:
+            items.append({"text": text})
+    if offset:
+        items = items[:-offset] if offset < len(items) else []
+    use_limit = limit if limit is not None else None
+    if use_limit is not None and len(items) > use_limit:
+        items = items[-use_limit:]
+    payload = {"sid": real, "markdown": text, "items": items}
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def cli_send(sid, text):
+    real = resolve_cli_sid(sid)
+    entry = registry_session(real) if real else None
+    live = None
+    if real:
+        with CLI_LIVE_LOCK:
+            live = CLI_LIVE.get(real)
+    if not is_cli_entry(entry) and live is None:
+        return None
+    return 400, {"error": "cli session cannot send"}
+
+
+def cli_stop(sid):
+    real = resolve_cli_sid(sid) or sid
+    entry = registry_session(real) if real else None
+    live = None
+    with CLI_LIVE_LOCK:
+        live = CLI_LIVE.get(real)
+        if live is not None:
+            live["stopped"] = True
+            proc = live.get("proc")
+        else:
+            proc = None
+    if live is None and not is_cli_entry(entry):
+        return None
+    if proc is not None:
+        kill_process_group(proc)
+    elif is_cli_entry(entry):
+        update_registry_session(real, {"activity": "done"})
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "paihuo/1.0"
     sys_version = ""
@@ -1435,7 +1962,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            stdout = merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
+            stdout = merge_cli_sessions_stdout(
+                merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
+            )
         except (ValueError, json.JSONDecodeError, TypeError):
             stdout = clip(stdout)
         self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
@@ -1455,7 +1984,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             stdout = filter_pending_sessions_stdout(
-                merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
+                merge_cli_sessions_stdout(
+                    merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
+                )
             )
         except (ValueError, json.JSONDecodeError, TypeError):
             stdout = clip(stdout)
@@ -1477,13 +2008,15 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         try:
-            stdout = merge_acp_targets_stdout(simplify_targets_stdout(stdout))
+            stdout = merge_cli_targets_stdout(
+                merge_acp_targets_stdout(simplify_targets_stdout(stdout))
+            )
         except (ValueError, json.JSONDecodeError, TypeError):
             stdout = clip(stdout)
         self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
 
     def _show_extract_result(self, sid):
-        acp_sid = resolve_acp_sid(sid)
+        acp_sid = resolve_acp_sid(sid) or resolve_cli_sid(sid)
         if acp_sid:
             text = read_acp_log(acp_sid)
             found = extract_result_from_text(text)
@@ -1537,6 +2070,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _show_response(self, sid, limit, offset):
         acp_stdout = acp_show_stdout(sid, limit, offset)
+        if acp_stdout is None:
+            acp_stdout = cli_show_stdout(sid, limit, offset)
         if acp_stdout is not None:
             self._send_json(
                 200,
@@ -1619,7 +2154,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         deadline = time.monotonic() + timeout_s
         last_rows = [{"sid": sid, "activity": None} for sid in sids]
-        acp_only = all(resolve_acp_sid(sid) for sid in sids)
+        acp_only = all(resolve_acp_sid(sid) or resolve_cli_sid(sid) for sid in sids)
         while True:
             rows = []
             if not acp_only:
@@ -1651,6 +2186,9 @@ class Handler(BaseHTTPRequestHandler):
                 if isinstance(row, dict) and isinstance(row.get("sid"), str):
                     by_sid[row.get("sid")] = row
             for row in acp_session_rows():
+                if isinstance(row, dict) and isinstance(row.get("sid"), str):
+                    by_sid[row.get("sid")] = row
+            for row in cli_session_rows():
                 if isinstance(row, dict) and isinstance(row.get("sid"), str):
                     by_sid[row.get("sid")] = row
             last_rows = []
@@ -1795,7 +2333,7 @@ class Handler(BaseHTTPRequestHandler):
                     offset,
                 )
                 return
-            if resolve_acp_sid(sid):
+            if resolve_acp_sid(sid) or resolve_cli_sid(sid):
                 self._show_response(
                     sid,
                     limit if limit is not None else SHOW_DEFAULT_LIMIT,
@@ -1884,6 +2422,12 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self._send_json(status, payload)
                 return
+            if target.startswith("cli:"):
+                status, payload = start_cli_session(
+                    target[4:], text, run, folder
+                )
+                self._send_json(status, payload)
+                return
             args = ["start", target, text]
             if folder is not None:
                 args.extend(["--folder", folder])
@@ -1906,6 +2450,11 @@ class Handler(BaseHTTPRequestHandler):
             acp_result = acp_send(sid.strip(), text)
             if acp_result is not None:
                 status, payload = acp_result
+                self._send_json(status, payload)
+                return
+            cli_result = cli_send(sid.strip(), text)
+            if cli_result is not None:
+                status, payload = cli_result
                 self._send_json(status, payload)
                 return
             args = ["send", sid, text]
@@ -1933,8 +2482,16 @@ class Handler(BaseHTTPRequestHandler):
                     status, payload = acp_result
                     self._send_json(status, payload)
                     return
+                cli_result = cli_stop(sid.strip())
+                if cli_result is not None:
+                    status, payload = cli_result
+                    self._send_json(status, payload)
+                    return
             elif resolve_acp_sid(sid.strip()):
                 self._send_json(400, {"error": "acp session cannot resume or restart"})
+                return
+            elif resolve_cli_sid(sid.strip()):
+                self._send_json(400, {"error": "cli session cannot resume or restart"})
                 return
             self._island_response([path[1:], sid.strip()])
             return
@@ -1960,6 +2517,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     ensure_logs_dir()
     ensure_acp_targets_file()
+    ensure_cli_targets_file()
     start_acp_reaper()
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, PORT))
