@@ -5,6 +5,7 @@ import os
 import socket
 import stat
 import unittest
+import urllib.request
 
 from tests.harness import ServerCase, http_json, load_module
 
@@ -14,6 +15,11 @@ class HttpTest(ServerCase):
         self.assertEqual(http_json(self.port, "GET", "/health"), (200, "ok"))
         self.assertEqual(http_json(self.port, "GET", "/sessions")[0], 401)
         self.assertEqual(http_json(self.port, "POST", "/start", {})[0], 401)
+
+    def test_the_server_names_its_version(self):
+        with urllib.request.urlopen("http://127.0.0.1:%d/health" % self.port) as resp:
+            server = resp.headers["Server"].strip()
+        self.assertEqual(server, "paihuo/" + self.mod.VERSION)
 
     def test_wrong_keys_get_401_even_when_not_ascii(self):
         for key in ("nope", "\u00e9\u00e9", "\u5bc6\u94a5"):
