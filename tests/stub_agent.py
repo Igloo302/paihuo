@@ -154,6 +154,8 @@ def main():
             if mode == "crash-with-child":
                 subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
                 os._exit(3)
+            if mode == "crash-in-turn":
+                os._exit(5)
             if mode == "wrapped-error":
                 error = {"code": -32603, "message": "Internal error"}
                 error["data"] = {"details": "余额不足"}
@@ -168,7 +170,7 @@ def main():
                 error = {"code": -32603, "message": "rate limited"}
                 send(dict(reply, error=error))
                 continue
-            if mode == "hang":
+            if mode in ("hang", "exit-on-cancel"):
                 continue
             if mode == "cancellable":
                 open_prompt = reply
@@ -184,6 +186,12 @@ def main():
             send(dict(reply, result={"stopReason": stop}))
             if mode == "exit-after":
                 return
+            if mode == "exit-slowly":
+                os.close(1)
+                time.sleep(0.3)
+                os._exit(6)
+        elif method == "session/cancel" and mode == "exit-on-cancel":
+            sys.exit(7)
         elif method == "session/cancel" and open_prompt:
             chunk("RESULT: stopped early\n")
             send(dict(open_prompt, result={"stopReason": "cancelled"}))

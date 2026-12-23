@@ -58,9 +58,8 @@ class ShowTest(ServerCase):
         self.assertEqual(self.result(sid)["result"], "first")
         self.call("POST", "/send", {"sid": sid, "text": "again"})
         self.wait(sid)
-        self.assertEqual(self.result(sid), {
-            "exit_code": 0, "found": False, "result": "", "stderr": "",
-        })
+        payload = self.result(sid)
+        self.assertEqual((payload["found"], payload["result"]), (False, ""))
 
     def test_emoji_split_across_chunks_is_joined(self):
         sid = self.start("emoji")

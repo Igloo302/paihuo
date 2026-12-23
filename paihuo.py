@@ -47,6 +47,9 @@ REPORT_SUFFIX = "做完最后一行输出 RESULT: <一句话结论>，失败输�
 RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
 SHOW_EXTRACT_LIMIT = 50
 UINT = re.compile(r"[0-9]{1,4000}")
+ISO_TIME = re.compile(
+    r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?"
+)
 LOCAL_SID = re.compile(r"(?:acp|cli)-[0-9a-z-]+")
 CLEANUP_EVERY_SEC = 60 * 60
 DAY_SEC = 24 * 60 * 60
@@ -254,6 +257,50 @@ def utc_now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def created_sec(value):
+    """createdAt as epoch seconds, or None if it cannot be read.
+
+    ISO 8601, UTC without an offset, or a number in seconds or milliseconds.
+    """
+    if isinstance(value, str):
+        match = ISO_TIME.fullmatch(value)
+        if match is None:
+            return None
+        day, clock, fraction, offset = match.groups()
+        try:
+            at = datetime.strptime(day + clock + (offset or "Z"), "%Y-%m-%d%H:%M:%S%z")
+        except ValueError:
+            return None
+        return at.timestamp() + float(fraction or 0)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not abs(value) < 1e15:  # NaN is not smaller either.
+        return None
+    return value / 1000 if abs(value) >= 1e11 else value
+
+
+def newest_first(rows):
+    """Rows without a readable createdAt keep their order and come last."""
+
+    def key(row):
+        created = created_sec(row["createdAt"])
+        return float("-inf") if created is None else created
+
+    return sorted(rows, key=key, reverse=True)
+
+
+def time_spent(began, duration=None):
+    """The duration once it is known, until then the seconds since `began`."""
+    if duration is not None:
+        return duration
+    return 0.0 if began is None else round(time.monotonic() - began, 1)
+
+
+def details(row):
+    """The two numbers that go with every session. An Island row has neither."""
+    return {key: row.get(key) for key in ("duration_sec", "process_exit_code")}
+
+
 def truthy(value):
     if value is True or value == 1:
         return True
@@ -345,10 +392,13 @@ def record_dispatch(sid, target, run, extra=None):
     return with_registry(mutate)
 
 
-def owned_sids():
-    data = load_registry()
-    sessions = data.get("sessions") or {}
-    return set(sid for sid in sessions if isinstance(sid, str) and sid)
+def owned_targets():
+    """The target of every session that was started through paihuo, by sid."""
+    return {
+        sid: entry.get("target") if isinstance(entry, dict) else None
+        for sid, entry in load_registry()["sessions"].items()
+        if sid
+    }
 
 
 def run_sids(run):
@@ -422,12 +472,13 @@ def extract_result_from_show(stdout):
 
 def simplify_sessions_stdout(stdout):
     data, rows = parse_sessions_rows(stdout)
-    owned = owned_sids()
+    owned = owned_targets()
     simplified = []
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("session row is not an object")
         sid = row.get("sid")
+        mine = isinstance(sid, str) and sid in owned
         simplified.append(
             {
                 "sid": sid,
@@ -437,7 +488,11 @@ def simplify_sessions_stdout(stdout):
                 "project": row.get("project"),
                 "preview": {"user": _preview_user(row.get("preview"))},
                 "createdAt": row.get("createdAt"),
-                "mine": isinstance(sid, str) and sid in owned,
+                "mine": mine,
+                "kind": "island",
+                "target": owned[sid] if mine else None,
+                "result": None,
+                **details({}),
             }
         )
     payload = {"sessions": simplified}
@@ -825,14 +880,28 @@ def local_sid_error(sid):
     return 404, {"error": "sid not found"}
 
 
-def live_activity(sid):
+def live_state(sid):
+    """What a session with a live process is doing, or None without one."""
     with ACP_LIVE_LOCK:
         client = ACP_LIVE.get(sid)
     if client is not None:
-        return client.activity
+        return client.state()
     with CLI_LIVE_LOCK:
         job = CLI_LIVE.get(sid)
-    return job["activity"] if job is not None else None
+        return cli_job_state(job) if job is not None else None
+
+
+def local_state(sid, entry):
+    """activity, result and details; the result is None as long as there is none."""
+    state = live_state(sid)
+    if state is not None:
+        return state
+    if entry.get("activity") == "processing":
+        # It ended after `entry` was read; the outcome is recorded before that.
+        entry = registry_session(sid) or entry
+    activity = entry.get("activity") or "done"
+    result = conclusion(sid, entry) if activity != "processing" else None
+    return dict(details(entry), activity=activity, result=result)
 
 
 def local_row(sid, entry):
@@ -840,17 +909,21 @@ def local_row(sid, entry):
     preview = entry.get("preview") or ""
     if not isinstance(preview, str):
         preview = str(preview)
+    folder = str(entry.get("folder") or "")
+    state = local_state(sid, entry)
     return {
         "sid": sid,
-        "agent": {"name": entry.get("target") or kind},
-        "activity": live_activity(sid) or entry.get("activity") or "done",
+        "agent": entry.get("target") or kind,
+        "activity": state["activity"],
         "attention": "",
-        "project": "",
+        "project": os.path.basename(folder.rstrip("/")),
         "preview": {"user": preview[:80]},
         "createdAt": entry.get("at"),
         "mine": True,
         "kind": kind,
-        "expired": bool(entry.get("expired")),
+        "target": entry.get("target"),
+        "result": state["result"] or "",
+        **details(state),
     }
 
 
@@ -878,22 +951,9 @@ def merge_local_sessions_stdout(stdout):
     if not isinstance(rows, list):
         raise ValueError("sessions is not a list")
     seen = {row.get("sid") for row in rows if isinstance(row, dict)}
-    for row in local_session_rows():
-        if row["sid"] in seen:
-            continue
-        rows.append(
-            {
-                "sid": row["sid"],
-                "agent": _agent_name(row["agent"]),
-                "activity": row["activity"],
-                "attention": row["attention"],
-                "project": row["project"],
-                "preview": row["preview"],
-                "createdAt": row["createdAt"],
-                "mine": True,
-            }
-        )
-    data["sessions"] = rows
+    local = [row for row in local_session_rows() if row["sid"] not in seen]
+    # The registry is in starting order, and its times have whole seconds only.
+    data["sessions"] = newest_first(rows + local[::-1])
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -946,6 +1006,25 @@ def result_from_log(entry):
         return stored == CLI_NO_EXTRACT or not ended
     # An agent that is asked to stop may still give a RESULT: line.
     return stored == FAIL_STOPPED
+
+
+def conclusion(sid, entry):
+    """The final result of a session that is over, or None if it gave none.
+
+    It is settled once, when the turn or the job ends. So /sessions does not have
+    to read every log, and a child that outlives its command cannot change it.
+    """
+    stored = entry.get("result")
+    if entry.get("settled") or not result_from_log(entry):
+        return stored
+    try:
+        found = extract_result_from_text(read_acp_log(sid))
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("cannot read the log of %r: %s\n" % (sid, exc))
+        return stored
+    if found is None:
+        found = extract_result_from_text(stored)
+    return (stored or None) if found is None else found
 
 
 def pick_permission_option(options, permission):
@@ -1030,6 +1109,10 @@ class AcpClient(object):
         self.closed = False
         self.stop_fields = None
         self.turn_done = threading.Event()
+        self.began = time.monotonic()
+        self.duration = None
+        self.exit_code = None
+        self.result = None
         self.next_id = 1
         self.pending = {}
         self.lock = threading.Lock()
@@ -1139,9 +1222,14 @@ class AcpClient(object):
 
     def retire(self):
         """End a session that takes no more turns and free its slot."""
+        if self.eof:
+            try:
+                self.proc.wait(timeout=1)  # Let it exit, for its exit code.
+            except subprocess.TimeoutExpired:
+                pass
         self.kill()
         try:
-            settle_entry(self.sid)
+            settle_entry(self.sid, process_exit_code=self.exit_code)
         finally:
             drop_live_acp(self.sid)
 
@@ -1356,6 +1444,17 @@ class AcpClient(object):
         if not isinstance(result, dict) or not isinstance(result.get("sessionId"), str):
             raise RuntimeError("session/new missing sessionId")
         self.acp_session_id = result.get("sessionId")
+        self.began = time.monotonic()  # The first turn follows at once.
+
+    def state(self):
+        with self.lock:
+            running = self.activity == "processing"
+            return {
+                "activity": self.activity,
+                "result": None if running else self.result,
+                "duration_sec": time_spent(self.began, self.duration),
+                "process_exit_code": None if running else self.exit_code,
+            }
 
     def begin_turn(self):
         """Claim the session for one turn, or return False if it is not idle.
@@ -1366,9 +1465,10 @@ class AcpClient(object):
         with self.lock:
             if self.closed or self.activity == "processing":
                 return False
-            previous = self.activity
+            previous = self.activity, self.duration
             self.activity = "processing"
-            self.last_active = time.monotonic()
+            self.began = self.last_active = time.monotonic()
+            self.duration = None
             self.turn_done = threading.Event()
             self.turn_bytes = 0
             self.turn_truncated = False
@@ -1381,10 +1481,18 @@ class AcpClient(object):
             with open_private(acp_log_path(self.sid), os.O_TRUNC):
                 pass
             update_registry_session(
-                self.sid, {"activity": "processing", "expired": False, "result": ""}
+                self.sid,
+                {
+                    "activity": "processing",
+                    "expired": False,
+                    "result": "",
+                    "settled": False,
+                    "duration_sec": None,
+                },
             )
         except OSError:
-            self.activity = previous
+            with self.lock:
+                self.activity, self.duration = previous
             raise
         return True
 
@@ -1419,15 +1527,36 @@ class AcpClient(object):
         a lost session has to have left its slot.
         """
         try:
-            update_registry_session(self.sid, self.stop_fields or fields)
+            update_registry_session(self.sid, self._outcome(fields))
         except OSError as exc:
             sys.stderr.write("cannot record %s: %s\n" % (self.sid, exc))
         finally:
             if lost:
                 drop_live_acp(self.sid)
             with self.lock:
+                # Without its output it takes no more turns, so /send must not
+                # clear the result while retire() waits for it to exit.
+                self.closed = self.closed or self.eof
                 self.activity = (self.stop_fields or fields)["activity"]
                 self.last_active = time.monotonic()
+
+    def _outcome(self, fields):
+        """What to record about the latest turn. A /stop has the last word."""
+        fields = dict(
+            self.stop_fields or fields,
+            duration_sec=self.duration,
+            process_exit_code=self.exit_code,
+        )
+        if "result" in fields:
+            result = conclusion(self.sid, fields)
+            self.result = fields["result"] = result and clean_text(result)
+            fields["settled"] = True
+        return fields
+
+    def _end_turn(self):
+        """Stop the clock of the turn, unless that has been done."""
+        with self.lock:
+            self.duration = time_spent(self.began, self.duration)
 
     def _turn_fields(self, result):
         with self.lock:
@@ -1503,12 +1632,23 @@ class AcpClient(object):
                 raise AcpError(resp.get("error"))
             return resp.get("result")
         finally:
+            self._end_turn()
             with self.lock:
                 self.pending.pop(msg_id, None)
 
+    def _take_over(self):
+        """From here on paihuo ends the agent.
+
+        An exit code counts only if the agent has ended by itself before that.
+        """
+        with self.lock:
+            if not self.cancelled and self.proc is not None:
+                self.exit_code = self.proc.poll()
+            self.cancelled = True
+
     def _cancel(self):
         """Ask the agent to end the turn and give it a moment to do so."""
-        self.cancelled = True
+        self._take_over()
         if self.proc is None or self.proc.poll() is not None:
             return
         if self.acp_session_id is None:
@@ -1523,6 +1663,7 @@ class AcpClient(object):
                 return
 
     def kill(self):
+        self._take_over()
         with self.lock:
             self.closed = True
         if self.proc is not None:
@@ -1559,8 +1700,9 @@ class AcpClient(object):
         self.kill()
         if busy:
             self.turn_done.wait(1)
+        self._end_turn()
         try:
-            update_registry_session(self.sid, self.stop_fields)
+            update_registry_session(self.sid, self._outcome(self.stop_fields))
         finally:
             drop_live_acp(self.sid)
             with self.lock:
@@ -1623,10 +1765,10 @@ def drop_live_acp(sid):
         ACP_LIVE.pop(sid, None)
 
 
-def settle_entry(sid):
+def settle_entry(sid, **fields):
     """Mark a finished session as expired; a failed one stays failed."""
     entry = registry_session(sid) or {}
-    fields = {"expired": True}
+    fields["expired"] = True
     if entry.get("activity") != "failed":
         fields["activity"] = "done"
     update_registry_session(sid, fields)
@@ -1667,15 +1809,20 @@ def recover_sessions():
     """Settle sessions whose process went away with the previous paihuo."""
 
     def mutate(data):
-        for entry in data["sessions"].values():
-            if not is_local_entry(entry) or entry.get("expired"):
+        for sid, entry in data["sessions"].items():
+            if not is_local_entry(entry):
                 continue
-            entry["expired"] = True
-            if entry.get("activity") == "processing":
-                entry["activity"] = "failed"
-                entry["result"] = "FAIL paihuo restarted"
-            elif entry.get("activity") != "failed":
-                entry["activity"] = "done"
+            if not entry.get("expired"):
+                entry["expired"] = True
+                if entry.get("activity") == "processing":
+                    entry["activity"] = "failed"
+                    entry["result"] = "FAIL paihuo restarted"
+                elif entry.get("activity") != "failed":
+                    entry["activity"] = "done"
+            if not entry.get("settled"):
+                # Cut off just now, or left by a version that did not settle it.
+                entry["result"] = conclusion(sid, entry)
+                entry["settled"] = True
 
     with_registry(mutate)
 
@@ -1700,7 +1847,7 @@ def is_over(sid, entry):
         LOCAL_SID.fullmatch(sid) is not None
         and is_local_entry(entry)
         and bool(entry.get("expired"))
-        and live_activity(sid) is None
+        and live_state(sid) is None
     )
 
 
@@ -2236,6 +2383,15 @@ def wait_for_group(job, proc):
         time.sleep(0.02)
 
 
+def cli_job_state(job):
+    return {
+        "activity": job["activity"],
+        "result": None,
+        "duration_sec": time_spent(job["began"], job["duration"]),
+        "process_exit_code": None,
+    }
+
+
 def run_cli_job(sid, target, prompt, cwd):
     with CLI_LIVE_LOCK:
         job = CLI_LIVE[sid]
@@ -2244,9 +2400,13 @@ def run_cli_job(sid, target, prompt, cwd):
             code, timed_out = run_cli_process(sid, job, target, prompt, cwd)
             stdout, stderr = read_acp_log(sid), read_cli_stderr(sid)
             fields = cli_outcome(job, target, code, stdout, stderr, timed_out)
+            fields["result"] = conclusion(sid, dict(fields, kind="cli"))
         except OSError as exc:
             fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
-        update_registry_session(sid, dict(fields, expired=True))
+        proc = job["proc"]
+        fields["duration_sec"] = job["duration"]
+        fields["process_exit_code"] = proc.returncode if proc is not None else None
+        update_registry_session(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
     finally:
@@ -2269,6 +2429,7 @@ def run_cli_process(sid, job, target, prompt, cwd):
             with CLI_LIVE_LOCK:
                 if job["stopped"]:
                     return 1, False
+                began = time.monotonic()
                 proc = job["proc"] = subprocess.Popen(
                     argv,
                     stdin=subprocess.DEVNULL,
@@ -2278,17 +2439,21 @@ def run_cli_process(sid, job, target, prompt, cwd):
                     start_new_session=True,
                     shell=False,
                 )
+                job["began"] = began
         except (OSError, ValueError) as exc:
             err.write(clean_text(str(exc)))
             return None, False
     # Wait for the command only: a child it leaves behind may keep the logs open.
+    timed_out = False
     try:
         proc.wait(timeout=target["timeout"])
     except subprocess.TimeoutExpired:
         kill_process_group(proc)
-        return proc.returncode, True
-    wait_for_group(job, proc)
-    return proc.returncode, False
+        timed_out = True
+    job["duration"] = time_spent(began)
+    if not timed_out:
+        wait_for_group(job, proc)
+    return proc.returncode, timed_out
 
 
 def cli_failure(code, stdout, conclusion, stderr):
@@ -2348,6 +2513,8 @@ def start_cli_session(name, text, run, folder):
     job = {
         "proc": None,
         "activity": "processing",
+        "began": None,
+        "duration": None,
         "stopped": False,
         "reason": "",
         "done": threading.Event(),
@@ -2652,16 +2819,14 @@ class Handler(BaseHTTPRequestHandler):
     def _show_extract_result(self, sid):
         local_sid = resolve_local_sid(sid)
         if local_sid:
-            running = live_activity(local_sid) == "processing"
             entry = registry_session(local_sid) or {}
-            stored = entry.get("result")
-            found = None
             # The last line of a command that still runs may be half written.
-            unfinished = running and is_cli_entry(entry)
-            if not unfinished and result_from_log(entry):
+            # Asked first: if it ends in between, `state` is the finished one.
+            unfinished = is_cli_entry(entry) and live_state(local_sid) is not None
+            state = local_state(local_sid, entry)
+            found = state["result"]
+            if state["activity"] == "processing" and not unfinished:
                 found = extract_result_from_text(read_acp_log(local_sid))
-            if found is None and isinstance(stored, str) and stored:
-                found = stored
             self._send_json(
                 200,
                 {
@@ -2669,6 +2834,7 @@ class Handler(BaseHTTPRequestHandler):
                     "found": found is not None,
                     "result": found if found is not None else "",
                     "stderr": "",
+                    **details(state),
                 },
             )
             return
@@ -2688,6 +2854,7 @@ class Handler(BaseHTTPRequestHandler):
                     "error": "timeout",
                     "found": False,
                     "result": "",
+                    **details({}),
                 },
             )
             return
@@ -2704,16 +2871,19 @@ class Handler(BaseHTTPRequestHandler):
                 "found": found is not None,
                 "result": found if found is not None else "",
                 "stderr": clip(stderr),
+                **details({}),
             },
         )
 
     def _show_response(self, sid, limit, offset):
+        numbers = details(lookup_local_session_row(sid) or {})
         local_stdout = local_show_stdout(
             sid, SHOW_DEFAULT_LIMIT if limit is None else limit, offset
         )
         if local_stdout is not None:
             self._send_json(
-                200, {"exit_code": 0, "stdout": local_stdout, "stderr": ""}
+                200,
+                {"exit_code": 0, "stdout": local_stdout, "stderr": "", **numbers},
             )
             return
         if self._bad_local_sid(sid):  # It was cleaned up just now.
@@ -2724,7 +2894,7 @@ class Handler(BaseHTTPRequestHandler):
         if limit is not None:
             args.extend(["--limit", str(limit + offset)])
         code, stdout, stderr, timed_out = run_island(args, clip_output=False)
-        payload = clipped_payload(code, stdout, stderr)
+        payload = dict(clipped_payload(code, stdout, stderr), **numbers)
         if timed_out:
             payload["error"] = "timeout"
             self._send_json(504, payload)
@@ -2738,6 +2908,7 @@ class Handler(BaseHTTPRequestHandler):
                     "exit_code": code,
                     "stdout": fit_show_json(data),
                     "stderr": clip(stderr),
+                    **numbers,
                 }
         except ValueError:
             pass
@@ -2767,6 +2938,7 @@ class Handler(BaseHTTPRequestHandler):
                         "sid": last_sid,
                         "activity": last_activity,
                         "timed_out": False,
+                        **details(row),
                     },
                 )
                 return
@@ -2778,6 +2950,7 @@ class Handler(BaseHTTPRequestHandler):
                         "sid": last_sid,
                         "activity": last_activity,
                         "timed_out": True,
+                        **details(row),
                     },
                 )
                 return
@@ -2830,7 +3003,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif now - last_seen[sid] >= WAIT_MISSING_SEC:
                     # Archived or closed in Island: it will never report done.
                     activity = "missing"
-                last_rows.append({"sid": sid, "activity": activity})
+                last_rows.append(
+                    {"sid": sid, "activity": activity, **details(row or {})}
+                )
                 if activity not in WAIT_DONE and activity != "missing":
                     all_done = False
             if all_done:

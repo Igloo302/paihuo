@@ -43,7 +43,7 @@ class AcpOnlyTest(ServerCase):
         sid = self.start("mock")
         self.wait(sid)
         data = self.rows("/sessions")[1]
-        self.assertEqual([r["sid"] for r in data["sessions"]], ["isl-000001", sid])
+        self.assertEqual([r["sid"] for r in data["sessions"]], [sid, "isl-000001"])
         pending = self.rows("/pending")[1]
         self.assertEqual([r["sid"] for r in pending["sessions"]], ["isl-000001"])
 

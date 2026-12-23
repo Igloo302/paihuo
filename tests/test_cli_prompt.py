@@ -94,7 +94,7 @@ class FailureResultTest(CliPromptCase):
         self.wait(sid)
         with open(self.mod.acp_log_path(sid), "w") as fh:
             fh.write("RESULT: FAIL no tests\nbye\n")
-        self.mod.update_registry_session(sid, {"result": "bye"})
+        self.mod.update_registry_session(sid, {"result": "bye", "settled": False})
         self.assertEqual(self.result(sid)["result"], "FAIL no tests")
 
     def test_a_conclusion_that_says_fail_is_kept(self):

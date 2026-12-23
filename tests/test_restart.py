@@ -96,6 +96,25 @@ class RestartTest(unittest.TestCase):
         found = self.call("GET", "/show?sid=%s&extract=result" % idle)[1]
         self.assertEqual(found["result"], "ok 1")
 
+    def details(self, sid):
+        payload = self.call("GET", "/wait?sid=%s&timeout=5" % sid)[1]
+        return payload["duration_sec"], payload["process_exit_code"]
+
+    def test_the_time_and_the_exit_code_survive_a_restart(self):
+        proc = self.boot()
+        sids = [self.start(name) for name in ("cli:fail", "acp:ok", "acp:crash-in-turn")]
+        before = [self.details(sid) for sid in sids]
+        self.assertEqual([code for _duration, code in before], [4, None, 5])
+        self.assertNotIn(None, [duration for duration, _code in before])
+        second = self.start("acp:slow-second")
+        self.details(second)
+        cut_off = [second, self.start("acp:hang"), self.start("cli:sleep")]
+        self.call("POST", "/send", {"sid": second, "text": "x"})
+        self.end(proc)
+        self.boot()
+        self.assertEqual([self.details(sid) for sid in sids], before)
+        self.assertEqual([self.details(sid) for sid in cut_off], [(None, None)] * 3)
+
     @staticmethod
     def children(pid):
         rows = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
@@ -122,6 +141,9 @@ class RestartTest(unittest.TestCase):
         for sid in sids:
             self.assertEqual(sessions[sid]["activity"], "failed")
             self.assertEqual(sessions[sid]["result"], "FAIL paihuo stopped")
+            self.assertIsNotNone(sessions[sid]["duration_sec"])
+        codes = [sessions[sid]["process_exit_code"] for sid in sids]
+        self.assertEqual(codes, [None, -signal.SIGTERM])
 
     def test_a_second_instance_leaves_the_first_ones_sessions_alone(self):
         self.boot()

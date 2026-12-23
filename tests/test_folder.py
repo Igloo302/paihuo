@@ -72,6 +72,12 @@ class DefaultFolderTest(FolderCase):
                 self.assertRunsIn(folder, app, target)
         self.assertRunsIn(self.at_home("code", "app", ".cache"), app + "/.cache")
 
+    def test_the_session_list_names_the_folder_as_the_project(self):
+        for target in KINDS:
+            self.start(target, folder="~/code/app")
+            row = self.rows()[1]["sessions"][0]
+            self.assertEqual((row["target"], row["project"]), (target, "app"))
+
     def test_a_link_that_cannot_be_read_is_refused(self):
         link = self.at_home("code", "link")
         os.symlink(self.at_home(".ssh"), link)
