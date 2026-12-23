@@ -1766,6 +1766,8 @@ def archive_local(sid):
 
 CLI_TURN_HARD_SEC = 600
 CLI_MAX_CONCURRENT = 4
+CLI_CHILD_WAIT_SEC = 1
+CLI_STOP_WAIT_SEC = 3
 CLI_RESULT_MAX = 300
 CLI_NO_EXTRACT = "FAIL extract"
 CLI_LIVE = {}
@@ -1947,23 +1949,43 @@ def extract_cli_conclusion(stdout, target):
     return None
 
 
-def write_cli_logs(sid, stdout, stderr):
-    ensure_logs_dir()
-    for path, text in ((acp_log_path(sid), stdout), (acp_stderr_path(sid), stderr)):
-        with open_private(path, os.O_TRUNC) as fh:
-            fh.write(text)
+def read_cli_stderr(sid):
+    """What the command wrote to stderr. It only explains a failure."""
+    try:
+        with open(acp_stderr_path(sid), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def wait_for_group(job, proc):
+    """Let the children of a command that has exited write their last lines.
+
+    When the job is being stopped, they are about to be ended: wait for that.
+    """
+    began = time.monotonic()
+    while True:
+        limit = CLI_STOP_WAIT_SEC if job["stopped"] else CLI_CHILD_WAIT_SEC
+        if time.monotonic() - began > limit:
+            return
+        try:
+            os.killpg(proc.pid, 0)
+        except OSError:
+            return
+        time.sleep(0.02)
 
 
 def run_cli_job(sid, target, prompt, cwd):
     with CLI_LIVE_LOCK:
         job = CLI_LIVE[sid]
     try:
-        code, stdout, stderr, timed_out = run_cli_process(job, target, prompt, cwd)
-        fields = cli_outcome(job, target, code, stdout, stderr, timed_out)
         try:
-            write_cli_logs(sid, stdout, stderr)
-        finally:
-            update_registry_session(sid, dict(fields, expired=True))
+            code, timed_out = run_cli_process(sid, job, target, prompt, cwd)
+            stdout, stderr = read_acp_log(sid), read_cli_stderr(sid)
+            fields = cli_outcome(job, target, code, stdout, stderr, timed_out)
+        except OSError as exc:
+            fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
+        update_registry_session(sid, dict(fields, expired=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
     finally:
@@ -1972,43 +1994,40 @@ def run_cli_job(sid, target, prompt, cwd):
         job["done"].set()
 
 
-def run_cli_process(job, target, prompt, cwd):
-    """Run the command to its end. Returns (code, stdout, stderr, timed_out).
+def run_cli_process(sid, job, target, prompt, cwd):
+    """Run the command to its end, writing to the logs. Returns (code, timed_out).
 
-    The code is None, with the system error as stderr, if it cannot start.
+    The code is None, with the system error in the stderr log, if it cannot start.
     """
     argv = [target["cmd"]] + fill_prompt_args(target["args"], prompt)
-    timed_out = False
-    try:
-        with CLI_LIVE_LOCK:
-            if job["stopped"]:
-                return 1, "", "", False
-            proc = job["proc"] = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=cwd,
-                start_new_session=True,
-                shell=False,
-            )
-    except (OSError, ValueError) as exc:
-        return None, "", str(exc), False
-    try:
-        out, err = proc.communicate(timeout=CLI_TURN_HARD_SEC)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        kill_process_group(proc)
+    ensure_logs_dir()
+    with open_private(acp_log_path(sid), os.O_APPEND) as out, open_private(
+        acp_stderr_path(sid), os.O_APPEND
+    ) as err:
         try:
-            out, err = proc.communicate(timeout=2)
-        except subprocess.TimeoutExpired as exc:
-            out, err = exc.stdout, exc.stderr
-    return (
-        proc.returncode,
-        (out or b"").decode("utf-8", "replace"),
-        (err or b"").decode("utf-8", "replace"),
-        timed_out,
-    )
+            with CLI_LIVE_LOCK:
+                if job["stopped"]:
+                    return 1, False
+                proc = job["proc"] = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=err,
+                    cwd=cwd,
+                    start_new_session=True,
+                    shell=False,
+                )
+        except (OSError, ValueError) as exc:
+            err.write(clean_text(str(exc)))
+            return None, False
+    # Wait for the command only: a child it leaves behind may keep the logs open.
+    try:
+        proc.wait(timeout=CLI_TURN_HARD_SEC)
+    except subprocess.TimeoutExpired:
+        kill_process_group(proc)
+        return proc.returncode, True
+    wait_for_group(job, proc)
+    return proc.returncode, False
 
 
 def cli_failure(code, stdout, conclusion, stderr):
@@ -2128,7 +2147,7 @@ def stop_cli_job(sid, reason=""):
         proc = job["proc"]
     if proc is not None:
         kill_process_group(proc)
-    job["done"].wait(3)
+    job["done"].wait(CLI_STOP_WAIT_SEC)
     return True
 
 
@@ -2306,10 +2325,13 @@ class Handler(BaseHTTPRequestHandler):
     def _show_extract_result(self, sid):
         local_sid = resolve_local_sid(sid)
         if local_sid:
+            running = live_activity(local_sid) == "processing"
             entry = registry_session(local_sid) or {}
             stored = entry.get("result")
             found = None
-            if result_from_log(entry):
+            # The last line of a command that still runs may be half written.
+            unfinished = running and is_cli_entry(entry)
+            if not unfinished and result_from_log(entry):
                 found = extract_result_from_text(read_acp_log(local_sid))
             if found is None and isinstance(stored, str) and stored:
                 found = stored

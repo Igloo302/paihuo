@@ -35,9 +35,9 @@ paihuo  (127.0.0.1:8977)
                      workspace/
 ```
 
-`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，全文写入 `logs/<sid>.md`，registry 只保留结论行。
+`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，输出边运行边写入 `logs/<sid>.md`，registry 只保留结论行。
 
-`/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. A CLI target is a one-shot process: full stdout goes to `logs/<sid>.md`, and the registry keeps only the conclusion line.
+`/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. A CLI target is a one-shot process: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion line.
 
 ACP 一轮最长 10 分钟；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。
 
@@ -147,7 +147,7 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing` / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing` |
 | GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` |
-| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。ACP / CLI 的 `limit` 按行计，`0` 不返回条目 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. For ACP / CLI, `limit` counts lines; `0` returns none |
+| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束。ACP / CLI 的 `limit` 按行计，`0` 不返回条目 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For ACP / CLI, `limit` counts lines; `0` returns none |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
 | POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里 / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored` |
@@ -204,9 +204,17 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line` 或 `json-field:<path>`）。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`。进程以 argv 启动，不经过 shell；超时 600 秒后对进程组 SIGTERM/SIGKILL。stdout 全文写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论行。CLI 会话不能 `/send`。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line` 或 `json-field:<path>`）。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`。进程以 argv 启动，不经过 shell；超时 600 秒后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论行。CLI 会话不能 `/send`。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), and `extract` (`last-line` or `json-field:<path>`). Start with `target` set to `cli:claude`, `cli:codex`, or `cli:grok`. The process is spawned with argv and no shell; after 600 seconds the process group is killed. Full stdout goes to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), and `extract` (`last-line` or `json-field:<path>`). Start with `target` set to `cli:claude`, `cli:codex`, or `cli:grok`. The process is spawned with argv and no shell; after 600 seconds the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
+
+运行中就能用 `/show` 查看已写出的输出，超时或 `/stop` 之后也会保留。命令自己缓冲输出或只在最后打印时，中途看不到内容；`codex exec` 就是这样，它的进度写在 `logs/<sid>.stderr.log`。日志文件打不开时，命令不会启动，会话记为 `failed`。
+
+`/show` returns what has been written so far while the command runs, and the output is kept after a timeout or `/stop`. A command that buffers its output, or prints only at the end, shows nothing until then. `codex exec` is one of these; its progress is in `logs/<sid>.stderr.log`. If a log file cannot be opened, the command is not started and the session becomes `failed`.
+
+命令退出后，paihuo 最多再等 1 秒，让它的子进程写完最后几行，然后结束会话。留在后台的子进程不会被结束，之后的输出仍可能写进日志。
+
+When the command exits, paihuo waits up to 1 second for its child processes to write their last lines, then ends the session. Child processes left in the background are not ended; they may still write to the log.
 
 prompt 以 `-` 开头、又放在参数最前面时，paihuo 会在前面补一个空格，免得 CLI 把它当成选项。`--prompt={prompt}` 这类参数不变。
 
