@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import hmac
 import json
 import os
@@ -20,7 +21,7 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 VERSION = "0.1.0"
 HOST = "127.0.0.1"
@@ -28,6 +29,8 @@ PORT = 8977
 ISLAND = os.path.expanduser("~/.vibe-island/bin/island")
 TIMEOUT_SEC = 60
 MAX_CHARS = 6000
+BODY_MAX = 1_000_000
+JSON_TYPE = "application/json; charset=utf-8"
 SHOW_DEFAULT_LIMIT = 20
 WAIT_DEFAULT_SEC = 120
 WAIT_MAX_SEC = 600
@@ -151,6 +154,14 @@ def is_uint(raw):
 def clean_text(text):
     """Join split surrogate pairs; replace the ones left alone with U+FFFD."""
     return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def clean_strings(data):
+    """A copy of a dictionary with clean text in it."""
+    return {
+        key: clean_text(value) if isinstance(value, str) else value
+        for key, value in data.items()
+    }
 
 
 def open_private(path, flags):
@@ -380,6 +391,7 @@ def record_dispatch(sid, target, run, extra=None):
         entry = {"target": target, "run": run, "at": now}
         if isinstance(extra, dict):
             entry.update(extra)
+        track_a2a_turn(sid, entry)
         data["sessions"][sid] = entry
         if run:
             bucket = data["runs"].get(run)
@@ -708,7 +720,7 @@ def fit_show_json(data):
 
 
 def json_bytes(payload):
-    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    return clean_text(json.dumps(payload, ensure_ascii=False)).encode("utf-8")
 
 
 def ensure_logs_dir():
@@ -963,6 +975,8 @@ def update_registry_session(sid, fields):
         # A session stopped while it was still starting was never recorded.
         if isinstance(entry, dict):
             entry.update(fields)
+            if "result" in fields:
+                track_a2a_turn(sid, entry)
         return entry
 
     return with_registry(mutate)
@@ -1105,6 +1119,7 @@ class AcpClient(object):
         self.acp_session_id = None
         self.activity = "processing"
         self.expired = False
+        self.yields = False  # Started through A2A: see close_for_new_work().
         self.cancelled = False
         self.closed = False
         self.stop_fields = None
@@ -1478,6 +1493,8 @@ class AcpClient(object):
             self.tool_since_text = False
             self.open_tools.clear()
         try:
+            if self.yields:
+                keep_a2a_log(self.sid)
             with open_private(acp_log_path(self.sid), os.O_TRUNC):
                 pass
             update_registry_session(
@@ -1708,10 +1725,17 @@ class AcpClient(object):
             with self.lock:
                 self.activity = self.stop_fields["activity"]
 
-    def close_if_failed(self):
-        """Close the session to new turns if its last turn failed."""
+    def close_for_new_work(self):
+        """Close the session to new turns if new work may take its slot.
+
+        A2A has no way to end a conversation, so one that was started there
+        gives way as soon as its turn is over.
+        """
         with self.lock:
-            if self.closed or self.activity != "failed":
+            spare = self.activity == "failed" or (
+                self.yields and self.activity != "processing"
+            )
+            if self.closed or not spare:
                 return False
             self.closed = True
             return True
@@ -1729,8 +1753,8 @@ class AcpClient(object):
 def admit_live_acp(client):
     """Take one of the ACP slots before the slow start, so starts cannot race.
 
-    A session whose last turn failed can still be used, but not at the cost of
-    new work: the one idle for longest makes room.
+    A session whose last turn failed, or a finished one from A2A, can still be
+    used, but not at the cost of new work: the one idle for longest makes room.
     """
     with ACP_LIVE_LOCK:
         if STOPPING.is_set():
@@ -1738,7 +1762,7 @@ def admit_live_acp(client):
         retired = None
         if len(ACP_LIVE) >= ACP_MAX_CONCURRENT:
             by_age = sorted(ACP_LIVE.values(), key=lambda c: c.last_active)
-            retired = next((c for c in by_age if c.close_if_failed()), None)
+            retired = next((c for c in by_age if c.close_for_new_work()), None)
             if retired is None:
                 return False
             del ACP_LIVE[retired.sid]
@@ -1817,6 +1841,7 @@ def recover_sessions():
                 if entry.get("activity") == "processing":
                     entry["activity"] = "failed"
                     entry["result"] = "FAIL paihuo restarted"
+                    track_a2a_turn(sid, entry)
                 elif entry.get("activity") != "failed":
                     entry["activity"] = "done"
             if not entry.get("settled"):
@@ -1866,10 +1891,11 @@ def last_activity(sid, entry):
     return max(times)
 
 
-def remove_logs(sid):
-    """Delete both logs of a session. False if one of them is still there."""
+def remove_logs(sid, entry):
+    """Delete all logs of a session. False if one of them is still there."""
+    earlier = [acp_log_path(name) for name in a2a_log_names(sid, entry)]
     gone = True
-    for path in (acp_log_path(sid), acp_stderr_path(sid)):
+    for path in earlier + [acp_log_path(sid), acp_stderr_path(sid)]:
         try:
             os.unlink(path)
         except FileNotFoundError:
@@ -1908,11 +1934,11 @@ def remove_old_sessions(keep_days):
     """
     oldest = time.time() - keep_days * DAY_SEC
     old = [
-        sid
+        (sid, entry)
         for sid, entry in load_registry()["sessions"].items()
         if is_over(sid, entry) and last_activity(sid, entry) < oldest
     ]
-    gone = {sid for sid in old if remove_logs(sid)}
+    gone = {sid for sid, entry in old if remove_logs(sid, entry)}
     if not gone:
         return
     try:
@@ -1922,7 +1948,10 @@ def remove_old_sessions(keep_days):
 
 
 def stop_all(reason):
-    """End every ACP session and CLI job, side by side, and start no more."""
+    """End every ACP session and CLI job, side by side, and start no more.
+
+    A2A clients that wait for one of them still get their answer.
+    """
     STOPPING.set()
     with ACP_LIVE_LOCK:
         clients = list(ACP_LIVE.values())
@@ -1937,6 +1966,9 @@ def stop_all(reason):
         thread.start()
     for thread in threads:
         thread.join()
+    deadline = time.monotonic() + A2A_LAST_ANSWER_SEC
+    for thread in list(A2A_CALLS):
+        thread.join(max(0, deadline - time.monotonic()))
 
 
 FOLDER_MAX_CHARS = 4096
@@ -2059,7 +2091,7 @@ def agent_folder(folder):
     return path, None
 
 
-def start_acp_session(name, text, run, folder):
+def start_acp_session(name, text, run, folder, inbound=None):
     target = find_acp_target(name)
     if target is None:
         return 400, {"error": "unknown acp target"}
@@ -2068,6 +2100,7 @@ def start_acp_session(name, text, run, folder):
         return refusal
     sid = "acp-" + str(uuid.uuid4())
     client = AcpClient(sid, target, cwd)
+    client.yields = inbound is not None
     if not admit_live_acp(client):
         return no_slot("acp")
     try:
@@ -2085,6 +2118,7 @@ def start_acp_session(name, text, run, folder):
                 "preview": text[:80],
                 "expired": False,
                 "permission": target["permission"],
+                **({"inbound": inbound} if inbound else {}),
             },
         )
     except Exception as exc:
@@ -2502,7 +2536,7 @@ def cli_outcome(job, target, code, stdout, stderr, timed_out):
     }
 
 
-def start_cli_session(name, text, run, folder):
+def start_cli_session(name, text, run, folder, inbound=None):
     target = find_cli_target(name)
     if target is None:
         return 400, {"error": "unknown cli target"}
@@ -2531,6 +2565,7 @@ def start_cli_session(name, text, run, folder):
         "preview": text[:80],
         "expired": False,
         "extract": target["extract"],
+        **({"inbound": inbound} if inbound else {}),
     }
     try:
         record_dispatch(sid, "cli:" + name, run, extra=extra)
@@ -2587,6 +2622,22 @@ def cli_stop(sid):
     if not stop_cli_job(real):
         settle_entry(real)
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
+def task_options(body):
+    """The checked (report, run, folder) of a new task. ValueError if one is bad."""
+    report, run, folder = (body.get(key) for key in ("report", "run", "folder"))
+    if report is not None and not isinstance(report, (bool, str, int)):
+        raise ValueError("report must be a boolean")
+    if run is not None and (not isinstance(run, str) or not run.strip()):
+        raise ValueError("run must be a string")
+    if folder is not None and (not isinstance(folder, str) or not folder):
+        raise ValueError("folder must be a string")
+    return truthy(report), run and run.strip(), folder
+
+
+def add_report_suffix(text):
+    return text.rstrip() + "\n\n" + REPORT_SUFFIX
 
 
 def name_ignored(payload, body):
@@ -2662,6 +2713,617 @@ def health_payload():
     }
 
 
+# A2A server (https://a2a-protocol.org): every acp: and cli: target has an Agent
+# Card and a JSON-RPC endpoint under /a2a/<target>/. One turn is one task. Both
+# versions in use are spoken; the name of the method tells them apart.
+A2A_CALL_ENDS = ("", "/")
+A2A_CARD_ENDS = ("", "/", "/.well-known/agent-card.json", "/.well-known/agent.json")
+A2A_NO_TARGET = "unknown A2A target: use /a2a/acp:<name>/ or /a2a/cli:<name>/"
+A2A_VERSION = re.compile(r"(?:0\.3|1\.[0-9]+)(?:\.[0-9]+)?")
+A2A_CONTEXT = re.compile(r"[!-~]{1,256}")
+HOST_HEADER = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]{1,5})?")
+A2A_DROP_MAX = 10_000_000
+A2A_TEXT_MAX = 100_000
+A2A_REASON_MAX = 300
+A2A_PAGE_DEFAULT = 50
+A2A_PAGE_MAX = 100
+A2A_KEEP_ALIVE_SEC = 2
+A2A_SETTLE_SEC = 2
+A2A_LAST_ANSWER_SEC = 2
+A2A_STARTING = set()  # (target, contextId) of each message that is being started
+A2A_STARTING_LOCK = threading.Lock()
+A2A_CALLS = set()  # the threads that still owe a client its answer
+A2A_NO_MEMORY = "new session: the agent does not remember the earlier tasks"
+A2A_NO_TEXT = "The agent finished without any text."
+A2A_CANCELED = "The task was canceled."
+A2A_STATES = (
+    "submitted",
+    "working",
+    "input_required",
+    "auth_required",
+    "completed",
+    "failed",
+    "canceled",
+    "rejected",
+)
+A2A_CODES = {
+    "PARSE_ERROR": -32700,
+    "INVALID_REQUEST": -32600,
+    "METHOD_NOT_FOUND": -32601,
+    "INVALID_PARAMS": -32602,
+    "INTERNAL_ERROR": -32603,
+    "TASK_NOT_FOUND": -32001,
+    "TASK_NOT_CANCELABLE": -32002,
+    "PUSH_NOTIFICATION_NOT_SUPPORTED": -32003,
+    "UNSUPPORTED_OPERATION": -32004,
+    "CONTENT_TYPE_NOT_SUPPORTED": -32005,
+    "EXTENDED_AGENT_CARD_NOT_CONFIGURED": -32007,
+    "VERSION_NOT_SUPPORTED": -32009,
+}
+A2A_JSON_NAMES = {
+    str: "string",
+    bool: "boolean",
+    int: "integer",
+    dict: "object",
+    list: "array",
+}
+
+
+class A2aError(Exception):
+    """A refusal that goes back to the client as a JSON-RPC error."""
+
+    def __init__(self, reason, message, violation=None):
+        Exception.__init__(self, message)
+        self.reason = reason
+        self.violation = violation
+
+    def payload(self):
+        code = A2A_CODES[self.reason]
+        error = {"code": code, "message": str(self)}
+        detail = None
+        if self.violation:
+            detail = {
+                "@type": "type.googleapis.com/google.rpc.BadRequest",
+                "fieldViolations": [self.violation],
+            }
+        elif code > -32100:  # One of A2A's own.
+            detail = {
+                "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                "reason": self.reason,
+                "domain": "a2a-protocol.org",
+            }
+        return dict(error, data=[detail]) if detail else error
+
+
+def a2a_invalid(field, problem):
+    message = "Invalid params: %s %s" % (field, problem)
+    return A2aError(
+        "INVALID_PARAMS", message, {"field": field, "description": problem}
+    )
+
+
+def a2a_get(data, path, kind, needed=False):
+    """The field at the end of `path`, or None if it is missing or null."""
+    value = data.get(path.rpartition(".")[2])
+    if value is None and not needed:
+        return None
+    if type(value) is not kind or (needed and not value):
+        name = ("non-empty JSON " if needed else "JSON ") + A2A_JSON_NAMES[kind]
+        raise a2a_invalid(path, "must be a " + name)
+    return value
+
+
+def a2a_target(path, ends):
+    """The configured target that /a2a/<target><end> names, or None."""
+    start, _slash, rest = path.partition("/a2a/")
+    name, slash, end = rest.partition("/")
+    target = unquote(name)
+    kind, _colon, name = target.partition(":")
+    config, find = {
+        "acp": (ACP_TARGETS_PATH, find_acp_target),
+        "cli": (CLI_TARGETS_PATH, find_cli_target),
+    }.get(kind, ("", None))
+    if start or slash + end not in ends or find is None:
+        return None
+    # find() would create a missing file; without a key nothing is written.
+    if not os.path.exists(config) or find(name) is None:
+        return None
+    return target
+
+
+def a2a_card(target, origin):
+    """The Agent Card. Anyone may read it, so it says nothing about the config.
+
+    It holds the fields of 1.0 and of 0.3; their names do not collide.
+    """
+    url = "%s/a2a/%s/" % (origin, quote(target, safe=":"))
+    memory = "Use the same contextId to continue the conversation."
+    if target.startswith("cli:"):
+        memory = "Every message starts a new run without memory of earlier ones."
+    return {
+        "name": "paihuo " + target,
+        "description": "Runs a task with the local agent %s through paihuo. "
+        "Text in, text out. A task can take several minutes." % target,
+        "version": VERSION,
+        "supportedInterfaces": [
+            {"url": url, "protocolBinding": "JSONRPC", "protocolVersion": version}
+            for version in ("1.0", "0.3")
+        ],
+        "capabilities": {
+            "streaming": False,
+            "pushNotifications": False,
+            "extendedAgentCard": False,
+        },
+        "defaultInputModes": ["text/plain"],
+        "defaultOutputModes": ["text/plain"],
+        "skills": [
+            {
+                "id": "run-task",
+                "name": "Run a task",
+                "description": "Send the task as text. " + memory,
+                "tags": ["agent", "task"],
+            }
+        ],
+        "securitySchemes": {
+            "bearer": {
+                "httpAuthSecurityScheme": {"scheme": "Bearer"},
+                "type": "http",
+                "scheme": "bearer",
+            }
+        },
+        "securityRequirements": [{"schemes": {"bearer": {"list": []}}}],
+        "url": url,
+        "preferredTransport": "JSONRPC",
+        "protocolVersion": "0.3.0",
+        "security": [{"bearer": []}],
+    }
+
+
+def a2a_turns(entry):
+    """What became of each turn, oldest first; empty if A2A did not start it."""
+    inbound = entry.get("inbound") if isinstance(entry, dict) else None
+    return inbound["turns"] if inbound else []
+
+
+def a2a_task_id(sid, number):
+    return sid if number == 1 else "%s.%d" % (sid, number)
+
+
+def a2a_log_names(sid, entry):
+    """Names of the logs that keep_a2a_log() may have set aside."""
+    return ["%s.%d" % (sid, n + 1) for n in range(len(a2a_turns(entry)))]
+
+
+def keep_a2a_log(sid):
+    """Set the log of the last turn aside before the next one empties it."""
+    for name in a2a_log_names(sid, registry_session(sid))[-1:]:
+        # It is there already if the next turn could not be recorded.
+        if os.path.exists(acp_log_path(sid)) and not os.path.exists(acp_log_path(name)):
+            os.replace(acp_log_path(sid), acp_log_path(name))
+
+
+def a2a_text(sid, number, entry):
+    """What the agent wrote in one turn, without the JSON around it."""
+    kept = a2a_log_names(sid, entry)[number - 1]
+    # In this order: the next turn may move the log in between.
+    text = read_acp_log(sid) if number == len(a2a_turns(entry)) else ""
+    if os.path.exists(acp_log_path(kept)):
+        text = read_acp_log(kept)
+    kind, path = parse_cli_extract(entry.get("extract"))
+    if kind == "json-field":
+        try:
+            target = {"extract_kind": kind, "extract_path": path}
+            text = extract_cli_conclusion(text, target) or text
+        except RecursionError:
+            pass
+    return text.strip()
+
+
+def a2a_state(sid, entry):
+    """The state of the turn that this entry has just recorded."""
+    activity, result = entry.get("activity"), str(entry.get("result") or "")
+    cli = is_cli_entry(entry)
+    if activity == "processing":
+        return "working"
+    if activity == "failed":
+        return "failed"
+    # An ACP turn that comes to its own end is "waiting_for_input".
+    if result == FAIL_STOPPED or (activity == "done" and not cli):
+        return "canceled"
+    if cli and result.startswith("FAIL"):
+        # A command may well succeed and still end with a line like "FAIL: 0".
+        try:
+            result = extract_result_from_text(a2a_text(sid, 1, entry)) or ""
+        except OSError:
+            result = ""
+    return "failed" if result.startswith("FAIL") else "completed"
+
+
+def track_a2a_turn(sid, entry):
+    """Note that a turn has begun or ended, if the session comes from A2A.
+
+    Its state is settled now: later an idle session becomes "done" too. A task
+    that is over never changes again.
+    """
+    if not entry.get("inbound"):
+        return
+    turns = a2a_turns(entry)
+    now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    turn = {
+        "state": a2a_state(sid, entry),
+        "result": str(entry.get("result") or ""),
+        "changed": now.replace("+00:00", "Z"),
+    }
+    if turn["state"] == "working":
+        turns.append(turn)
+    elif turns[-1]["state"] == "working":
+        turns[-1] = turn
+
+
+def a2a_sessions(target):
+    """(sid, entry) of the sessions A2A started for a target, newest first."""
+    sessions = load_registry()["sessions"].items()
+    rows = [(sid, e) for sid, e in sessions if a2a_turns(e) and e["target"] == target]
+    return rows[::-1]
+
+
+def find_a2a_task(target, task_id):
+    """(sid, number of the turn, registry entry) of a task of this target."""
+    sid = task_id.partition(".")[0]
+    entry = registry_session(sid) or {}
+    if entry.get("target") == target:
+        for number in range(1, len(a2a_turns(entry)) + 1):
+            if task_id == a2a_task_id(sid, number):
+                return sid, number, entry
+    raise A2aError("TASK_NOT_FOUND", "Task not found")
+
+
+def a2a_parts(text, old):
+    return [{"kind": "text", "text": text} if old else {"text": text}]
+
+
+def a2a_task(sid, number, entry, old=False, full=True):
+    """The Task object, in the format of 0.3 if `old`; without texts unless `full`.
+
+    A task that failed has no artifact: a client shows the first text it finds,
+    and half an answer would hide the reason.
+    """
+    turn, context = a2a_turns(entry)[number - 1], entry["inbound"]["context"]
+    task_id, state = a2a_task_id(sid, number), turn["state"]
+    text = a2a_text(sid, number, entry) if full and state != "working" else ""
+    cut = len(text) - A2A_TEXT_MAX
+    if cut > 0:
+        text = "[paihuo: the first %d characters were cut]\n%s" % (cut, text[cut:])
+    status = {
+        "state": state if old else "TASK_STATE_" + state.upper(),
+        "timestamp": turn["changed"],
+    }
+    task = {"id": task_id, "contextId": context, "status": status}
+    note = ""
+    if state in ("failed", "canceled"):
+        reason = A2A_CANCELED if state == "canceled" else turn["result"]
+        note = reason + "\n\n" + text if text else reason
+    elif state == "completed" and text:
+        output = {"artifactId": "output", "name": "output"}
+        task["artifacts"] = [dict(output, parts=a2a_parts(text, old))]
+    elif state == "completed" and full:
+        note = A2A_NO_TEXT
+    if note:
+        status["message"] = {
+            "messageId": task_id + "-status",
+            "taskId": task_id,
+            "contextId": context,
+            "role": "agent" if old else "ROLE_AGENT",
+            "parts": a2a_parts(note, old),
+        }
+    own = {"sid": sid, "result": turn["result"]}
+    if number == 1 and entry["inbound"].get("note"):
+        own["note"] = entry["inbound"]["note"]
+    task["metadata"] = {"paihuo": own}
+    if old:
+        task["kind"] = "task"
+        if note:
+            status["message"]["kind"] = "message"
+    return task
+
+
+def a2a_check_history(data, path):
+    """paihuo keeps no prompts, so it never has a history to return."""
+    if (a2a_get(data, path, int) or 0) < 0:
+        raise a2a_invalid(path, "must not be negative")
+
+
+def a2a_prompt(message):
+    """The text of a message; paihuo can pass nothing else on."""
+    texts = []
+    for part in a2a_get(message, "message.parts", list, needed=True):
+        kinds = ("text", "raw", "url", "data", "file")
+        kinds = [k for k in kinds if isinstance(part, dict) and part.get(k) is not None]
+        if len(kinds) != 1:
+            raise a2a_invalid("message.parts", "must hold objects with one content each")
+        if kinds != ["text"]:
+            raise A2aError("CONTENT_TYPE_NOT_SUPPORTED", "Only text parts are supported")
+        texts.append(a2a_get(part, "message.parts.text", str))
+    text = clean_text("\n".join(texts))
+    if not text.strip():
+        raise a2a_invalid("message.parts", "must hold some text")
+    return text
+
+
+def a2a_context(target, message):
+    """The contextId of a message. A new one if it has none."""
+    context = a2a_get(message, "message.contextId", str)
+    task_id = a2a_get(message, "message.taskId", str)
+    if context and not A2A_CONTEXT.fullmatch(context):
+        raise a2a_invalid(
+            "message.contextId", "must be 1 to 256 ASCII characters without spaces"
+        )
+    if not task_id:
+        return context or str(uuid.uuid4())
+    _sid, number, entry = find_a2a_task(target, task_id)
+    known = entry["inbound"]["context"]
+    if context and context != known:
+        raise a2a_invalid("message.contextId", "is not the context of this task")
+    # Only a task that asks for input takes messages, and none here does.
+    if a2a_turns(entry)[number - 1]["state"] == "working":
+        raise A2aError("UNSUPPORTED_OPERATION", "The task is still running")
+    raise A2aError(
+        "UNSUPPORTED_OPERATION",
+        "The task is finished; send without taskId to continue context " + known,
+    )
+
+
+def a2a_dispatch(target, context, text, run, folder):
+    """Start the next turn of a conversation and return the id of its task."""
+    key = (target, context)
+    with A2A_STARTING_LOCK:
+        if key in A2A_STARTING:
+            problem = "Another message in this context is being started"
+            raise A2aError("UNSUPPORTED_OPERATION", problem)
+        A2A_STARTING.add(key)
+    try:
+        for sid, entry in a2a_sessions(target):
+            if entry["inbound"]["context"] == context:
+                return a2a_continue(sid, entry, text) or a2a_start(
+                    target, {"context": context, "note": A2A_NO_MEMORY}, text, run, folder
+                )
+        return a2a_start(target, {"context": context}, text, run, folder)
+    finally:
+        A2A_STARTING.discard(key)
+
+
+def a2a_continue(sid, entry, text):
+    """Give a session its next turn. None if it is over."""
+    turns, status = a2a_turns(entry), 409
+    if turns[-1]["state"] != "working":
+        # The end of a turn is on record a moment before the next one may begin.
+        a2a_wait(sid, A2A_SETTLE_SEC)
+        status = (acp_send(sid, text) or [0])[0]
+    if status == 409:
+        raise A2aError(
+            "UNSUPPORTED_OPERATION",
+            "A task is still running in this context: " + a2a_task_id(sid, len(turns)),
+        )
+    return a2a_task_id(sid, len(turns) + 1) if status == 200 else None
+
+
+def a2a_start(target, inbound, text, run, folder):
+    start = start_acp_session if target.startswith("acp:") else start_cli_session
+    status, payload = start(target[4:], text, run, folder, dict(inbound, turns=[]))
+    if status == 200:
+        return payload["sid"]
+    name, _space, problem = payload["error"].partition(" ")
+    if name == "folder":
+        raise a2a_invalid("metadata.paihuo.folder", problem)
+    reason = ": ".join(filter(None, [payload["error"], payload.get("stderr")]))
+    raise A2aError("INTERNAL_ERROR", " ".join(reason.split())[:A2A_REASON_MAX])
+
+
+def a2a_wait(sid, limit=None):
+    """Return when the running turn of a session is over."""
+    with ACP_LIVE_LOCK:
+        client = ACP_LIVE.get(sid)
+    with CLI_LIVE_LOCK:
+        job = CLI_LIVE.get(sid)
+    if client is not None:
+        client.turn_done.wait(limit)
+    elif job is not None:
+        job["done"].wait(limit)
+
+
+def a2a_send(target, params, old):
+    message = a2a_get(params, "message", dict, needed=True)
+    a2a_get(message, "message.messageId", str, needed=True)
+    if a2a_get(message, "message.role", str, needed=True) not in ("ROLE_USER", "user"):
+        raise a2a_invalid("message.role", "must be ROLE_USER")
+    text = a2a_prompt(message)
+    config = a2a_get(params, "configuration", dict) or {}
+    a2a_check_history(config, "configuration.historyLength")
+    if config.get("taskPushNotificationConfig") or config.get("pushNotificationConfig"):
+        raise A2aError(*A2A_NO_PUSH)
+    if old:
+        wait = a2a_get(config, "configuration.blocking", bool) is not False
+    else:
+        wait = not a2a_get(config, "configuration.returnImmediately", bool)
+    extra = a2a_get(params, "metadata", dict) or {}
+    extra = a2a_get(extra, "metadata.paihuo", dict) or {}
+    try:
+        report, run, folder = task_options(clean_strings(extra))
+    except ValueError as exc:
+        name, _space, problem = str(exc).partition(" ")
+        raise a2a_invalid("metadata.paihuo." + name, problem)
+    context = a2a_context(target, message)
+    if report:
+        text = add_report_suffix(text)
+    task_id = a2a_dispatch(target, context, text, run, folder)
+    if wait:
+        a2a_wait(task_id.partition(".")[0])
+    task = a2a_task(*find_a2a_task(target, task_id), old=old)
+    return task if old else {"task": task}
+
+
+def a2a_get_task(target, params, old):
+    task_id = a2a_get(params, "id", str, needed=True)
+    a2a_check_history(params, "historyLength")
+    return a2a_task(*find_a2a_task(target, task_id), old=old)
+
+
+def a2a_cancel(target, params, old):
+    task_id = a2a_get(params, "id", str, needed=True)
+    sid, number, entry = find_a2a_task(target, task_id)
+    running = a2a_turns(entry)[number - 1]["state"] == "working"
+    if running:  # Only then: an idle session would end, and its memory with it.
+        (acp_stop if target.startswith("acp:") else cli_stop)(sid)
+        sid, number, entry = find_a2a_task(target, task_id)
+    state = a2a_turns(entry)[number - 1]["state"]
+    if not running or state in ("completed", "failed"):
+        raise A2aError("TASK_NOT_CANCELABLE", "The task is already " + state)
+    return a2a_task(sid, number, entry, old=old)
+
+
+def a2a_list(target, params, _old):
+    context = a2a_get(params, "contextId", str)
+    state = a2a_get(params, "status", str) or ""
+    if state and state not in ["TASK_STATE_" + name.upper() for name in A2A_STATES]:
+        raise a2a_invalid("status", "must be a TASK_STATE_ name")
+    since = a2a_get(params, "statusTimestampAfter", str)
+    if since and created_sec(since) is None:
+        raise a2a_invalid("statusTimestampAfter", "must be an ISO 8601 time")
+    size = a2a_get(params, "pageSize", int)
+    size = A2A_PAGE_DEFAULT if size is None else size
+    if not 1 <= size <= A2A_PAGE_MAX:
+        raise a2a_invalid("pageSize", "must be from 1 to %d" % A2A_PAGE_MAX)
+    a2a_check_history(params, "historyLength")
+    full = bool(a2a_get(params, "includeArtifacts", bool))
+    token = a2a_get(params, "pageToken", str) or ""
+    # It names the last task of the page before.
+    changed, _slash, last_id = token.partition("/")
+    if token and (created_sec(changed) is None or not last_id):
+        raise a2a_invalid("pageToken", "is not one that ListTasks returned")
+    rows = []
+    for sid, entry in a2a_sessions(target):
+        if entry.get("archived") or context not in (None, "", entry["inbound"]["context"]):
+            continue
+        for number, turn in enumerate(a2a_turns(entry), 1):
+            if state and state != "TASK_STATE_" + turn["state"].upper():
+                continue
+            if since and created_sec(turn["changed"]) < created_sec(since):
+                continue
+            rows.append((turn["changed"], a2a_task_id(sid, number), sid, number, entry))
+    rows.sort(key=lambda row: row[:2], reverse=True)
+    rest = [row for row in rows if not token or row[:2] < (changed, last_id)]
+    page = rest[:size]
+    return {
+        "tasks": [a2a_task(*row[2:], full=full) for row in page],
+        "nextPageToken": "/".join(page[-1][:2]) if len(rest) > size else "",
+        "pageSize": size,
+        "totalSize": len(rows),
+    }
+
+
+A2A_NO_STREAM = (
+    "UNSUPPORTED_OPERATION",
+    "Streaming is not supported; use SendMessage and GetTask",
+)
+A2A_NO_PUSH = (
+    "PUSH_NOTIFICATION_NOT_SUPPORTED",
+    "Push notifications are not supported; use GetTask",
+)
+A2A_NO_CARD = "There is no extended Agent Card"
+A2A_METHODS = {
+    "SendMessage": a2a_send,
+    "message/send": a2a_send,
+    "GetTask": a2a_get_task,
+    "tasks/get": a2a_get_task,
+    "CancelTask": a2a_cancel,
+    "tasks/cancel": a2a_cancel,
+    "ListTasks": a2a_list,
+}
+A2A_REFUSED = {
+    "SendStreamingMessage": A2A_NO_STREAM,
+    "message/stream": A2A_NO_STREAM,
+    "SubscribeToTask": A2A_NO_STREAM,
+    "tasks/resubscribe": A2A_NO_STREAM,
+    "CreateTaskPushNotificationConfig": A2A_NO_PUSH,
+    "tasks/pushNotificationConfig/set": A2A_NO_PUSH,
+    "GetTaskPushNotificationConfig": A2A_NO_PUSH,
+    "tasks/pushNotificationConfig/get": A2A_NO_PUSH,
+    "ListTaskPushNotificationConfigs": A2A_NO_PUSH,
+    "tasks/pushNotificationConfig/list": A2A_NO_PUSH,
+    "DeleteTaskPushNotificationConfig": A2A_NO_PUSH,
+    "tasks/pushNotificationConfig/delete": A2A_NO_PUSH,
+    "GetExtendedAgentCard": ("UNSUPPORTED_OPERATION", A2A_NO_CARD),
+    "agent/getAuthenticatedExtendedCard": (
+        "EXTENDED_AGENT_CARD_NOT_CONFIGURED",
+        A2A_NO_CARD,
+    ),
+}
+
+
+def a2a_envelope(call_id, **outcome):
+    return dict({"jsonrpc": "2.0", "id": call_id}, **outcome)
+
+
+def a2a_call(body, content_type):
+    """The JSON object in a request body."""
+    kind = content_type.partition(";")[0].strip().lower()
+    if kind and kind != "application/json" and not kind.endswith("+json"):
+        problem = "Content-Type must be application/json"
+        raise A2aError("CONTENT_TYPE_NOT_SUPPORTED", problem)
+
+    def refuse(name):
+        raise ValueError(name + " is not JSON")
+
+    try:
+        call = json.loads(body.decode("utf-8"), parse_constant=refuse)
+    except (ValueError, RecursionError):
+        raise A2aError("PARSE_ERROR", "Invalid JSON payload")
+    if not isinstance(call, dict):
+        raise A2aError("INVALID_REQUEST", "The request must be one JSON-RPC object")
+    return call
+
+
+def a2a_call_id(call):
+    value = call.get("id")
+    if value is None or type(value) in (str, int):
+        return value
+    if type(value) is float and abs(value) < float("inf"):
+        return value
+    raise A2aError("INVALID_REQUEST", "id must be a string, a number or null")
+
+
+def a2a_result(target, call, version):
+    method, params = call.get("method"), call.get("params")
+    if call.get("jsonrpc") != "2.0" or not isinstance(method, str):
+        problem = 'The request needs "jsonrpc": "2.0" and a method'
+        raise A2aError("INVALID_REQUEST", problem)
+    if version and not A2A_VERSION.fullmatch(version):
+        problem = "This A2A version is not supported; use 1.0 or 0.3"
+        raise A2aError("VERSION_NOT_SUPPORTED", problem)
+    if method in A2A_REFUSED:
+        raise A2aError(*A2A_REFUSED[method])
+    if method not in A2A_METHODS:
+        raise A2aError("METHOD_NOT_FOUND", "Method not found: %.100s" % method)
+    if params is not None and not isinstance(params, dict):
+        raise a2a_invalid("params", "must be a JSON object")
+    return A2A_METHODS[method](target, params or {}, "/" in method)
+
+
+def a2a_answer(target, body, content_type, version):
+    """The JSON-RPC reply to one request. It never raises."""
+    call_id = None
+    try:
+        call = a2a_call(body, content_type)
+        call_id = a2a_call_id(call)
+        return a2a_envelope(call_id, result=a2a_result(target, call, version))
+    except A2aError as exc:
+        return a2a_envelope(call_id, error=exc.payload())
+    except Exception:
+        sys.stderr.write(traceback.format_exc())
+        error = A2aError("INTERNAL_ERROR", "Internal error")
+        return a2a_envelope(call_id, error=error.payload())
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "paihuo/" + VERSION
     sys_version = ""
@@ -2671,22 +3333,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
-    def _send(self, status, body, content_type):
+    def _send(self, status, body, content_type, headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
+        length = {"Content-Length": str(len(body))}
+        self._send_head(status, content_type, dict(length, **(headers or {})))
+        self.wfile.write(body)
+
+    def _send_head(self, status, content_type, headers):
         self.responded = True
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        for name, value in dict({"Cache-Control": "no-store"}, **headers).items():
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
 
-    def _send_json(self, status, payload):
-        self._send(status, json_bytes(payload), "application/json; charset=utf-8")
+    def _send_json(self, status, payload, headers=None):
+        self._send(status, json_bytes(payload), JSON_TYPE, headers)
 
     def _unauthorized(self):
-        self._send_json(401, {"error": "unauthorized"})
+        challenge = {"WWW-Authenticate": "Bearer"}
+        self._send_json(401, {"error": "unauthorized"}, challenge)
 
     def _authorized(self):
         header = self.headers.get("Authorization") or ""
@@ -2704,7 +3371,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or "0")
         if length <= 0:
             return {}
-        if length > 1_000_000:
+        if length > BODY_MAX:
             raise ValueError("body too large")
         raw = self.rfile.read(length)
         if not raw:
@@ -2712,10 +3379,7 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError("JSON object required")
-        return {
-            key: clean_text(value) if isinstance(value, str) else value
-            for key, value in data.items()
-        }
+        return clean_strings(data)
 
     def _island_response(self, args, timeout=TIMEOUT_SEC):
         code, stdout, stderr, timed_out = run_island(
@@ -3023,6 +3687,88 @@ class Handler(BaseHTTPRequestHandler):
                 return
             time.sleep(min(WAIT_POLL_SEC, remaining))
 
+    def _a2a_card_response(self, path):
+        """The public description of one target."""
+        target = a2a_target(path, A2A_CARD_ENDS)
+        if target is None:
+            self._send_json(404, {"error": A2A_NO_TARGET})
+            return
+        card = a2a_card(target, self._own_origin())
+        etag = hashlib.sha256(json_bytes(card)).hexdigest()[:32]
+        headers = {"Cache-Control": "private, max-age=60", "ETag": '"%s"' % etag}
+        self._send_json(200, card, headers)
+
+    def _own_origin(self):
+        """The address the client used, so that the card works through a proxy."""
+        host = self.headers.get("Host") or ""
+        if not HOST_HEADER.fullmatch(host):
+            host = "%s:%d" % (HOST, self.server.server_address[1])
+        # Tailscale Serve sets this header and keeps Host.
+        https = self.headers.get("X-Forwarded-Proto") == "https"
+        return ("https://" if https else "http://") + host
+
+    def _a2a_body(self):
+        """The whole request body, or None if it is too large.
+
+        It is read before anything is refused: a client that is still sending
+        sees a broken connection instead of an answer.
+        """
+        length = self.headers.get("Content-Length") or ""
+        length = int(length) if is_uint(length) else 0
+        if length <= BODY_MAX:
+            return self.rfile.read(length)
+        left = min(length, A2A_DROP_MAX)
+        while left > 0:
+            piece = self.rfile.read(min(left, 65536))
+            if not piece:
+                break
+            left -= len(piece)
+        return None
+
+    def _a2a_call_response(self, path, query):
+        body = self._a2a_body()
+        if not self._authorized():
+            self._unauthorized()
+            return
+        target = a2a_target(path, A2A_CALL_ENDS)
+        if target is None:
+            self._send_json(404, {"error": A2A_NO_TARGET})
+            return
+        if body is None:
+            problem = "The request is larger than %d bytes" % BODY_MAX
+            error = A2aError("INVALID_REQUEST", problem)
+            self._send_json(413, a2a_envelope(None, error=error.payload()))
+            return
+        version = self.headers.get("A2A-Version") or query.get("A2A-Version", [""])[0]
+        kind = self.headers.get("Content-Type") or ""
+        me = threading.current_thread()
+        A2A_CALLS.add(me)
+        try:
+            self._answer_slowly(lambda: a2a_answer(target, body, kind, version))
+        finally:
+            A2A_CALLS.discard(me)
+
+    def _answer_slowly(self, func):
+        """Send what func() returns, and spaces before it for as long as it takes.
+
+        Clients give up if they read nothing for some seconds. White space
+        before JSON is legal. The length is not known then, so the end of the
+        connection ends the body.
+        """
+        answer = []
+        worker = threading.Thread(target=lambda: answer.append(func()), daemon=True)
+        worker.start()
+        worker.join(A2A_KEEP_ALIVE_SEC)
+        while worker.is_alive():
+            if not self.responded:
+                self._send_head(200, JSON_TYPE, {})
+            self.wfile.write(b" ")
+            worker.join(A2A_KEEP_ALIVE_SEC)
+        if self.responded:
+            self.wfile.write(json_bytes(answer[0]))
+        else:
+            self._send_json(200, answer[0])
+
     def _guard(self, route):
         """Turn an unexpected error into a 500 instead of a dropped connection."""
         try:
@@ -3047,6 +3793,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/health":
             self._send_json(200, health_payload())
+            return
+        if path.startswith(("/a2a/", "/.well-known/")):
+            self._a2a_card_response(path)
             return
 
         if not self._authorized():
@@ -3183,6 +3932,10 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        if path.startswith("/a2a/"):
+            self._a2a_call_response(path, parse_qs(parsed.query))
+            return
+
         if not self._authorized():
             self._unauthorized()
             return
@@ -3202,26 +3955,16 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(text, str) or text == "":
                 self._send_json(400, {"error": "text required"})
                 return
-            report = body.get("report")
-            if report is not None and not isinstance(report, (bool, str, int)):
-                self._send_json(400, {"error": "report must be a boolean"})
+            try:
+                report, run, folder = task_options(body)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
                 return
-            run = body.get("run")
-            if run is not None:
-                if not isinstance(run, str) or not run.strip():
-                    self._send_json(400, {"error": "run must be a string"})
-                    return
-                run = run.strip()
-            if truthy(report):
-                text = text.rstrip() + "\n\n" + REPORT_SUFFIX
+            if report:
+                text = add_report_suffix(text)
             target = target.strip()
-            folder = body.get("folder")
             model = body.get("model")
             effort = body.get("effort")
-            if folder is not None:
-                if not isinstance(folder, str) or not folder:
-                    self._send_json(400, {"error": "folder must be a string"})
-                    return
             if model is not None:
                 if not isinstance(model, str) or not model:
                     self._send_json(400, {"error": "model must be a string"})

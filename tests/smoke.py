@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test: start the real paihuo.py and send one task through it.
+"""Smoke test: start the real paihuo.py and send a task through each entry.
 
     python3 tests/smoke.py
 
@@ -97,6 +97,31 @@ def run(proc, folder, base):
     status, reply = request(base + "/show?extract=result&sid=" + sid, key)
     ok = status == 200 and reply.get("result") == "mock acp ok"
     check("/show returns its result", ok, (status, reply))
+
+    a2a = base + "/a2a/acp:mock/"
+    status, card = request(a2a + ".well-known/agent-card.json")
+    [first, *_rest] = (card or {}).get("supportedInterfaces") or [{}]
+    ok = status == 200 and first.get("url") == a2a
+    check("A2A: the Agent Card needs no key", ok, (status, card))
+
+    message = {"messageId": "1", "role": "ROLE_USER", "parts": [{"text": "smoke"}]}
+    call = {"jsonrpc": "2.0", "id": 1, "method": "SendMessage"}
+    call["params"] = {"message": message}
+    status = request(a2a, body=call)[0]
+    check("A2A: a message without a key is 401", status == 401, status)
+
+    status, reply = request(a2a, key, call)
+    task = ((reply or {}).get("result") or {}).get("task") or {}
+    ok = task.get("status", {}).get("state") == "TASK_STATE_COMPLETED"
+    check("A2A: SendMessage waits for the result", ok, (status, reply))
+    text = task["artifacts"][0]["parts"][0]["text"]
+    ok = text == "mock acp received: smoke\nRESULT: mock acp ok"
+    check("A2A: the task has the text of the agent", ok, text)
+
+    call.update(method="GetTask", params={"id": task["id"]})
+    status, reply = request(a2a, key, call)
+    ok = (reply or {}).get("result") == task
+    check("A2A: GetTask returns the same task", ok, (status, reply))
 
     proc.terminate()
     code = proc.wait(timeout=30)
