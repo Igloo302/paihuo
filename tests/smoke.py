@@ -136,8 +136,8 @@ def run(proc, folder, base):
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
     )
     tool_names = [t.get("name") for t in ((reply or {}).get("result") or {}).get("tools") or []]
-    ok = status == 200 and tool_names == ["targets", "start", "wait", "show"]
-    check("/mcp lists the four tools", ok, (status, reply))
+    ok = status == 200 and tool_names == ["targets", "start", "wait", "show", "send", "stop"]
+    check("/mcp lists the six tools", ok, (status, reply))
 
     proc.terminate()
     code = proc.wait(timeout=30)

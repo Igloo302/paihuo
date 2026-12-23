@@ -251,6 +251,10 @@ The response of `/wait` (with `run=`, every row in it) and of `/show` has two mo
 
 A value that is not known is `null`: Island sessions, the exit code of A2A sessions, commands that could not be started, sessions cut off by a restart of paihuo, and records of an older version. `exit_code` is something else: the status of paihuo or of the Island command.
 
+会话在等你处理时，这两个响应里还有 `attention`，含义见下表；不需要处理时没有这个字段。Island 会话只在 `/wait` 里有。
+
+If the session waits for you, both responses also have `attention`, explained in the next table; otherwise the field is not there. For an Island session, only `/wait` has it.
+
 `/sessions` 和 `/pending` 的每一行，不论来自 Island、ACP、CLI 还是 A2A，字段都相同：
 
 Every row of `/sessions` and `/pending` has the same fields, whether it comes from Island, ACP, CLI or A2A:
@@ -286,9 +290,27 @@ The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere i
 
 ## MCP 入口 / MCP endpoint (Streamable HTTP)
 
-**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。提供 4 个工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）。
+**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。提供 6 个工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）、`send`、`stop`。`send` 和 `stop` 的作用与 `POST /send`、`POST /stop` 相同。
 
-**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic, exposing 4 tools: `targets`, `start`, `wait`, and `show` (including `limit: 0` and `extract: "result"`).
+**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic, exposing 6 tools: `targets`, `start`, `wait`, `show` (including `limit: 0` and `extract: "result"`), `send`, and `stop`. `send` and `stop` do the same as `POST /send` and `POST /stop`.
+
+使用时要知道：
+
+- `wait` 默认等 45 秒（`GET /wait` 仍是 120 秒），因为有些客户端等一次工具调用只等 60 秒。返回 `timed_out: true` 时任务还在做，再调用一次 `wait`。自己写 `timeout` 时，要小于客户端的限制。
+- `wait` 或 `show` 的结果里有 `attention: "input-required"` 时，A2A 的 agent 在等你回答：用 `show` 看问题，用 `send` 回答，再 `wait`。`attention` 是其他值（例如 `permission`）时，Island 会话在等用户到 Vibe Island 里处理：要告诉用户，不要只是再 `wait`。
+- `targets` 和 `show` 直接返回内容，不包在 `stdout` 里。Island 没装或出错时，`targets` 照样列出其他目标，用 `island` 和 `stderr` 说明原因，不算出错；只有 Island 60 秒没有回应时才算出错，这时不列出任何目标。`show` 的结果也带 `duration_sec` 和 `process_exit_code`。
+- 请求带 `Origin` 头时（网页会带），只接受两种：`localhost`、`127.0.0.1`、`[::1]` 的地址，端口不限；或者 `https://` 加上与 `Host` 头相同的主机和端口。其他一律返回 403。这样可以防 DNS 重绑定：别的网站能让自己的域名指向本机，但在这里通不过 HTTPS。Tailscale Serve 会保留 `Host`，所以它的 HTTPS 地址可以用。不带 `Origin` 的客户端不受影响。
+- 支持的协议版本是 `2025-11-25`、`2025-06-18`、`2025-03-26` 和 `2024-11-05`。`MCP-Protocol-Version` 头可以不写；写了别的版本返回 400（`initialize` 除外，它会回答 `2025-11-25`）。
+- 请求体最多 1 MB，可以分块发送（`Transfer-Encoding: chunked`）。
+
+What to know when you use it:
+
+- `wait` waits 45 seconds by default (`GET /wait` still 120), because some clients give a tool call only 60. If it returns `timed_out: true`, the task is still running: call `wait` again. If you set `timeout` yourself, keep it below the limit of your client.
+- If the result of `wait` or `show` has `attention: "input-required"`, an A2A agent waits for your answer: read the question with `show`, answer with `send`, then `wait` again. Any other `attention`, such as `permission`, means that an Island session waits for the user in Vibe Island: tell the user instead of only calling `wait` again.
+- `targets` and `show` return the content itself, not wrapped in `stdout`. If Island is not installed or fails, `targets` still lists the other targets and gives the reason in `island` and `stderr`; that is not an error. Only if Island does not answer within 60 seconds is the call an error, and then no target is listed. The result of `show` also has `duration_sec` and `process_exit_code`.
+- If a request has an `Origin` header (web pages send one), only two kinds are accepted: an address of `localhost`, `127.0.0.1` or `[::1]` with any port, or `https://` followed by the same host and port as in the `Host` header. Everything else is 403. This stops DNS rebinding: another site can point its own name at this computer, but it cannot get through HTTPS here. Tailscale Serve keeps `Host`, so its HTTPS address works. Clients that send no `Origin` are not affected.
+- The supported protocol versions are `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. The `MCP-Protocol-Version` header may be left out; another version in it is 400 (except for `initialize`, which answers `2025-11-25`).
+- A request body may have up to 1 MB and may be chunked (`Transfer-Encoding: chunked`).
 
 客户端配置 / Client setup:
 - Transport: **Streamable HTTP**
