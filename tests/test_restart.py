@@ -3,14 +3,13 @@
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 
-from tests.harness import STUB_CLI, http_json, write_state_dir
+from tests.harness import STUB_CLI, free_port, http_json, write_state_dir
 
 
 class RestartTest(unittest.TestCase):
@@ -21,9 +20,7 @@ class RestartTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
         write_state_dir(self.dir)
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            self.port = sock.getsockname()[1]
+        self.port = free_port()
 
     def boot(self):
         code = (
@@ -130,11 +127,17 @@ class RestartTest(unittest.TestCase):
         self.boot()
         busy, idle = self.start("acp:hang"), self.start("acp:ok")
         self.call("GET", "/wait?sid=%s&timeout=5" % idle)
-        code = "import paihuo; paihuo.PORT = %d; paihuo.main()" % self.port
-        second = subprocess.run(
-            [sys.executable, "-c", code], cwd=self.dir, capture_output=True, timeout=15
-        )
-        self.assertNotEqual(second.returncode, 0)
+        code = "import paihuo; paihuo.PORT = %d; paihuo.main()"
+        for port in (self.port, free_port()):
+            second = subprocess.run(
+                [sys.executable, "-c", code % port],
+                cwd=self.dir,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+            self.assertEqual(second.returncode, 1)
+            line = "another paihuo is already running in %s\n" % self.dir
+            self.assertEqual(second.stderr.decode(), line)
         payload = self.call("GET", "/wait?sid=%s&timeout=1" % busy)[1]
         self.assertEqual(payload["activity"], "processing")
         status, payload = self.call("POST", "/send", {"sid": idle, "text": "x"})

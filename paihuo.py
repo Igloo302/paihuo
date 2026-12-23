@@ -42,8 +42,10 @@ RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
 SHOW_EXTRACT_LIMIT = 50
 UINT = re.compile(r"[0-9]{1,4000}")
 REGISTRY_THREAD_LOCK = threading.Lock()
+LOCK_PATH = os.path.join(BASE_DIR, "paihuo.lock")
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
 CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
+TARGET_TIMEOUT_MAX_SEC = 86400
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 WORKSPACE_DIR = os.path.join(BASE_DIR, "workspace")
 ACP_LINE_MAX = 16_000_000
@@ -643,6 +645,15 @@ def ensure_acp_targets_file():
     os.replace(tmp_path, ACP_TARGETS_PATH)
 
 
+def parse_target_timeout(value, default):
+    """The limit in whole seconds, `default` without one, None if it is bad."""
+    if value is None:
+        return default
+    if type(value) is not int or not 1 <= value <= TARGET_TIMEOUT_MAX_SEC:
+        return None
+    return value
+
+
 def load_acp_targets():
     ensure_acp_targets_file()
     try:
@@ -670,12 +681,16 @@ def load_acp_targets():
             continue
         if permission not in ("work", "readonly"):
             continue
+        timeout = parse_target_timeout(item.get("timeout"), ACP_TURN_HARD_SEC)
+        if timeout is None:
+            continue
         out.append(
             {
                 "name": name.strip(),
                 "cmd": resolve_acp_exec_path(cmd.strip()),
                 "args": [resolve_acp_exec_path(a) for a in args],
                 "permission": permission,
+                "timeout": timeout,
             }
         )
     return out
@@ -1428,6 +1443,7 @@ class AcpClient(object):
             self.pending[msg_id] = waiter
         self.last_rx = time.monotonic()
         start = time.monotonic()
+        limit = self.target["timeout"]
         try:
             self._send(
                 {
@@ -1438,14 +1454,15 @@ class AcpClient(object):
                         "sessionId": self.acp_session_id,
                         "prompt": [{"type": "text", "text": text}],
                     },
-                }
+                },
+                min(ACP_WRITE_SEC, limit),
             )
             while True:
                 if waiter["event"].wait(0.2):
                     break
                 now = time.monotonic()
-                if now - start >= ACP_TURN_HARD_SEC:
-                    raise TimeoutError("acp turn hard timeout")
+                if now - start >= limit:
+                    raise TimeoutError("acp turn hard timeout after %ss" % limit)
                 silent = now - self.last_rx >= ACP_TURN_SILENCE_SEC
                 if silent and not self.open_tools:
                     raise TimeoutError("acp turn silence timeout")
@@ -1843,6 +1860,9 @@ def load_cli_targets():
         kind, path = parse_cli_extract(extract)
         if kind is None:
             continue
+        timeout = parse_target_timeout(item.get("timeout"), CLI_TURN_HARD_SEC)
+        if timeout is None:
+            continue
         out.append(
             {
                 "name": name.strip(),
@@ -1851,6 +1871,7 @@ def load_cli_targets():
                 "extract": extract,
                 "extract_kind": kind,
                 "extract_path": path,
+                "timeout": timeout,
             }
         )
     return out
@@ -2022,7 +2043,7 @@ def run_cli_process(sid, job, target, prompt, cwd):
             return None, False
     # Wait for the command only: a child it leaves behind may keep the logs open.
     try:
-        proc.wait(timeout=CLI_TURN_HARD_SEC)
+        proc.wait(timeout=target["timeout"])
     except subprocess.TimeoutExpired:
         kill_process_group(proc)
         return proc.returncode, True
@@ -2057,7 +2078,7 @@ def cli_outcome(job, target, code, stdout, stderr, timed_out):
     if timed_out:
         return {
             "activity": "failed",
-            "result": "FAIL timeout after %ss" % CLI_TURN_HARD_SEC,
+            "result": "FAIL timeout after %ss" % target["timeout"],
         }
     try:
         conclusion = extract_cli_conclusion(stdout, target)
@@ -2838,12 +2859,42 @@ def _exit_on_signal(_signum, _frame):
     raise SystemExit(0)
 
 
+def listen_port():
+    raw = os.environ.get("PAIHUO_PORT")
+    if raw is None:
+        return PORT
+    if not is_uint(raw) or not 1 <= int(raw) <= 65535:
+        raise SystemExit("PAIHUO_PORT must be a number from 1 to 65535, not %r" % raw)
+    return int(raw)
+
+
+def lock_folder():
+    """Keep a second paihuo out: it would settle the sessions of this one.
+
+    The lock lasts until the returned file is closed or the process ends.
+    """
+    lock = open_private(LOCK_PATH, 0)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("another paihuo is already running in " + BASE_DIR)
+    return lock
+
+
+def listen(port):
+    try:
+        return ThreadingHTTPServer((HOST, port), Handler)
+    except OSError as exc:
+        raise SystemExit("cannot listen on %s:%s: %s" % (HOST, port, exc.strerror))
+
+
 def main():
+    port = listen_port()
+    _lock = lock_folder()
     ensure_logs_dir()
     ensure_acp_targets_file()
     ensure_cli_targets_file()
-    # Bind first: a second instance must fail before it touches the registry.
-    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    httpd = listen(port)
     recover_sessions()
     start_acp_reaper()
     # nohup ignores SIGHUP, and that has to stay so.
@@ -2851,7 +2902,7 @@ def main():
     signals = [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
     for signum in signals:
         signal.signal(signum, _exit_on_signal)
-    sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, PORT))
+    sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, port))
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

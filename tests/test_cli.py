@@ -95,12 +95,14 @@ class CliTest(ServerCase):
         def full(*_args):
             raise OSError("disk full")
 
-        sid = self.start("cli:sleep")
+        job = self.mod.CLI_LIVE[self.start("cli:sleep")]
+        while job["proc"] is None:
+            time.sleep(0.01)
         self.mod.save_registry = full
         self.assertEqual(
             self.call("POST", "/start", {"target": "cli:echo", "text": "x"})[0], 500
         )
-        self.mod.kill_process_group(self.mod.CLI_LIVE[sid]["proc"])
+        self.mod.kill_process_group(job["proc"])
         deadline = time.monotonic() + 5
         while self.mod.CLI_LIVE and time.monotonic() < deadline:
             time.sleep(0.02)
