@@ -2722,6 +2722,8 @@ A2A_NO_TARGET = "unknown A2A target: use /a2a/acp:<name>/ or /a2a/cli:<name>/"
 A2A_VERSION = re.compile(r"(?:0\.3|1\.[0-9]+)(?:\.[0-9]+)?")
 A2A_CONTEXT = re.compile(r"[!-~]{1,256}")
 HOST_HEADER = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]{1,5})?")
+CHUNK_HEAD = re.compile(rb"([0-9A-Fa-f]{1,16})[ \t]*(?:;[^\r\n]*)?\r\n")
+CHUNK_LINE_MAX = 4096
 A2A_DROP_MAX = 10_000_000
 A2A_TEXT_MAX = 100_000
 A2A_REASON_MAX = 300
@@ -3260,6 +3262,33 @@ A2A_REFUSED = {
 }
 
 
+def read_chunks(stream):
+    """The body of a chunked request (RFC 9112, section 7.1).
+
+    None if it is too large, empty if it is cut off or not valid.
+    """
+    body, left = bytearray(), A2A_DROP_MAX
+    while True:
+        line = stream.readline(CHUNK_LINE_MAX)
+        head = CHUNK_HEAD.fullmatch(line)
+        if head is None:
+            return b""
+        size = int(head.group(1), 16)
+        left -= len(line) + size
+        if left < 0:
+            return None
+        if size == 0:
+            break
+        piece = stream.read(size + 2)
+        if piece[size:] != b"\r\n":
+            return b""
+        body += piece[:size]
+    while line.strip() and left > 0:  # An empty line follows the trailer fields.
+        line = stream.readline(CHUNK_LINE_MAX)
+        left -= len(line)
+    return bytes(body) if len(body) <= BODY_MAX else None
+
+
 def a2a_envelope(call_id, **outcome):
     return dict({"jsonrpc": "2.0", "id": call_id}, **outcome)
 
@@ -3357,10 +3386,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self):
         header = self.headers.get("Authorization") or ""
-        if not header.startswith("Bearer "):
-            return False
-        token = header[7:].strip()
-        if not token:
+        scheme, _space, token = header.partition(" ")
+        token = token.strip()
+        if scheme.lower() != "bearer" or not token:
             return False
         # http.server decodes header bytes as latin-1; compare the raw bytes.
         return hmac.compare_digest(
@@ -3713,6 +3741,9 @@ class Handler(BaseHTTPRequestHandler):
         It is read before anything is refused: a client that is still sending
         sees a broken connection instead of an answer.
         """
+        coding = self.headers.get("Transfer-Encoding") or ""
+        if coding.strip().lower().endswith("chunked"):
+            return read_chunks(self.rfile)
         length = self.headers.get("Content-Length") or ""
         length = int(length) if is_uint(length) else 0
         if length <= BODY_MAX:

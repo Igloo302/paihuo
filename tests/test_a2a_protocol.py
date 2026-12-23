@@ -75,9 +75,10 @@ class CardTest(A2aCase):
             url = "http://%s/a2a/acp:mock/" % host
             urls = [i["url"] for i in card["supportedInterfaces"]] + [card["url"]]
             self.assertEqual(urls, [url] * 3)
-        https = {"Host": "box.example.ts.net", "X-Forwarded-Proto": "https"}
-        url = self.card(headers=https)["url"]
-        self.assertEqual(url, "https://box.example.ts.net/a2a/acp:mock/")
+        for proto, scheme in (("https", "https"), ("http", "http"), ("ftp", "http")):
+            headers = {"Host": "box.example.ts.net", "X-Forwarded-Proto": proto}
+            url = self.card(headers=headers)["url"]
+            self.assertEqual(url, scheme + "://box.example.ts.net/a2a/acp:mock/")
 
     def test_a_bad_host_is_not_repeated(self):
         for host in ("evil/x", "a b", "", "x@y", "h:123456", 'h"', "h:80:80"):
@@ -152,6 +153,11 @@ class EnvelopeTest(A2aCase):
             found = self.http("POST", path, call, self.mod.API_KEY, JSON)[0]
             self.assertEqual(found, status, path)
 
+    @staticmethod
+    def in_chunks(body, size=65536):
+        """http.client sends an iterator with Transfer-Encoding: chunked."""
+        return (body[at : at + size] for at in range(0, len(body), size))
+
     def test_a_refusal_reaches_a_client_that_is_still_sending(self):
         body = b" " * 900000
         for _ in range(10):
@@ -159,16 +165,79 @@ class EnvelopeTest(A2aCase):
                 ("/a2a/acp:ok/", "nope", 401),
                 ("/a2a/acp:nope/", self.mod.API_KEY, 404),
             ):
-                self.assertEqual(self.http("POST", path, body, key, JSON)[0], status)
+                for raw in (body, self.in_chunks(body)):
+                    self.assertEqual(self.http("POST", path, raw, key, JSON)[0], status)
 
     def test_a_large_body_is_413(self):
         for size, status in ((1000000, 200), (1000001, 413), (3000000, 413)):
-            body = b" " * size
-            path, key = "/a2a/acp:ok/", self.mod.API_KEY
-            found, _headers, reply = self.http("POST", path, body, key, JSON)
-            self.assertEqual(found, status, size)
-            code = -32700 if status == 200 else -32600
-            self.assertEqual(json.loads(reply.decode())["error"]["code"], code)
+            for body in (b" " * size, self.in_chunks(b" " * size)):
+                path, key = "/a2a/acp:ok/", self.mod.API_KEY
+                found, _headers, reply = self.http("POST", path, body, key, JSON)
+                self.assertEqual(found, status, size)
+                code = -32700 if status == 200 else -32600
+                self.assertEqual(json.loads(reply.decode())["error"]["code"], code)
+
+    def test_a_body_may_come_in_chunks(self):
+        text = "\u6d3e\u6d3b " * 1000
+        params = {"message": self.message(text)}
+        call = {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": params}
+        body = json.dumps(call, ensure_ascii=False).encode("utf-8")
+        for size in (len(body), 1000, 7):
+            reply = self.post("acp:echo", self.in_chunks(body, size))
+            self.assertEqual(self.text(reply["result"]["task"]), text.strip())
+
+    def socket_reply(self, header, body, more=False):
+        """What comes back for a body sent as it is; `more`: it seems to go on."""
+        head = "POST /a2a/acp:ok/ HTTP/1.1\r\nAuthorization: Bearer %s\r\n%s\r\n"
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall((head % (self.mod.API_KEY, header)).encode() + body)
+            if not more:
+                sock.shutdown(socket.SHUT_WR)
+            return b"".join(iter(lambda: sock.recv(65536), b""))
+
+    def test_the_chunks_are_read_as_the_standard_says(self):
+        call = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ListTasks"}).encode()
+        size = b"%X" % len(call)
+        whole = size + b"\r\n" + call + b"\r\n"
+        for header in ("chunked", " Chunked ", "gzip, chunked"):
+            for body in (
+                whole + b"0\r\n\r\n",
+                b"000" + size.lower() + b' ;a="1"\r\n' + call + b"\r\n0;b\r\n\r\n",
+                whole + b"0\r\nTrailer: x\r\nOther: y\r\n\r\n",
+            ):
+                # The end of the body has to be found without the end of the connection.
+                raw = self.socket_reply("Transfer-Encoding:%s\r\n" % header, body, more=True)
+                self.assertIn(b'"result"', raw, body)
+        for body in (
+            b"",
+            whole,
+            size + b"\r\n" + call,
+            size + b"\r\n" + call[:9],
+            whole[:-2] + b"0\r\n\r\n",
+            whole[:-2] + b"xx0\r\n\r\n",
+            b"-1\r\n" + whole + b"0\r\n\r\n",
+            b"\r\n" + whole + b"0\r\n\r\n",
+            b"0x" + whole + b"0\r\n\r\n",
+            size + b"\n" + call + b"\n0\n\n",
+            size + b";" + b"x" * 100000 + b"\r\n" + call + b"\r\n0\r\n\r\n",
+        ):
+            raw = self.socket_reply("Transfer-Encoding: chunked\r\n", body)
+            self.assertIn(b"-32700", raw, body[:60])
+
+    def test_not_all_of_a_huge_body_is_read(self):
+        self.mod.A2A_DROP_MAX = 2000000
+        chunk = b"7a120\r\n" + b" " * 500000 + b"\r\n"
+        for header, body in (
+            ("Content-Length: 5000000\r\n", b" " * 2000000),
+            ("Transfer-Encoding: chunked\r\n", chunk * 3 + chunk[:7]),
+            ("Transfer-Encoding: chunked\r\n", b"ffffffffffff\r\n"),
+        ):
+            raw = self.socket_reply(header, body, more=True)
+            self.assertIn(b" 413 ", raw.partition(b"\r\n")[0])
+        # Nor do endless trailer fields keep it busy.
+        body = b"0\r\n" + (b"X: " + b"y" * 995 + b"\r\n") * 2000
+        raw = self.socket_reply("Transfer-Encoding: chunked\r\n", body, more=True)
+        self.assertIn(b"-32700", raw)
 
     def test_what_is_not_json_is_a_parse_error(self):
         for raw in (
@@ -185,12 +254,8 @@ class EnvelopeTest(A2aCase):
         self.assertEqual(self.ok("acp:ok", "ListTasks")["tasks"], [])
 
     def test_a_bad_length_is_a_parse_error(self):
-        head = "POST /a2a/acp:ok/ HTTP/1.0\r\nAuthorization: Bearer %s\r\n%s\r\n"
         for length in ("", "Content-Length: x\r\n", "Content-Length: -5\r\n"):
-            with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
-                sock.sendall((head % (self.mod.API_KEY, length)).encode())
-                raw = b"".join(iter(lambda: sock.recv(65536), b""))
-            self.assertIn(b"-32700", raw, length)
+            self.assertIn(b"-32700", self.socket_reply(length, b"", more=True), length)
 
     def test_what_is_not_a_call_is_an_invalid_request(self):
         good = {"jsonrpc": "2.0", "id": 7, "method": "ListTasks"}
