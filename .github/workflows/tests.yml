@@ -1,0 +1,39 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      PYTHON: ${{ matrix.python == 'system' && '/usr/bin/python3' || 'python' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, python: "3.9" }
+          - { os: ubuntu-latest, python: "3.14" }
+          - { os: macos-latest, python: "3.14" }
+          # No 3.9 build for Apple silicon: use the system Python, as launchd does.
+          - { os: macos-latest, python: system }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.python != 'system'
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Smoke test
+        run: |
+          "$PYTHON" --version
+          "$PYTHON" tests/smoke.py
+      - name: Run the tests
+        run: '"$PYTHON" -m unittest discover -t . -s tests -v'
