@@ -49,7 +49,7 @@ class HealthTest(ServerCase):
         self.assertEqual(status, 200, payload)
         return payload
 
-    def expected(self, state, count, acp=ACP_COUNT, cli=CLI_COUNT, grokbot=1, gemini=1):
+    def expected(self, state, count, acp=ACP_COUNT, cli=CLI_COUNT, grokbot=0, gemini=1):
         return {
             "status": "ok",
             "version": self.mod.VERSION,

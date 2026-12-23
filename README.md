@@ -158,9 +158,9 @@ By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`) 
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py
 ```
 
-用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。值不是整数天时，paihuo 报错并拒绝启动。运行中的会话、Island 会话和 `logs/` 里的其他文件不会被清理。清理之后，`/show`、`/wait` 查这个 `sid` 返回 404；`run` 里的会话全部清理后，`/wait?run=` 也返回 404。日志删不掉时，会话记录保留，下次再试。
+用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。值不是整数天时，paihuo 报错并拒绝启动。运行中的会话、Island 会话和 `logs/` 里的其他文件不会被清理。清理之后，`/show`、`/wait`、`/send` 用这个 `sid` 返回 404；`run` 里的会话全部清理后，`/wait?run=` 也返回 404。日志删不掉时，会话记录保留，下次再试。
 
-With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if the value is not a whole number of days. Running sessions, Island sessions and other files in `logs/` are never removed. Afterwards `/show` and `/wait` return 404 for that `sid`, and `/wait?run=` does too once every session of the run is gone. If a log cannot be deleted, the session stays listed and is tried again next time.
+With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if the value is not a whole number of days. Running sessions, Island sessions and other files in `logs/` are never removed. Afterwards `/show`, `/wait` and `/send` return 404 for that `sid`, and `/wait?run=` does too once every session of the run is gone. If a log cannot be deleted, the session stays listed and is tried again next time.
 
 ### 允许的工作目录（可选 / optional）
 
@@ -180,9 +180,9 @@ PAIHUO_FOLDERS=~/code:/Volumes/Work python3 paihuo.py
 
 With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if an entry is relative, empty or not an existing directory.
 
-无论怎么设置，`paihuo.py` 所在的目录、它里面的一切和它的各级上级目录始终会被拒绝，因为 `api-key.txt`、`registry.json` 和 `logs/` 在那里；只有 `workspace/` 和它下面的目录不受这条限制。所以 paihuo 放在 `~/code/paihuo` 时，`folder` 不能是 `~/code`，但可以是 `~/code/app`。符号链接按它指向的真实目录判断，任务也在真实目录里运行。
+无论怎么设置，`paihuo.py` 所在的目录、它里面的一切和它的各级上级目录始终会被拒绝，因为 `api-key.txt`、`registry.json` 和 `logs/` 在那里；只有 `workspace/` 和它下面的目录不受这条限制。所以 paihuo 放在 `~/code/paihuo` 时，`folder` 不能是 `~/code`，但可以是 `~/code/app`。`GEMINI_CHROME_PROFILE` 指定的 Chrome profile 目录同样如此：它本身、里面的一切和各级上级目录都会被拒绝，因为里面有登录状态。符号链接按它指向的真实目录判断，任务也在真实目录里运行。
 
-Whatever you set, the directory that holds `paihuo.py`, everything in it and every directory above it are refused, because `api-key.txt`, `registry.json` and `logs/` are there. Only `workspace/` and what is below it are exempt from this rule. So with paihuo in `~/code/paihuo`, `folder` cannot be `~/code`, but it can be `~/code/app`. A symbolic link counts as the real directory it leads to, and the task runs in that real directory.
+Whatever you set, the directory that holds `paihuo.py`, everything in it and every directory above it are refused, because `api-key.txt`, `registry.json` and `logs/` are there. Only `workspace/` and what is below it are exempt from this rule. So with paihuo in `~/code/paihuo`, `folder` cannot be `~/code`, but it can be `~/code/app`. The same goes for a Chrome profile set with `GEMINI_CHROME_PROFILE`: the directory, everything in it and every directory above it are refused, because it holds a login. A symbolic link counts as the real directory it leads to, and the task runs in that real directory.
 
 ---
 
@@ -201,12 +201,12 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web` |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web`（后两个只在本机能用时列出，见「实验性桥接目标」 / the last two only if this computer can run them, see "Experimental bridge targets"） |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 和 A2A 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP and A2A sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
 | POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400，其他都支持。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. A CLI session is 400; all other kinds work. For A2A it continues the conversation, or answers the question of the remote agent |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400，其他都支持。已归档的 `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. A CLI session is 400; all other kinds work. An archived `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
 | POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
 | POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop` and `gemini:web` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. The session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）返回 400 / local sessions return 400 |
@@ -333,23 +333,32 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 ## 实验性桥接目标 / Experimental bridge targets
 
-两个桥接模块都是可选的纯标准库文件（`grokbot_desktop.py`、`gemini_web.py`），仅通过本机回环 CDP 通信，不读取浏览器或应用的登录凭据文件；缺失对应文件时，对应目标不会出现在 `/targets` 中，`/health` 中计数为 `0`。
+两个桥接模块都是可选的纯标准库文件（`grokbot_desktop.py`、`gemini_web.py`），仅通过本机回环 CDP 通信，不读取浏览器或应用的登录凭据文件；缺失对应文件，或本机没有对应的程序时，对应目标不会出现在 `/targets` 中，`/health` 中计数为 `0`，`/start` 返回 400。文件加载失败（例如端口变量不是 1 到 65535 的数字）时也一样，paihuo 会在 stderr 写一行原因，其他目标照常使用。
 
-Both bridges are optional stdlib-only modules (`grokbot_desktop.py`, `gemini_web.py`) that speak only to local loopback CDP ports without reading login-state files. If a module file is absent, its target is omitted from `/targets` and counted as `0` in `/health`.
+Both bridges are optional stdlib-only modules (`grokbot_desktop.py`, `gemini_web.py`) that speak only to local loopback CDP ports without reading login-state files. If a module file or its program is absent, the target is omitted from `/targets` and counted as `0` in `/health`, and `/start` returns 400. The same happens if the file does not load, for example because a port variable is not a number from 1 to 65535: paihuo writes one line with the reason to stderr, and all other targets keep working.
+
+**调试端口开着时，本机上的任何程序都能以已登录的账号操作。** 请用单独的账号；用完后关掉那个 Chrome，或退出 Grok Bot。
+
+**While a debug port is open, any program on this computer can act as the signed-in account.** Use a separate account, and close that Chrome, or quit Grok Bot, when you are done.
+
+两个目标都一样：到了时间上限，或发出任务后出错，paihuo 会请对方停下。页面短暂断开时会重新连接。没能发出去的任务很快就会失败，并说明原因。
+
+For both targets: at the time limit, or after an error once the task was sent, paihuo asks the other side to stop. If the page is gone for a moment, paihuo connects again. A task that could not be sent fails soon, with the reason.
 
 ### `grokbot:desktop`（实验性 / Experimental）
 
-- 通过本机 CDP 连接 Grok Bot 桌面端（默认端口 `9333`，环境变量 `GROKBOT_CDP_PORT`、`GROKBOT_APP`），最多同时 1 路，单轮默认上限 600 秒。
+- 通过本机 CDP 连接 Grok Bot 桌面端（默认端口 `9333`，环境变量 `GROKBOT_CDP_PORT`、`GROKBOT_APP`），应用存在时才会列出；最多同时 1 路，单轮默认上限 600 秒。
 - `/start` 中可用 `model` 指定 bot 名称或 ID；`folder` 与 `effort` 会列入 `ignored`。支持 `/send` 复用同一 bot 继续对话、`/stop` 中断当前轮、`/archive` 归档。
 - Grok Bot 没开时，paihuo 会带调试端口启动它。已经开着但没有调试端口时，这一轮会失败并说明原因；paihuo 不会关掉它，请先自己退出再派活。
-- Connects to the Grok Bot desktop app over local CDP (`GROKBOT_CDP_PORT` default `9333`, `GROKBOT_APP` default `/Applications/Grok Bot.app`). Concurrency is limited to 1; default turn timeout is 600 seconds. Use `model` on `/start` to select a bot by name or id (`folder` and `effort` are listed in `ignored`). Supports multi-turn `/send`, `/stop`, and `/archive`. If Grok Bot is not running, paihuo starts it with the debug port. If it is open without that port, the turn fails and says so; paihuo never quits it, so quit it yourself before you dispatch.
+- Connects to the Grok Bot desktop app over local CDP (`GROKBOT_CDP_PORT` default `9333`, `GROKBOT_APP` default `/Applications/Grok Bot.app`). It is listed only if the app exists. Concurrency is limited to 1; default turn timeout is 600 seconds. Use `model` on `/start` to select a bot by name or id (`folder` and `effort` are listed in `ignored`). Supports multi-turn `/send`, `/stop`, and `/archive`. If Grok Bot is not running, paihuo starts it with the debug port. If it is open without that port, the turn fails and says so; paihuo never quits it, so quit it yourself before you dispatch.
 
 ### `gemini:web`（实验性 / Experimental）
 
-- 通过本机 Chrome CDP 操作 `gemini.google.com`（默认端口 `9222`，环境变量 `GEMINI_CDP_PORT` / `CHROME_CDP_PORT`、`GEMINI_CDP_WS_URL`、`GEMINI_CHROME_BIN`、`GEMINI_CHROME_PROFILE`、`GEMINI_WEB_URL`），最多同时 1 路，单轮默认上限 600 秒。
+- 通过本机 Chrome CDP 操作 `gemini.google.com`（默认端口 `9222`，环境变量 `GEMINI_CDP_PORT`、`GEMINI_CDP_WS_URL`、`GEMINI_CHROME_BIN`、`GEMINI_CHROME_PROFILE`、`GEMINI_WEB_URL`），最多同时 1 路，单轮默认上限 600 秒。有 Chrome，或设置了 `GEMINI_CDP_PORT` 或 `GEMINI_CDP_WS_URL` 时才会列出。
 - 可用 `python3 gemini_web.py check` 检查 CDP 状态，或用 `python3 gemini_web.py launch` 启动专用 Chrome profile（默认存放在仓库目录下的 `chrome-profile/`，权限 `0700`，已加入 `.gitignore`，不触碰系统默认 Chrome profile），手动登录一次后即可使用。
-- `/start` 忽略 `folder`、`model`、`effort`（列入 `ignored`）。支持 `/send` 在原标签页继续对话（标签页已关时重新打开原对话，不会用别的 Gemini 标签页）、`/stop` 点击停止按钮、`/archive` 归档。
-- Drives `gemini.google.com` over local Chrome CDP (`GEMINI_CDP_PORT` / `CHROME_CDP_PORT` default `9222`, optional `GEMINI_CDP_WS_URL`, `GEMINI_CHROME_BIN`, `GEMINI_CHROME_PROFILE`, `GEMINI_WEB_URL`). Concurrency is limited to 1; default turn timeout is 600 seconds. Run `python3 gemini_web.py check` to inspect CDP status or `python3 gemini_web.py launch` to open a dedicated Chrome profile (default `./chrome-profile/`, mode `0700`, gitignored; never touches the default browser profile). `/start` ignores `folder`, `model`, and `effort`. `/send` goes on in the original tab; if that is closed, it opens the conversation again and never uses another Gemini tab. Also supports `/stop`, and `/archive`.
+- `/start` 忽略 `folder`、`model`、`effort`（列入 `ignored`）。支持 `/send` 在原标签页继续对话（标签页已关，或已转到别的网页或对话时，在新标签页重新打开原对话，不会用别的 Gemini 标签页）、`/stop` 点击停止按钮、`/archive` 归档。一轮进行中，如果你在它的标签页里打开别的网页或对话，这一轮会失败；那里的内容不会当作结果，paihuo 也不会在那里点停止。归档后 Gemini 标签页仍开着，请自己关。
+- 配置的端口没有回应时，如果你日常用的 Chrome 开着远程调试（它的 `DevToolsActivePort` 文件里的端口有回应），paihuo 会用日常的 Chrome 和其中登录的账号。`launch` 只看配置的端口；端口已被别的程序（例如日常的 Chrome）占用时，它会报错，请把 `GEMINI_CDP_PORT` 设成别的端口，paihuo 也要用同一个值。
+- Drives `gemini.google.com` over local Chrome CDP (`GEMINI_CDP_PORT` default `9222`, optional `GEMINI_CDP_WS_URL`, `GEMINI_CHROME_BIN`, `GEMINI_CHROME_PROFILE`, `GEMINI_WEB_URL`). It is listed only if Chrome exists or `GEMINI_CDP_PORT` or `GEMINI_CDP_WS_URL` is set. Concurrency is limited to 1; default turn timeout is 600 seconds. Run `python3 gemini_web.py check` to inspect CDP status or `python3 gemini_web.py launch` to open a dedicated Chrome profile (default `./chrome-profile/`, mode `0700`, gitignored; never touches the default browser profile). `/start` ignores `folder`, `model`, and `effort`. `/send` goes on in the original tab; if that is closed, or shows another site or conversation by now, it opens the conversation again in a new tab and never uses another Gemini tab. If you open another site or conversation in that tab during a turn, the turn fails; what is there is not taken as the result, and paihuo does not press stop there. Also supports `/stop` and `/archive`; after `/archive` the Gemini tab stays open, so close it yourself. If nothing answers on the configured port and your everyday Chrome has remote debugging on (the port in its `DevToolsActivePort` file answers), paihuo uses that Chrome and the account signed in there. `launch` looks only at the configured port. If another program already uses it, for example your everyday Chrome, `launch` fails and says so: set `GEMINI_CDP_PORT` to another port, for paihuo too.
 
 ---
 
@@ -712,8 +721,8 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - Agent Cards need no key: whoever reaches the port can find out whether an ACP or CLI target of a given name exists. A card does not contain the command, its arguments or any folder.
 - `registry.json`、`logs/`、`chrome-profile/`、运行日志含会话内容或浏览器状态，同样不要入仓。
 - `registry.json`, `logs/`, `chrome-profile/`, and process logs contain session text or browser state. Keep them out of git.
-- `grokbot:desktop` 和 `gemini:web` 只连接本机回环 CDP 端口，不读取登录凭据文件；不要把 Chrome 或桌面端调试端口暴露到非回环地址。
-- `grokbot:desktop` and `gemini:web` connect only to loopback CDP ports and do not read login-state files; never expose remote debugging ports beyond loopback.
+- `grokbot:desktop` 和 `gemini:web` 只连接本机回环 CDP 端口，不读取登录凭据文件；不要把 Chrome 或桌面端调试端口暴露到非回环地址。调试端口开着时，本机上的任何程序都能以已登录的账号操作：用单独的账号，用完关掉那个 Chrome 或退出 Grok Bot。
+- `grokbot:desktop` and `gemini:web` connect only to loopback CDP ports and do not read login-state files; never expose remote debugging ports beyond loopback. While a debug port is open, any program on this computer can act as the signed-in account: use a separate account, and close that Chrome, or quit Grok Bot, afterwards.
 - ACP agent 和 CLI 以你的用户身份运行，能读到你能读的文件，包括 `api-key.txt`。不信任的不要接入。
 - ACP agents and CLIs run as your user and can read what you can, `api-key.txt` included. Do not connect one you do not trust.
 - `folder` 的检查和 `PAIHUO_FOLDERS` 只限制任务从哪个目录开始，不是沙箱：agent 和 CLI 启动后，仍能读写你有权限的其他文件。

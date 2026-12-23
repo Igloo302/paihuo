@@ -219,6 +219,18 @@ class ListedFolderTest(FolderCase):
                 error = self.assertForbidden(folder, target)
                 self.assertNotIn("PAIHUO_FOLDERS", error)
 
+    def test_the_chrome_profile_is_always_refused(self):
+        self.allow("~")
+        profile = self.at_home("code", "chrome")
+        os.makedirs(os.path.join(profile, "Default"))
+        os.symlink(profile, self.at_home("link"))
+        for value in (profile, self.at_home("link"), profile + "/../chrome/"):
+            with mock.patch.dict(os.environ, GEMINI_CHROME_PROFILE=value):
+                for folder in ("~/code", "~/code/chrome", "~/code/chrome/Default"):
+                    error = self.assertForbidden(folder)
+                    self.assertNotIn("PAIHUO_FOLDERS", error)
+                self.assertRunsIn("~/code/app", self.at_home("code", "app"))
+
     def test_the_folder_above_paihuo_is_found_through_a_link(self):
         real = os.path.join(self.home, "code", "app", "paihuo")
         shutil.copytree(self.dir, real)

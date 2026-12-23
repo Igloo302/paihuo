@@ -86,6 +86,15 @@ class CliTest(ServerCase):
         self.assertEqual(self.mod.CLI_LIVE, {})
         self.assertEqual(self.rows()[1]["sessions"], [])
 
+    def test_archive_ends_a_job_although_the_disk_is_full(self):
+        def full(*_args):
+            raise OSError("disk full")
+
+        sid = self.start("cli:sleep")
+        self.mod.save_registry = full
+        self.assertEqual(self.call("POST", "/archive", {"sid": sid})[0], 500)
+        self.assertEqual(self.mod.CLI_LIVE, {})
+
     def test_commands_do_not_run_next_to_the_key_file(self):
         sid = self.start("cli:cwd")
         self.wait(sid)

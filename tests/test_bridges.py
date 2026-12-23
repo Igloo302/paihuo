@@ -31,6 +31,10 @@ class FakeSocket(object):
 
 
 class BridgeHttpTest(ServerCase):
+    def setUp(self):
+        super().setUp()
+        self.mod.grokbot_desktop.APP_PATH = self.dir  # Something that exists.
+
     def listed_sessions(self):
         rows = self.rows("/sessions")[1]["sessions"]
         for row in rows:
@@ -178,7 +182,6 @@ class BridgeHttpTest(ServerCase):
 
     def test_grokbot_busy_limit_stop_and_stop_all(self):
         started = threading.Event()
-        interrupted = []
 
         def blocking_turn(prompt, bot_query=None, timeout=None, settle=None, on_started=None, stop_event=None):
             if on_started:
@@ -195,7 +198,6 @@ class BridgeHttpTest(ServerCase):
             }
 
         self.mod.grokbot_desktop.run_turn = blocking_turn
-        self.mod.grokbot_desktop.interrupt = lambda bid: interrupted.append(bid) or True
 
         sid = self.start("grokbot:desktop")
         self.assertTrue(started.wait(5))
@@ -208,7 +210,6 @@ class BridgeHttpTest(ServerCase):
         self.assertLess(time.monotonic() - began, 4)
         self.assertEqual(self.wait(sid), "done")
         self.assertEqual(self.result(sid)["result"], "FAIL stopped")
-        self.assertEqual(interrupted, ["bot-9"])
 
         started.clear()
         sid2 = self.start("grokbot:desktop")
@@ -220,7 +221,6 @@ class BridgeHttpTest(ServerCase):
     def test_gemini_lifecycle_multiturn_and_stop(self):
         calls = []
         started = threading.Event()
-        interrupted = []
 
         def fake_run_turn(
             prompt,
@@ -257,7 +257,6 @@ class BridgeHttpTest(ServerCase):
             }
 
         self.mod.gemini_web.run_turn = fake_run_turn
-        self.mod.gemini_web.interrupt = lambda tid: interrupted.append(tid) or True
 
         status, payload = self.call(
             "POST",
@@ -304,7 +303,6 @@ class BridgeHttpTest(ServerCase):
         self.assertEqual(self.call("POST", "/stop", {"sid": sid})[0], 200)
         self.assertEqual(self.wait(sid), "done")
         self.assertEqual(self.result(sid)["result"], "FAIL stopped")
-        self.assertEqual(interrupted, ["tab-42"])
 
         # Archive hides session
         self.assertEqual(self.call("POST", "/archive", {"sid": sid})[0], 200)

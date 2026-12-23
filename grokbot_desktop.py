@@ -7,29 +7,57 @@ import base64
 import hashlib
 import json
 import os
+import re
 import socket
 import struct
 import subprocess
 import time
 import urllib.error
 import urllib.request
+import uuid
 from urllib.parse import urlparse
 
-CDP_PORT = int(os.environ.get("GROKBOT_CDP_PORT") or "9333")
+
+def _port(name, default):
+    raw = os.environ.get(name) or default
+    if not re.fullmatch("[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535:
+        raise SystemExit("%s must be a number from 1 to 65535, not %.40r" % (name, raw))
+    return int(raw)
+
+
+CDP_PORT = _port("GROKBOT_CDP_PORT", "9333")
 APP_PATH = os.environ.get("GROKBOT_APP") or "/Applications/Grok Bot.app"
 PROCESS_MATCH = "Grok Bot.app/Contents/MacOS/Grok Bot"
 SETTLE_SEC = 8
 TURN_HARD_SEC = 600
-LOAD_TIMEOUT_SEC = 20
+CONNECT_SEC = 20
+POLL_SEC = 1
+POLL_TRIES = 5  # so many failed polls in a row end the turn
+SEND_CHECK_SEC = 15
+STOP_TRY_SEC = 4  # less than paihuo waits for the end of a turn
+STOP_AGAIN_SEC = 0.3
+# A proxy from the environment is of no use for a port of this computer.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class GrokbotError(Exception):
     pass
 
 
+class Stopped(GrokbotError):
+    """The stop_event of the turn is set."""
+
+
+def _pause(stop_event, seconds=0):
+    """Sleep, but raise Stopped as soon as the turn is to end."""
+    if stop_event is None:
+        time.sleep(seconds)
+    elif stop_event.wait(seconds):
+        raise Stopped("stopped")
+
+
 def _http_json(url, timeout=2):
-    req = urllib.request.Request(url)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with OPENER.open(url, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -80,12 +108,17 @@ def _start_app():
     )
 
 
-def launch(timeout=30):
+def missing():
+    """Why this bridge cannot be used on this computer, or an empty string."""
+    return "" if os.path.exists(APP_PATH) else "Grok Bot app not found: %s" % APP_PATH
+
+
+def launch(timeout=30, stop_event=None):
     if cdp_open():
-        wait_ready(timeout=timeout)
+        wait_ready(timeout=timeout, stop_event=stop_event)
         return {"port": CDP_PORT, "restarted": False}
-    if not os.path.exists(APP_PATH):
-        raise GrokbotError("Grok Bot app not found: %s" % APP_PATH)
+    if missing():
+        raise GrokbotError(missing())
     # Never quit it here: the user may be in the middle of something.
     if _pgrep_running():
         raise GrokbotError(
@@ -96,9 +129,9 @@ def launch(timeout=30):
     deadline = time.time() + timeout
     while time.time() < deadline:
         if cdp_open():
-            wait_ready(timeout=max(1, deadline - time.time()))
+            wait_ready(max(1, deadline - time.time()), stop_event)
             return {"port": CDP_PORT, "restarted": True}
-        time.sleep(0.25)
+        _pause(stop_event, 0.25)
     raise GrokbotError("Grok Bot started but debug port %s never opened" % CDP_PORT)
 
 
@@ -155,7 +188,8 @@ class _WS(object):
             self.close()
             raise
 
-    def send_text(self, text):
+    def send_text(self, text, timeout=30):
+        self.sock.settimeout(timeout)
         payload = text.encode("utf-8")
         header = bytearray([0x81])
         n = len(payload)
@@ -182,6 +216,18 @@ class _WS(object):
         out = self._rx[:n]
         self._rx = self._rx[n:]
         return out
+
+    def wait(self, timeout):
+        """Whether something to read has come within this time."""
+        if not self._rx:
+            self.sock.settimeout(timeout)
+            try:
+                self._rx = self.sock.recv(4096)
+            except socket.timeout:
+                return False
+            if not self._rx:
+                raise GrokbotError("CDP websocket closed")
+        return True
 
     def recv_text(self, timeout=None):
         if timeout is not None:
@@ -225,19 +271,27 @@ class _WS(object):
 
 
 class CDP(object):
-    def __init__(self, ws):
+    """Every call raises Stopped as soon as the stop_event is set."""
+
+    def __init__(self, ws, stop_event=None):
         self.ws = ws
+        self.stop_event = stop_event
         self.next_id = 0
 
     def send(self, method, params=None, timeout=30):
+        _pause(self.stop_event)
         self.next_id += 1
         msg_id = self.next_id
-        self.ws.send_text(json.dumps({"id": msg_id, "method": method, "params": params or {}}))
+        message = {"id": msg_id, "method": method, "params": params or {}}
+        self.ws.send_text(json.dumps(message), timeout)
         deadline = time.time() + timeout
         while True:
             remaining = deadline - time.time()
             if remaining <= 0:
                 raise GrokbotError("%s timed out" % method)
+            _pause(self.stop_event)
+            if not self.ws.wait(min(remaining, 0.2)):
+                continue
             raw = self.ws.recv_text(timeout=remaining)
             try:
                 msg = json.loads(raw)
@@ -309,7 +363,8 @@ PAGE_CTX = r"""
 """
 
 
-def connect():
+def connect(stop_event=None, timeout=None):
+    deadline = time.time() + (CONNECT_SEC if timeout is None else timeout)
     targets = list_targets()
     if targets is None:
         raise GrokbotError("Grok Bot isn't reachable on debug port %s" % CDP_PORT)
@@ -330,11 +385,12 @@ def connect():
     best_cdp = None
     for cand in ranked[:6]:
         ws_url = cand.get("webSocketDebuggerUrl")
-        if not isinstance(ws_url, str):
+        left = deadline - time.time()
+        if not isinstance(ws_url, str) or left <= 0:
             continue
         cdp = None
         try:
-            cdp = CDP(_WS(ws_url))
+            cdp = CDP(_WS(ws_url, timeout=min(8, left)), stop_event)
             score_raw = cdp.eval(
                 'JSON.stringify({s:document.querySelectorAll(".sand-agent-item[data-agent-id]").length,b:document.querySelectorAll("button").length})',
                 timeout=4,
@@ -349,6 +405,10 @@ def connect():
                 cdp = None
                 if score >= 1000:
                     break
+        except Stopped:
+            if best_cdp is not None:
+                best_cdp.close()
+            raise
         except Exception:
             pass
         finally:
@@ -359,30 +419,32 @@ def connect():
     return best_cdp
 
 
-def wait_ready(timeout=30):
+def wait_ready(timeout=30, stop_event=None):
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
         cdp = None
         try:
-            cdp = connect()
+            cdp = connect(stop_event)
             ready = cdp.eval('document.querySelector(".sand-agent-item[data-agent-id]") !== null', timeout=4)
             if ready:
                 return True
+        except Stopped:
+            raise
         except Exception as exc:
             last = exc
         finally:
             if cdp is not None:
                 cdp.close()
-        time.sleep(0.25)
+        _pause(stop_event, 0.25)
     if last:
         raise GrokbotError(str(last))
     raise GrokbotError("Grok Bot main window not ready")
 
 
-def list_bots():
-    launch()
-    cdp = connect()
+def list_bots(stop_event=None):
+    launch(stop_event=stop_event)
+    cdp = connect(stop_event)
     try:
         bots = cdp.eval(
             "(() => { %s; return rows().map((r) => ({id:r.id,name:r.name,running:busy(r),needsInput:r.awaitingUserResponse!=null})); })()"
@@ -414,16 +476,21 @@ def pick_bot(bots, query=None):
     raise GrokbotError("No unique Bot named %s. Bots: %s" % (q, names))
 
 
-def send_prompt(bot_id, prompt):
-    cdp = connect()
+def send_prompt(bot_id, prompt, stop_event=None):
+    """Returns the key of the prompt. After an error or a stop nothing is sent."""
+    cdp = connect(stop_event)
+    token = uuid.uuid4().hex
     try:
         expr = """(async () => {
           %s
           const id = %s;
           const prompt = %s;
+          const send = (window.__paihuoSend = { token: %s, off: false, sent: false });
           const release = await open(id);
           try {
             await Promise.resolve(window.desktop?.main?.signalBoxIntent?.({ agentId: id, intent: "composer_focus" })).catch(() => {});
+            if (send.off) return "";
+            send.sent = true;
             let nonce = null;
             await journal.sendPrompt({ agentId: id, prompt, attachments: [], onNonceAssigned: (n) => { nonce = n.nonce; } });
             for (let n = 0; n < 50; n++) {
@@ -437,17 +504,36 @@ def send_prompt(bot_id, prompt):
             PAGE_CTX,
             json.dumps(bot_id),
             json.dumps(prompt),
+            json.dumps(token),
         )
-        key = cdp.eval(expr, timeout=30)
-        if not key:
-            raise GrokbotError("sendPrompt returned no key")
-        return key
+        try:
+            key = cdp.eval(expr, timeout=30)
+            if not key:
+                raise GrokbotError("sendPrompt returned no key")
+            return key
+        except Exception:
+            cdp.stop_event = None
+            if _call_off(cdp, token):
+                _stop_bot(bot_id)
+            raise
     finally:
         cdp.close()
 
 
-def poll_turn(bot_id, key):
-    cdp = connect()
+def _call_off(cdp, token):
+    """Keep a script that still loads from sending. True if it may have sent."""
+    try:
+        return cdp.eval(
+            "(() => { const s = window.__paihuoSend; if (!s || s.token !== %s) return false; "
+            "s.off = true; return s.sent; })()" % json.dumps(token),
+            timeout=STOP_TRY_SEC,
+        )
+    except Exception:
+        return True
+
+
+def poll_turn(bot_id, key, stop_event=None):
+    cdp = connect(stop_event)
     try:
         expr = """(async () => {
           %s
@@ -462,6 +548,7 @@ def poll_turn(bot_id, key):
             return {
               busy: busy(row),
               needsInput: !!(row && row.awaitingUserResponse != null),
+              found: i >= 0,
               replies: after.map((e) => ({ key: e.id, streaming: !!e.isStreaming, text: textOf(e).trim() })),
             };
           } finally { release(); }
@@ -478,8 +565,21 @@ def poll_turn(bot_id, key):
         cdp.close()
 
 
-def interrupt(bot_id):
-    cdp = connect()
+def _poll(bot_id, key, stop_event):
+    """poll_turn(), but the window may reload: only errors in a row are the end."""
+    for _ in range(POLL_TRIES - 1):
+        try:
+            return poll_turn(bot_id, key, stop_event)
+        except Stopped:
+            raise
+        except Exception:
+            _pause(stop_event, POLL_SEC)
+    return poll_turn(bot_id, key, stop_event)
+
+
+def interrupt(bot_id, timeout=15):
+    """Ask the bot to stop. False if it is not busy."""
+    cdp = connect(timeout=timeout)
     try:
         expr = """(async () => {
           %s
@@ -494,9 +594,26 @@ def interrupt(bot_id):
             PAGE_CTX,
             json.dumps(bot_id),
         )
-        return bool(cdp.eval(expr, timeout=15))
+        return bool(cdp.eval(expr, timeout=timeout))
     finally:
         cdp.close()
+
+
+def _stop_bot(bot_id):
+    """Interrupt the bot until it is quiet, for a few seconds at most.
+
+    It takes a moment until a bot that has just got a prompt shows as busy.
+    """
+    deadline = time.time() + STOP_TRY_SEC
+    asked, quiet = False, 0
+    while quiet < (2 if asked else 7) and time.time() < deadline:
+        try:
+            busy = interrupt(bot_id, timeout=max(0.1, deadline - time.time()))
+        except Exception:
+            busy = False
+        asked = asked or busy
+        quiet = 0 if busy else quiet + 1
+        time.sleep(STOP_AGAIN_SEC)
 
 
 def extract_result(text):
@@ -520,92 +637,62 @@ def run_turn(
 ):
     timeout = TURN_HARD_SEC if timeout is None else timeout
     settle = SETTLE_SEC if settle is None else settle
-    if stop_event is not None and stop_event.is_set():
-        return {
-            "status": "stopped",
-            "bot": "",
-            "bot_id": "",
-            "key": "",
-            "text": "",
-            "result": None,
-        }
-    launch()
-    bots = list_bots()
-    bot = pick_bot(bots, bot_query)
-    if on_started is not None:
-        on_started({"bot": bot.get("name") or "", "bot_id": bot.get("id") or ""})
-    if stop_event is not None and stop_event.is_set():
-        return {
-            "status": "stopped",
-            "bot": bot.get("name"),
-            "bot_id": bot.get("id"),
-            "key": "",
-            "text": "",
-            "result": None,
-        }
-    key = send_prompt(bot["id"], prompt)
-    t0 = time.time()
-    last_busy = 0.0
+    bot = {}
+    key = ""
     last_texts = []
-    while True:
-        if stop_event is not None and stop_event.is_set():
-            try:
-                interrupt(bot["id"])
-            except Exception:
-                pass
-            text = "\n\n".join(last_texts)
-            return {
-                "status": "stopped",
-                "bot": bot.get("name"),
-                "bot_id": bot.get("id"),
-                "key": key,
-                "text": text,
-                "result": extract_result(text),
-            }
-        state = poll_turn(bot["id"], key)
-        replies = [
-            m
-            for m in (state.get("replies") or [])
-            if isinstance(m, dict) and (m.get("text") or "").strip()
-        ]
-        last_texts = [m.get("text") or "" for m in replies]
-        if state.get("needsInput"):
-            text = "\n\n".join(last_texts)
-            return {
-                "status": "needs_input",
-                "bot": bot.get("name"),
-                "bot_id": bot.get("id"),
-                "key": key,
-                "text": text,
-                "result": extract_result(text),
-            }
-        streaming = any(m.get("streaming") for m in replies)
-        if state.get("busy") or streaming:
-            last_busy = time.time()
-        elif last_texts:
-            if last_busy == 0:
+
+    def outcome(status):
+        text = "\n\n".join(last_texts)
+        return {
+            "status": status,
+            "bot": bot.get("name") or "",
+            "bot_id": bot.get("id") or "",
+            "key": key,
+            "text": text,
+            "result": extract_result(text),
+        }
+
+    try:
+        _pause(stop_event)
+        bot = pick_bot(list_bots(stop_event), bot_query)
+        if on_started is not None:
+            on_started({"bot": bot.get("name") or "", "bot_id": bot.get("id") or ""})
+        key = send_prompt(bot["id"], prompt, stop_event)
+        t0 = last_found = time.time()
+        last_busy = 0.0
+        while True:
+            state = _poll(bot["id"], key, stop_event)
+            replies = [
+                m
+                for m in (state.get("replies") or [])
+                if isinstance(m, dict) and (m.get("text") or "").strip()
+            ]
+            last_texts = [m.get("text") or "" for m in replies]
+            if state.get("needsInput"):
+                return outcome("needs_input")
+            streaming = any(m.get("streaming") for m in replies)
+            if state.get("busy") or streaming:
                 last_busy = time.time()
-            elif (time.time() - last_busy) >= settle:
-                text = "\n\n".join(last_texts)
-                return {
-                    "status": "done",
-                    "bot": bot.get("name"),
-                    "bot_id": bot.get("id"),
-                    "key": key,
-                    "text": text,
-                    "result": extract_result(text),
-                }
-        if time.time() - t0 >= timeout:
-            text = "\n\n".join(last_texts)
-            return {
-                "status": "timeout",
-                "bot": bot.get("name"),
-                "bot_id": bot.get("id"),
-                "key": key,
-                "text": text,
-                "result": extract_result(text),
-            }
-        if stop_event is not None:
-            stop_event.wait(1)
-        else:
-            time.sleep(1)
+            elif last_texts:
+                if last_busy == 0:
+                    last_busy = time.time()
+                elif (time.time() - last_busy) >= settle:
+                    return outcome("done")
+            if state.get("found") or state.get("busy"):
+                last_found = time.time()
+            elif time.time() - last_found >= SEND_CHECK_SEC:
+                raise GrokbotError(
+                    "the prompt did not show up in the chat with %s" % bot.get("name")
+                )
+            if time.time() - t0 >= timeout:
+                _stop_bot(bot["id"])
+                return outcome("timeout")
+            _pause(stop_event, POLL_SEC)
+    except Stopped:
+        if key:
+            _stop_bot(bot["id"])
+        return outcome("stopped")
+    except Exception:
+        if key:
+            _stop_bot(bot["id"])
+        raise

@@ -15,6 +15,11 @@ import uuid
 
 os.environ.pop("PAIHUO_PORT", None)  # Tests pick their own port.
 os.environ.pop("PAIHUO_FOLDERS", None)  # And their own folders.
+# And they never reach the real Grok Bot or Chrome.
+os.environ.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
+os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
+for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL"):
+    os.environ.pop(name, None)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")
@@ -121,6 +126,8 @@ def load_module(path):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if module.gemini_web is not None:
+        module.gemini_web.DEVTOOLS_ACTIVE_PORT_PATHS = ()  # Not of the real Chrome.
     return module
 
 

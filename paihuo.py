@@ -2077,7 +2077,7 @@ def forget_sessions(sids):
 
 
 def claim_conversations(sids, oldest):
-    """Those of the A2A sessions that may be removed. They take no more messages.
+    """Those of the sessions that may be removed. They take no more messages.
 
     One that was idle a moment ago may have got a message since.
     """
@@ -2086,8 +2086,9 @@ def claim_conversations(sids, oldest):
         claimed = set()
         for sid in sids:
             entry = data["sessions"].get(sid)
-            if entry and live_remote(sid) is None and last_activity(sid, entry) < oldest:
-                entry["expired"] = True
+            live = live_remote(sid) or sid in GROKBOT_LIVE or sid in GEMINI_LIVE
+            if entry and not live and last_activity(sid, entry) < oldest:
+                entry["expired"] = entry["removed"] = True
                 claimed.add(sid)
         return claimed
 
@@ -2110,8 +2111,10 @@ def remove_old_sessions(keep_days):
         for sid, entry in load_registry()["sessions"].items()
         if is_over(sid, entry) and last_activity(sid, entry) < oldest
     }
-    remote = {sid for sid, entry in old.items() if is_a2a_entry(entry)}
-    ready = set(old) - remote | claim_conversations(remote, oldest)
+    # An ACP or CLI session that is over takes no messages, but these still do.
+    kinds = ("a2a", "grokbot", "gemini")
+    idle = {sid for sid, entry in old.items() if local_kind(entry) in kinds}
+    ready = set(old) - idle | claim_conversations(idle, oldest)
     gone = {sid for sid in ready if remove_logs(sid, old[sid])}
     if not gone:
         return
@@ -2207,7 +2210,16 @@ def in_folder_roots(path):
 
 
 def exposes_paihuo(path):
-    """True inside BASE_DIR, except in the workspace, and in every folder above it."""
+    """True inside BASE_DIR, except in the workspace, and in every folder above it.
+
+    The same goes for the Chrome profile of gemini:web, if it is elsewhere.
+    """
+    profile = os.environ.get("GEMINI_CHROME_PROFILE")
+    if profile and (
+        names_below(profile, path) is not None
+        or names_below(path, os.path.realpath(profile)) is not None
+    ):
+        return True
     if names_below(path, os.path.realpath(BASE_DIR)) is not None:
         return True
     names = names_below(BASE_DIR, path)
@@ -2239,7 +2251,8 @@ def folder_problem(path):
     if exposes_paihuo(path):
         return 403, (
             "folder is not allowed: paihuo starts nothing in its own folder, "
-            "except in workspace/, or in a folder above it"
+            "except in workspace/, in the Chrome profile of gemini:web, or in a "
+            "folder above one of them"
         )
     # realpath() keeps a link it may not read, but the system still follows it.
     if not os.path.isdir(path) or has_link(path):
@@ -2387,6 +2400,10 @@ def archive_local(sid):
     real = resolve_local_sid(sid)
     if real is None:
         return None
+    try:
+        update_registry_session(real, {"archived": True})  # No /send from now on.
+    except OSError:
+        pass  # The task has to end all the same. The last update reports the error.
     client, _real = get_live_acp(real)
     if client is not None:
         client.stop()
@@ -2409,6 +2426,7 @@ CLI_LIVE_LOCK = threading.Lock()
 
 
 def _load_bridge_module(name):
+    """The module, or None: a bridge that does not load must not stop the rest."""
     path = os.path.join(BASE_DIR, name + ".py")
     if not os.path.exists(path):
         return None
@@ -2417,7 +2435,12 @@ def _load_bridge_module(name):
     if spec is None or spec.loader is None:
         return None
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except (Exception, SystemExit) as exc:
+        reason = " ".join(str(exc).split()) or type(exc).__name__
+        sys.stderr.write("%s.py is not used: %s\n" % (name, reason))
+        return None
     return module
 
 
@@ -2867,8 +2890,18 @@ def write_bridge_log(sid, text):
     os.replace(tmp, path)
 
 
+def bridge_problem(module, kind):
+    """The refusal if a bridge cannot be used on this computer, or None."""
+    if module is None:
+        return 400, {"error": "unknown %s target" % kind}
+    missing = module.missing()
+    if missing:
+        return 400, {"error": "unknown %s target: %s" % (kind, missing)}
+    return None
+
+
 def grokbot_target_rows():
-    if grokbot_desktop is None:
+    if bridge_problem(grokbot_desktop, "grokbot"):
         return []
     return [
         {
@@ -2882,7 +2915,7 @@ def grokbot_target_rows():
 
 
 def gemini_target_rows():
-    if gemini_web is None:
+    if bridge_problem(gemini_web, "gemini"):
         return []
     return [
         {
@@ -2893,6 +2926,40 @@ def gemini_target_rows():
             "folder": None,
         }
     ]
+
+
+def begin_bridge_turn(sid, kind, live, lock):
+    """Record the next turn of a session, which has its job in `live` already.
+
+    Returns (its entry, None), or (None, refusal) without the job.
+    """
+
+    def mutate(data):
+        entry = data["sessions"].get(sid)
+        if not entry or entry.get("removed"):  # The clean-up has come before it.
+            return None, (404, {"error": "sid not found"})
+        if entry.get("archived"):
+            return None, (410, {"error": kind + " session expired"})
+        ensure_logs_dir()
+        with open_private(acp_log_path(sid), os.O_TRUNC):
+            pass
+        fields = {
+            "activity": "processing",
+            "expired": False,
+            "result": "",
+            "settled": False,
+            "duration_sec": None,
+        }
+        return change_entry(data, sid, fields), None
+
+    entry = None
+    try:
+        entry, refusal = with_registry(mutate)
+    finally:
+        if entry is None:
+            with lock:
+                live.pop(sid)["done"].set()
+    return entry, refusal
 
 
 def _bridge_outcome(stopped, reason, result, timeout_sec, extra_fields, prompt):
@@ -2947,8 +3014,6 @@ def run_grokbot_job(sid, prompt, bot_query):
             return
         bid = info.get("bot_id") or ""
         if bid:
-            with GROKBOT_LIVE_LOCK:
-                job["bot_id"] = bid
             try:
                 update_registry_session(
                     sid, {"bot": info.get("bot") or "", "bot_id": bid}
@@ -3011,11 +3076,11 @@ def run_grokbot_job(sid, prompt, bot_query):
 
 
 def start_grokbot_session(text, run, bot_query):
-    if grokbot_desktop is None:
-        return 400, {"error": "unknown grokbot target"}
+    problem = bridge_problem(grokbot_desktop, "grokbot")
+    if problem:
+        return problem
     sid = "grokbot-" + str(uuid.uuid4())
     job = _new_bridge_job()
-    job["bot_id"] = None
     with GROKBOT_LIVE_LOCK:
         if STOPPING.is_set() or len(GROKBOT_LIVE) >= GROKBOT_MAX_CONCURRENT:
             return no_slot("grokbot")
@@ -3026,6 +3091,7 @@ def start_grokbot_session(text, run, bot_query):
         "result": "",
         "preview": text[:80],
         "expired": False,
+        "bot": bot_query or "",
     }
     try:
         record_dispatch(sid, GROKBOT_TARGET, run, extra=extra)
@@ -3054,34 +3120,19 @@ def grokbot_send(sid, text):
         return None
     if grokbot_desktop is None:
         return 503, {"error": "grokbot bridge unavailable"}
-    entry = registry_session(real) or {}
-    bot_query = entry.get("bot_id") or entry.get("bot")
     job = _new_bridge_job()
-    job["bot_id"] = entry.get("bot_id")
     with GROKBOT_LIVE_LOCK:
         if real in GROKBOT_LIVE:
             return 409, {"error": "grokbot turn in progress"}
         if STOPPING.is_set() or len(GROKBOT_LIVE) >= GROKBOT_MAX_CONCURRENT:
             return no_slot("grokbot")
         GROKBOT_LIVE[real] = job
-    try:
-        ensure_logs_dir()
-        with open_private(acp_log_path(real), os.O_TRUNC):
-            pass
-        update_registry_session(
-            real,
-            {
-                "activity": "processing",
-                "expired": False,
-                "result": "",
-                "settled": False,
-                "duration_sec": None,
-            },
-        )
-    except Exception:
-        with GROKBOT_LIVE_LOCK:
-            GROKBOT_LIVE.pop(real, None)
-        raise
+    entry, refusal = begin_bridge_turn(
+        real, "grokbot", GROKBOT_LIVE, GROKBOT_LIVE_LOCK
+    )
+    if refusal:
+        return refusal
+    bot_query = entry.get("bot_id") or entry.get("bot")
     worker = threading.Thread(
         target=run_grokbot_job, args=(real, text, bot_query), daemon=True
     )
@@ -3097,13 +3148,7 @@ def stop_grokbot_job(sid, reason=""):
             return False
         job["reason"] = reason
         job["stopped"] = True
-        job["stop_event"].set()
-        bot_id = job.get("bot_id")
-    if bot_id and grokbot_desktop is not None:
-        try:
-            grokbot_desktop.interrupt(bot_id)
-        except Exception:
-            pass
+        job["stop_event"].set()  # The turn itself asks the bot to stop.
     job["done"].wait(BRIDGE_STOP_WAIT_SEC)
     return True
 
@@ -3129,10 +3174,11 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
             return
         tid = info.get("target_id") or ""
         if tid:
-            with GEMINI_LIVE_LOCK:
-                job["target_id"] = tid
+            fields = {"target_id": tid}
+            if info.get("url"):
+                fields["tab_url"] = info["url"]
             try:
-                update_registry_session(sid, {"target_id": tid})
+                update_registry_session(sid, fields)
             except OSError:
                 pass
 
@@ -3193,11 +3239,11 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
 
 
 def start_gemini_session(text, run):
-    if gemini_web is None:
-        return 400, {"error": "unknown gemini target"}
+    problem = bridge_problem(gemini_web, "gemini")
+    if problem:
+        return problem
     sid = "gemini-" + str(uuid.uuid4())
     job = _new_bridge_job()
-    job["target_id"] = None
     with GEMINI_LIVE_LOCK:
         if STOPPING.is_set() or len(GEMINI_LIVE) >= GEMINI_MAX_CONCURRENT:
             return no_slot("gemini")
@@ -3236,35 +3282,17 @@ def gemini_send(sid, text):
         return None
     if gemini_web is None:
         return 503, {"error": "gemini bridge unavailable"}
-    entry = registry_session(real) or {}
-    target_id = entry.get("target_id")
-    tab_url = entry.get("tab_url")
     job = _new_bridge_job()
-    job["target_id"] = target_id
     with GEMINI_LIVE_LOCK:
         if real in GEMINI_LIVE:
             return 409, {"error": "gemini turn in progress"}
         if STOPPING.is_set() or len(GEMINI_LIVE) >= GEMINI_MAX_CONCURRENT:
             return no_slot("gemini")
         GEMINI_LIVE[real] = job
-    try:
-        ensure_logs_dir()
-        with open_private(acp_log_path(real), os.O_TRUNC):
-            pass
-        update_registry_session(
-            real,
-            {
-                "activity": "processing",
-                "expired": False,
-                "result": "",
-                "settled": False,
-                "duration_sec": None,
-            },
-        )
-    except Exception:
-        with GEMINI_LIVE_LOCK:
-            GEMINI_LIVE.pop(real, None)
-        raise
+    entry, refusal = begin_bridge_turn(real, "gemini", GEMINI_LIVE, GEMINI_LIVE_LOCK)
+    if refusal:
+        return refusal
+    target_id, tab_url = entry.get("target_id"), entry.get("tab_url")
     worker = threading.Thread(
         target=run_gemini_job, args=(real, text, target_id, tab_url, False), daemon=True
     )
@@ -3280,13 +3308,7 @@ def stop_gemini_job(sid, reason=""):
             return False
         job["reason"] = reason
         job["stopped"] = True
-        job["stop_event"].set()
-        target_id = job.get("target_id")
-    if target_id and gemini_web is not None:
-        try:
-            gemini_web.interrupt(target_id)
-        except Exception:
-            pass
+        job["stop_event"].set()  # The turn itself presses the stop button.
     job["done"].wait(BRIDGE_STOP_WAIT_SEC)
     return True
 
