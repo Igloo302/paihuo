@@ -35,6 +35,11 @@ WAIT_POLL_SEC = 3
 SOCKET_TIMEOUT_SEC = 30
 WAIT_MISSING_SEC = 15
 WAIT_DONE = ("waiting_for_input", "done", "failed")
+HEALTH_ISLAND_SEC = 5
+HEALTH_CACHE_SEC = 30
+HEALTH_OLD_SEC = 60
+HEALTH_LOCK = threading.Lock()
+ISLAND_HEALTH = (float("-inf"), None)  # when Island answered, what it said
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KEY_PATH = os.path.join(BASE_DIR, "api-key.txt")
 REGISTRY_PATH = os.path.join(BASE_DIR, "registry.json")
@@ -161,17 +166,34 @@ def island_installed():
     return os.path.exists(ISLAND)
 
 
-def run_island(args, timeout=TIMEOUT_SEC, clip_output=True):
+def run_in_own_group(cmd, timeout, **options):
+    """subprocess.run(), but a timeout also ends what the command has started."""
+    with subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+        **options
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                proc.kill()
+            raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+def run_island(args, timeout=TIMEOUT_SEC, clip_output=True, own_group=False):
     cmd = [ISLAND, "--json"] + list(args)
+    options = {"encoding": "utf-8", "errors": "replace", "shell": False}
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            shell=False,
-        )
+        if own_group:
+            proc = run_in_own_group(cmd, timeout, **options)
+        else:
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout, **options)
         stdout = proc.stdout or ""
         stderr = proc.stderr or ""
         if clip_output:
@@ -2295,6 +2317,71 @@ def name_ignored(payload, body):
     return payload
 
 
+def ask_island_health():
+    """Island's state and number of targets, by the same rules as /targets."""
+    # Anyone can call this again and again, so a timeout must leave nothing behind.
+    code, stdout, _stderr, _timed_out = run_island(
+        ["start", "--list"],
+        timeout=HEALTH_ISLAND_SEC,
+        clip_output=False,
+        own_group=True,
+    )
+    if code == 0:
+        try:
+            data = json.loads(simplify_targets_stdout(stdout))
+            return "ok", len(data["targets"])
+        except (ValueError, TypeError, RecursionError):
+            pass
+    return "error", None
+
+
+def island_health():
+    """The last answer of ask_island_health(), renewed when it gets old.
+
+    /health needs no key, so its callers must not start a process each. One of
+    them asks Island. The others get the last answer, or wait for the new one
+    if there is none or it is too old to be of use.
+    """
+    global ISLAND_HEALTH
+    if not island_installed():
+        return "missing", None
+    when, answer = ISLAND_HEALTH
+    too_old = time.monotonic() - when >= HEALTH_OLD_SEC
+    if not HEALTH_LOCK.acquire(blocking=too_old):
+        return answer
+    try:
+        when, answer = ISLAND_HEALTH
+        if time.monotonic() - when >= HEALTH_CACHE_SEC:
+            answer = ask_island_health()
+            ISLAND_HEALTH = (time.monotonic(), answer)
+        return answer
+    finally:
+        HEALTH_LOCK.release()
+
+
+def count_targets(path, load):
+    try:
+        # load() would create a missing file; without a key nothing is written.
+        return len(load()) if os.path.exists(path) else 0
+    except (OSError, ValueError, RecursionError):
+        return 0  # A bad targets file must not make paihuo look dead.
+
+
+def health_payload():
+    """Counts only: anyone who reaches the port can read this."""
+    state, count = island_health()
+    return {
+        "status": "ok",
+        "version": VERSION,
+        "targets": {
+            "island": count,
+            "acp": count_targets(ACP_TARGETS_PATH, load_acp_targets),
+            "cli": count_targets(CLI_TARGETS_PATH, load_cli_targets),
+        },
+        "island": state,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "paihuo/" + VERSION
     sys_version = ""
@@ -2671,7 +2758,7 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         if path == "/health":
-            self._send(200, "ok", "text/plain; charset=utf-8")
+            self._send_json(200, health_payload())
             return
 
         if not self._authorized():

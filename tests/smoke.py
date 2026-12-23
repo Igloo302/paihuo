@@ -62,15 +62,18 @@ def wait_until_up(proc, base):
     deadline = time.monotonic() + START_SEC
     while time.monotonic() < deadline and proc.poll() is None:
         try:
-            return request(base + "/health")[0]
+            return request(base + "/health")
         except OSError:
             time.sleep(0.1)
-    return None
+    return None, None
 
 
 def run(proc, folder, base):
-    status = wait_until_up(proc, base)
-    check("the server starts and /health answers", status == 200, status)
+    status, reply = wait_until_up(proc, base)
+    ok = status == 200 and (reply or {}).get("status") == "ok"
+    check("the server starts and /health answers", ok, (status, reply))
+    counts = {"island": None, "acp": 1, "cli": 0}
+    check("/health counts the targets", reply.get("targets") == counts, reply)
 
     for path, body in (("/sessions", None), ("/start", {})):
         status = request(base + path, body=body)[0]
