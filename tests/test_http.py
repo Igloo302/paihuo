@@ -1,0 +1,138 @@
+"""Authentication, input validation and file modes."""
+
+import json
+import os
+import socket
+import stat
+import unittest
+
+from tests.harness import ServerCase, http_json, load_module
+
+
+class HttpTest(ServerCase):
+    def test_health_needs_no_key_and_everything_else_does(self):
+        self.assertEqual(http_json(self.port, "GET", "/health"), (200, "ok"))
+        self.assertEqual(http_json(self.port, "GET", "/sessions")[0], 401)
+        self.assertEqual(http_json(self.port, "POST", "/start", {})[0], 401)
+
+    def test_wrong_keys_get_401_even_when_not_ascii(self):
+        for key in ("nope", "\u00e9\u00e9", "\u5bc6\u94a5"):
+            self.assertEqual(self.call("GET", "/usage", key=key)[0], 401, key)
+
+    def test_bad_numbers_get_400(self):
+        for path in (
+            "/earlier?limit=%C2%B2",
+            "/earlier?limit=0",
+            "/find?q=x&timeout=%C2%B2",
+            "/wait?sid=acp-x&timeout=%C2%B2",
+            "/show?sid=acp-x&limit=-1",
+            "/show?sid=acp-x&offset=%C2%B2",
+            "/inbox?limit=" + "9" * 5000,
+        ):
+            self.assertEqual(self.call("GET", path)[0], 400, path[:40])
+
+    def test_silent_connections_are_dropped(self):
+        self.assertEqual(self.mod.Handler.timeout, self.mod.SOCKET_TIMEOUT_SEC)
+        self.mod.Handler.timeout = 0.3
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            self.assertEqual(sock.recv(1), b"")
+
+    def test_unknown_run_is_404(self):
+        self.assertEqual(self.call("GET", "/wait?run=typo&timeout=1")[0], 404)
+
+    def test_an_island_session_that_disappeared_ends_the_run_wait(self):
+        self.fake_island("print(json.dumps({'sessions': []}))\n")
+        self.mod.WAIT_MISSING_SEC = 0.3
+        self.mod.record_dispatch("isl-000001", "claude", "batch")
+        payload = self.call("GET", "/wait?run=batch&timeout=5")[1]
+        self.assertFalse(payload["timed_out"])
+        self.assertEqual(
+            payload["sessions"], [{"sid": "isl-000001", "activity": "missing"}]
+        )
+
+    def test_run_wait_matches_short_island_sids(self):
+        self.fake_island(
+            "print(json.dumps({'sessions': [{'sid': 'isl-000001-full',"
+            " 'activity': 'done'}]}))\n"
+        )
+        self.mod.record_dispatch("isl-000001", "claude", "batch")
+        payload = self.call("GET", "/wait?run=batch&timeout=2")[1]
+        self.assertEqual(payload["sessions"][0]["activity"], "done")
+
+    def test_unknown_or_ambiguous_acp_sids_never_reach_island(self):
+        self.fake_island("print('island was called')\n")
+        for sid in ("acp-aaaa1", "acp-aaaa2"):
+            self.mod.record_dispatch(sid, "acp:mock", None, {"kind": "acp"})
+        for sid, code in (("acp-aaaa", 409), ("acp-zzzz", 404)):
+            for path in ("/stop", "/archive", "/resume", "/restart", "/send"):
+                body = {"sid": sid, "text": "x"}
+                self.assertEqual(self.call("POST", path, body)[0], code, path)
+            for path in ("/show?sid=", "/show?extract=result&sid=", "/wait?sid="):
+                self.assertEqual(self.call("GET", path + sid)[0], code, path)
+
+    def test_ignored_options_are_named(self):
+        for target in ("acp:ok", "cli:echo"):
+            body = {"target": target, "text": "x", "model": "m", "effort": "high"}
+            self.assertEqual(
+                self.call("POST", "/start", body)[1]["ignored"], ["model", "effort"]
+            )
+
+    def test_flags_accept_the_usual_spellings(self):
+        self.fake_island("print(json.dumps(args))\n")
+        for value, sent in ((1, True), (True, True), ("false", False), (0, False)):
+            body = {"sid": "isl-000001", "text": "x", "steer": value}
+            args = json.loads(self.call("POST", "/send", body)[1]["stdout"])
+            self.assertEqual("--steer" in args, sent, value)
+            body = {"target": "claude", "text": "x", "report": value}
+            args = json.loads(self.call("POST", "/start", body)[1]["stdout"])
+            self.assertEqual("RESULT:" in args[2], sent, value)
+        args = json.loads(self.call("GET", "/tasks?pending=True")[1]["stdout"])
+        self.assertIn("--pending", args)
+
+    def test_find_timeout_is_capped(self):
+        self.fake_island("print(json.dumps(args))\n")
+        payload = self.call("GET", "/find?q=x&timeout=999999999")[1]
+        self.assertEqual(json.loads(payload["stdout"])[-1], "600")
+
+    def test_nul_in_island_text_is_an_error_not_a_crash(self):
+        self.fake_island("print('island was called')\n")
+        body = {"target": "claude", "text": "a\0b"}
+        status, payload = self.call("POST", "/start", body)
+        self.assertEqual((status, payload["exit_code"]), (200, 127))
+        self.assertIn("null", payload["stderr"])
+
+    def test_unexpected_errors_become_a_500_response(self):
+        def boom():
+            raise RuntimeError("private detail")
+
+        self.mod.load_registry = boom
+        status, payload = self.call("GET", "/wait?sid=acp-x")
+        self.assertEqual((status, payload), (500, {"error": "internal error"}))
+
+    def test_state_files_are_private(self):
+        old = os.umask(0)
+        self.addCleanup(os.umask, old)
+        seen = []
+        real = os.replace
+
+        def spy(src, dst):
+            seen.append((os.path.basename(dst), stat.S_IMODE(os.stat(src).st_mode)))
+            real(src, dst)
+
+        self.mod.os.replace = spy
+        self.addCleanup(setattr, os, "replace", real)
+        self.wait(self.start("ok"))
+        self.assertTrue(seen)
+        self.assertEqual({mode for _name, mode in seen}, {0o600}, seen)
+        for name in os.listdir(self.mod.LOGS_DIR):
+            mode = os.stat(os.path.join(self.mod.LOGS_DIR, name)).st_mode
+            self.assertEqual(stat.S_IMODE(mode), 0o600, name)
+
+    def test_a_readable_key_file_is_tightened(self):
+        os.chmod(self.mod.KEY_PATH, 0o644)
+        load_module(self.dir)
+        self.assertEqual(stat.S_IMODE(os.stat(self.mod.KEY_PATH).st_mode), 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()

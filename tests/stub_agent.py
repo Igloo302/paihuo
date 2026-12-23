@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""ACP stub whose behaviour is picked by argv[1]. Stdlib only."""
+
+import json
+import os
+import subprocess
+import sys
+import time
+
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def update(kind, **fields):
+    send(
+        {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": "s", "update": dict(fields, sessionUpdate=kind)},
+        }
+    )
+
+
+def chunk(text, **fields):
+    update("agent_message_chunk", content={"type": "text", "text": text}, **fields)
+
+
+def spawn_stubborn_child():
+    """Start a child that ignores SIGTERM and return its pid once it is ready."""
+    code = (
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        "print('ready', flush=True); time.sleep(30)"
+    )
+    child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    child.stdout.readline()
+    return child.pid
+
+
+def ask_permission(size):
+    """Send one permission request and return the option paihuo picked."""
+    kinds = ("allow_once", "allow_always", "reject_once", "reject_always")
+    send(
+        {
+            "jsonrpc": "2.0",
+            "id": 9001,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s",
+                "toolCall": {"toolCallId": "t", "rawInput": {"content": "x" * size}},
+                "options": [{"optionId": k, "name": k, "kind": k} for k in kinds],
+            },
+        }
+    )
+    outcome = json.loads(sys.stdin.readline())["result"]["outcome"]
+    return outcome.get("optionId") or outcome["outcome"]
+
+
+def say(mode, turn):
+    if mode == "long":
+        for n in range(400):
+            chunk("line %04d %s\n" % (n, "x" * 40))
+        chunk("RESULT: long ok\n")
+    elif mode == "wide":
+        chunk("w" * 20000 + "\n")
+    elif mode == "emoji":
+        chunk("hi \ud83d")
+        chunk("\ude00 done\nRESULT: emoji ok\n")
+    elif mode == "lone":
+        chunk("bad \ud83d")
+        chunk("tail\nRESULT: lone ok\n")
+    elif mode == "first-only":
+        chunk("RESULT: first\n" if turn == 1 else "no result line here\n")
+    elif mode == "tool-between":
+        chunk("Let me run the tests.")
+        update("tool_call", toolCallId="t", title="npm test", status="pending")
+        update("tool_call_update", toolCallId="t", status="completed")
+        chunk("RES")
+        chunk("ULT: tests pass")
+    elif mode == "message-ids":
+        chunk("First message.", messageId="a")
+        chunk("RESULT: second", messageId="b")
+        chunk(" message", messageId="b")
+    elif mode == "same-message":
+        chunk("RESULT: 12 tests", messageId="a")
+        update("tool_call_update", toolCallId="t", status="completed")
+        chunk(" pass", messageId="a")
+    elif mode in ("quiet-tool", "quiet-pending-tool"):
+        status = "pending" if mode == "quiet-pending-tool" else "in_progress"
+        update("tool_call", toolCallId="t", title="build", status=status)
+        time.sleep(1.2)
+        update("tool_call_update", toolCallId="t", status="completed")
+        chunk("RESULT: built\n")
+    elif mode == "quiet":
+        time.sleep(5)
+    elif mode == "refusal":
+        chunk("I will not do that.\n")
+    elif mode == "permission":
+        chunk("RESULT: %s\n" % ask_permission(10))
+    elif mode == "big-permission":
+        chunk("RESULT: %s\n" % ask_permission(1500000))
+    elif mode == "cwd":
+        chunk("RESULT: %s\n" % os.getcwd())
+    elif mode == "stubborn-child":
+        chunk("RESULT: %d\n" % spawn_stubborn_child())
+    elif mode == "huge-line":
+        chunk("x" * 5000000)
+    else:
+        chunk("RESULT: ok %d\n" % turn)
+
+
+def main():
+    mode = sys.argv[1]
+    if mode == "crash":
+        sys.stderr.write("stub: missing credentials\n")
+        sys.stderr.flush()
+        sys.exit(3)
+    turn = 0
+    open_prompt = None
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        msg = json.loads(line)
+        method = msg.get("method")
+        reply = {"jsonrpc": "2.0", "id": msg.get("id")}
+        if method == "initialize":
+            result = {"protocolVersion": 2 if mode == "v2" else 1}
+            if mode == "auth":
+                result["authMethods"] = [
+                    {"id": "login", "name": "Log in", "description": "Run stub login"}
+                ]
+            send(dict(reply, result=result))
+        elif method == "session/new":
+            if mode == "slow-start":
+                time.sleep(0.5)
+            if mode == "auth":
+                error = {"code": -32000, "message": "Authentication required"}
+                send(dict(reply, error=error))
+                continue
+            send(dict(reply, result={"sessionId": "s"}))
+            if mode == "deaf":
+                time.sleep(30)
+        elif method == "session/prompt":
+            if mode == "hang":
+                continue
+            if mode == "cancellable":
+                open_prompt = reply
+                continue
+            turn += 1
+            if mode == "rpc-error" and turn == 1:
+                send(dict(reply, error={"code": -32603, "message": "rate limited"}))
+                continue
+            if mode == "slow-second" and turn > 1:
+                time.sleep(0.6)
+            say(mode, turn)
+            stop = "refusal" if mode == "refusal" else "end_turn"
+            send(dict(reply, result={"stopReason": stop}))
+            if mode == "exit-after":
+                return
+        elif method == "session/cancel" and open_prompt:
+            chunk("RESULT: stopped early\n")
+            send(dict(open_prompt, result={"stopReason": "cancelled"}))
+
+
+if __name__ == "__main__":
+    main()
