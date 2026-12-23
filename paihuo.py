@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Minimal local HTTP wrapper around the Vibe Island CLI and ACP, CLI and A2A agents."""
+"""Minimal local HTTP wrapper around the Vibe Island CLI and ACP, CLI and A2A agents.
+
+It can also pass tasks on to the paihuo of other machines.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ import io
 import importlib.util
 import ipaddress
 import json
+import math
 import os
 import re
 import secrets
@@ -26,7 +30,8 @@ import traceback
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlencode
+from urllib.parse import urljoin, urlparse, urlsplit
 
 VERSION = "0.1.0"
 HOST = "127.0.0.1"
@@ -36,19 +41,24 @@ TIMEOUT_SEC = 60
 MAX_CHARS = 6000
 BODY_MAX = 1_000_000
 DIGITS_MAX = 4000  # Of one number in JSON from outside.
+JSON_DEPTH_MAX = 100  # Of the lists and objects in an answer of a node.
 JSON_TYPE = "application/json; charset=utf-8"
 SHOW_DEFAULT_LIMIT = 20
 WAIT_DEFAULT_SEC = 120
 WAIT_MAX_SEC = 600
 WAIT_POLL_SEC = 3
 SOCKET_TIMEOUT_SEC = 30
+DROP_BODY_SEC = 2  # Without a byte of a body that nobody needs.
 WAIT_MISSING_SEC = 15
 WAIT_DONE = ("waiting_for_input", "done", "failed")
+RUN_DONE = WAIT_DONE + ("missing",)
 HEALTH_ISLAND_SEC = 5
 HEALTH_CACHE_SEC = 30
 HEALTH_OLD_SEC = 60
 HEALTH_LOCK = threading.Lock()
 ISLAND_HEALTH = (float("-inf"), None)  # when Island answered, what it said
+SESSIONS_LOCK = threading.Lock()
+ISLAND_SESSIONS = (float("-inf"), float("-inf"), None)  # began, ended, the answer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 KEY_PATH = os.path.join(BASE_DIR, "api-key.txt")
 REGISTRY_PATH = os.path.join(BASE_DIR, "registry.json")
@@ -69,6 +79,7 @@ LOCK_PATH = os.path.join(BASE_DIR, "paihuo.lock")
 ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
 CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
 A2A_TARGETS_PATH = os.path.join(BASE_DIR, "a2a-targets.json")
+NODES_PATH = os.path.join(BASE_DIR, "nodes.json")
 TARGET_TIMEOUT_MAX_SEC = 86400
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 WORKSPACE_DIR = os.path.join(BASE_DIR, "workspace")
@@ -189,18 +200,18 @@ def island_installed():
     return os.path.exists(ISLAND)
 
 
-TOKEN_ENV_NAMES = set()
+TOKEN_ENV_NAMES = set()  # every token_env that a config file has had
 
 
 def child_env():
-    """The environment for what paihuo starts: without the tokens of A2A targets.
+    """The environment for what paihuo starts: without tokens of A2A targets and nodes.
 
     A local agent may print its environment, and that would end up in its log.
     A name stays on the list while paihuo runs: the config may be broken for a
     moment, or no longer have the entry, and the variable is still set.
     """
-    found = [item.get("token_env") for item in read_a2a_entries()]
-    TOKEN_ENV_NAMES.update(name for name in found if isinstance(name, str))
+    for path in (A2A_TARGETS_PATH, NODES_PATH):
+        read_entries(path)  # It notes the names.
     return {k: v for k, v in os.environ.items() if k not in TOKEN_ENV_NAMES}
 
 
@@ -664,8 +675,26 @@ def match_session_row(rows, sid):
     return by_sid[hits[0]] if len(hits) == 1 else None
 
 
-def lookup_island_session(sid):
-    code, stdout, stderr, timed_out = run_island(["sessions"], clip_output=False)
+def island_sessions(since):
+    """What `island sessions` says, for requests that wait.
+
+    They share one process if they ask while it runs. It has to be younger than
+    `since`, when the request came in: it may come after a /send, and an answer
+    from before that would say that the turn is over.
+    """
+    global ISLAND_SESSIONS
+    asked = time.monotonic()
+    with SESSIONS_LOCK:
+        began, ended, answer = ISLAND_SESSIONS
+        if began < since or ended < asked:
+            began = time.monotonic()
+            answer = run_island(["sessions"], clip_output=False)
+            ISLAND_SESSIONS = began, time.monotonic(), answer
+        return answer
+
+
+def lookup_island_session(sid, since):
+    code, stdout, stderr, timed_out = island_sessions(since)
     if timed_out:
         return None, "timeout", stderr
     if code != 0:
@@ -680,13 +709,13 @@ def lookup_island_session(sid):
     return row, None, ""
 
 
-def lookup_session(sid):
+def lookup_session(sid, since):
     row = lookup_local_session_row(sid)
     if row is not None:
         return row, None, ""
     if local_sid_error(sid):
         return None, "missing", ""
-    return lookup_island_session(sid)
+    return lookup_island_session(sid, since)
 
 
 def slice_items(items, limit, offset):
@@ -767,12 +796,11 @@ def ensure_logs_dir():
 def ensure_targets_file(path):
     if os.path.exists(path):
         return
-    tmp_path = path + ".tmp"
-    with open_private(tmp_path, os.O_TRUNC) as fh:
-        fh.write("[]\n")
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp_path, path)
+    try:
+        with open_private(path, os.O_EXCL) as fh:
+            fh.write("[]\n")
+    except FileExistsError:
+        pass  # Somebody else was faster.
 
 
 def parse_target_timeout(value, default):
@@ -912,6 +940,11 @@ def is_gemini_entry(entry):
 def is_a2a_entry(entry):
     """A session with a remote agent, not one that a remote agent began here."""
     return isinstance(entry, dict) and entry.get("kind") == "a2a"
+
+
+def is_node_entry(entry):
+    """A session that this paihuo started on another machine."""
+    return isinstance(entry, dict) and isinstance(entry.get("node"), str)
 
 
 def is_local_entry(entry):
@@ -2026,13 +2059,18 @@ def is_over(sid, entry):
     )
 
 
-def last_activity(sid, entry):
-    """Epoch seconds of the start or the last log write, whichever is later."""
+def begun(entry):
+    """Epoch seconds of the start."""
     try:
         at = datetime.strptime(entry.get("at"), "%Y-%m-%dT%H:%M:%SZ")
     except (TypeError, ValueError):
         return float("inf")  # Unknown, so never old enough to remove.
-    times = [at.replace(tzinfo=timezone.utc).timestamp()]
+    return at.replace(tzinfo=timezone.utc).timestamp()
+
+
+def last_activity(sid, entry):
+    """Epoch seconds of the start or the last log write, whichever is later."""
+    times = [begun(entry)]
     for path in (acp_log_path(sid), acp_stderr_path(sid)):
         try:
             times.append(os.lstat(path).st_mtime)
@@ -2104,11 +2142,13 @@ def remove_old_sessions(keep_days):
 
     The logs go first. If paihuo dies in between, the entry is still there and
     the next pass removes it; the other way round nothing would find the logs.
+    A session on a node has no log here, and only the node knows its state.
     """
     oldest = time.time() - keep_days * DAY_SEC
+    sessions = load_registry()["sessions"]
     old = {
         sid: entry
-        for sid, entry in load_registry()["sessions"].items()
+        for sid, entry in sessions.items()
         if is_over(sid, entry) and last_activity(sid, entry) < oldest
     }
     # An ACP or CLI session that is over takes no messages, but these still do.
@@ -2116,6 +2156,11 @@ def remove_old_sessions(keep_days):
     idle = {sid for sid, entry in old.items() if local_kind(entry) in kinds}
     ready = set(old) - idle | claim_conversations(idle, oldest)
     gone = {sid for sid in ready if remove_logs(sid, old[sid])}
+    gone.update(
+        sid
+        for sid, entry in sessions.items()
+        if is_node_entry(entry) and begun(entry) < oldest
+    )
     if not gone:
         return
     try:
@@ -2843,16 +2888,23 @@ def cli_stop(sid):
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
 
-def task_options(body):
-    """The checked (report, run, folder) of a new task. ValueError if one is bad."""
-    report, run, folder = (body.get(key) for key in ("report", "run", "folder"))
-    if report is not None and not isinstance(report, (bool, str, int)):
-        raise ValueError("report must be a boolean")
+def task_run(body):
+    """The checked run of a new task. ValueError if it is bad."""
+    run = body.get("run")
     if run is not None and (not isinstance(run, str) or not run.strip()):
         raise ValueError("run must be a string")
+    return run and run.strip()
+
+
+def task_options(body):
+    """The checked (report, run, folder) of a new task. ValueError if one is bad."""
+    report, folder = body.get("report"), body.get("folder")
+    if report is not None and not isinstance(report, (bool, str, int)):
+        raise ValueError("report must be a boolean")
+    run = task_run(body)
     if folder is not None and (not isinstance(folder, str) or not folder):
         raise ValueError("folder must be a string")
-    return truthy(report), run and run.strip(), folder
+    return truthy(report), run, folder
 
 
 def add_report_suffix(text):
@@ -3499,16 +3551,14 @@ MCP_TOOLS = [
 ]
 
 
-def _clean_json_strings(value):
+def map_strings(value, func):
+    """A copy of a JSON value with func() applied to every string in it."""
     if isinstance(value, str):
-        return clean_text(value)
+        return func(value)
     if isinstance(value, list):
-        return [_clean_json_strings(item) for item in value]
+        return [map_strings(item, func) for item in value]
     if isinstance(value, dict):
-        return {
-            clean_text(k) if isinstance(k, str) else k: _clean_json_strings(v)
-            for k, v in value.items()
-        }
+        return {func(key): map_strings(item, func) for key, item in value.items()}
     return value
 
 
@@ -3560,21 +3610,50 @@ def exec_merged(args, empty, merge):
     return 200, payload
 
 
-def exec_targets():
-    return exec_merged(
-        ["start", "--list"],
-        {"targets": []},
-        lambda out: merge_local_targets_stdout(simplify_targets_stdout(out)),
-    )
+def exec_targets(hop=False):
+    def merge(out):
+        return merge_local_targets_stdout(simplify_targets_stdout(out))
+
+    args, empty = ["start", "--list"], {"targets": []}
+    return with_nodes("/targets", hop, lambda: exec_merged(args, empty, merge))
 
 
-def exec_start(body):
+def exec_sessions(hop=False):
+    def merge(out):
+        return merge_local_sessions_stdout(simplify_sessions_stdout(out))
+
+    empty = {"sessions": []}
+    return with_nodes("/sessions", hop, lambda: exec_merged(["sessions"], empty, merge))
+
+
+def exec_pending(hop=False):
+    def merge(out):
+        out = merge_local_sessions_stdout(simplify_sessions_stdout(out))
+        return filter_pending_sessions_stdout(out)
+
+    empty = {"sessions": []}
+    return with_nodes("/pending", hop, lambda: exec_merged(["sessions"], empty, merge))
+
+
+def with_dispatch(payload, sid, target, run, extra=None):
+    """The answer to a /start whose session is one of ours from now on."""
+    try:
+        record_dispatch(sid, target, run, extra)
+    except OSError as exc:
+        return dict(payload, registry_error=clip(str(exc)))
+    return dict(payload, sid=sid, **({"run": run} if run else {}))
+
+
+def exec_start(body, hop=False):
     if not isinstance(body, dict):
         return 400, {"error": "JSON object required"}
     target = body.get("target")
     text = body.get("text")
     if not isinstance(target, str) or not target.strip():
         return 400, {"error": "target required"}
+    route = find_route(target.strip(), hop)
+    if route:
+        return start_on_node(*route, target=target.strip(), body=body)
     if not isinstance(text, str) or text == "":
         return 400, {"error": "text required"}
     try:
@@ -3625,25 +3704,23 @@ def exec_start(body):
         return 504, payload
     sid = parse_start_sid(stdout) if code == 0 else None
     if sid:
-        try:
-            record_dispatch(sid, target, run)
-            payload["sid"] = sid
-            if run:
-                payload["run"] = run
-        except OSError as exc:
-            payload["registry_error"] = clip(str(exc))
+        payload = with_dispatch(payload, sid, target, run)
     return 200, payload
 
 
-def exec_wait_sid(sid, timeout_s):
+def exec_wait_sid(sid, timeout_s, hop=False):
+    route = session_route(sid, hop)
+    if route:
+        return wait_on_node(*route, timeout_s=timeout_s)
     problem = local_sid_error(sid)
     if problem is not None:
         return problem
-    deadline = time.monotonic() + timeout_s
+    began = time.monotonic()
+    deadline = began + timeout_s
     last_sid = sid
     last_activity = None
     while True:
-        row, err, detail = lookup_session(sid)
+        row, err, detail = lookup_session(sid, began)
         if err == "missing":
             return 404, {"error": "sid not found"}
         if err == "timeout":
@@ -3670,57 +3747,80 @@ def exec_wait_sid(sid, timeout_s):
         time.sleep(min(WAIT_POLL_SEC, remaining))
 
 
-def exec_wait_run(run, timeout_s):
+def own_run_rows(sids, with_island, last_seen, since):
+    """The rows of the sessions of a run on this machine, by sid.
+
+    Returns (rows, None), or (None, the refusal) if Island did not answer.
+    """
+    rows = []
+    if with_island:
+        code, stdout, stderr, timed_out = island_sessions(since)
+        if timed_out:
+            return None, (504, {"error": "timeout", "stderr": stderr})
+        problem = stderr or stdout
+        if code == 0:
+            problem = "failed to parse sessions"
+            try:
+                _data, rows = parse_sessions_rows(stdout)
+                problem = None
+            except (ValueError, json.JSONDecodeError, TypeError):
+                pass
+        if problem is not None:
+            return None, (502, {"error": "sessions failed", "stderr": clip(problem)})
+    rows = rows + local_session_rows(include_archived=True)
+    found = {}
+    for sid in sids:
+        row = match_session_row(rows, sid)
+        activity = row.get("activity") if row is not None else None
+        now = time.monotonic()
+        if row is not None:
+            last_seen[sid] = now
+        elif now - last_seen[sid] >= WAIT_MISSING_SEC:
+            # Archived or closed in Island: it will never report done.
+            activity = "missing"
+        found[sid] = {"sid": sid, "activity": activity, **details(row or {})}
+    return found, None
+
+
+def exec_wait_run(run, timeout_s, hop=False):
     sids = run_sids(run)
     if not sids:
         return 404, {"error": "run not found"}
-    deadline = time.monotonic() + timeout_s
-    last_rows = [{"sid": sid, "activity": None} for sid in sids]
-    local_only = all(resolve_local_sid(sid) for sid in sids)
-    last_seen = dict.fromkeys(sids, time.monotonic())
-    while True:
-        rows = []
-        if not local_only:
-            code, stdout, stderr, timed_out = run_island(
-                ["sessions"], clip_output=False
-            )
-            if timed_out:
-                return 504, {"error": "timeout", "stderr": stderr}
-            if code != 0:
-                return 502, {
-                    "error": "sessions failed",
-                    "stderr": clip(stderr or stdout),
-                }
-            try:
-                _data, rows = parse_sessions_rows(stdout)
-            except (ValueError, json.JSONDecodeError, TypeError):
-                return 502, {
-                    "error": "sessions failed",
-                    "stderr": "failed to parse sessions",
-                }
-        rows = rows + local_session_rows(include_archived=True)
-        last_rows = []
-        all_done = True
-        for sid in sids:
-            row = match_session_row(rows, sid)
-            activity = row.get("activity") if row is not None else None
-            now = time.monotonic()
-            if row is not None:
-                last_seen[sid] = now
-            elif now - last_seen[sid] >= WAIT_MISSING_SEC:
-                # Archived or closed in Island: it will never report done.
-                activity = "missing"
-            last_rows.append(
-                {"sid": sid, "activity": activity, **details(row or {})}
-            )
-            if activity not in WAIT_DONE and activity != "missing":
-                all_done = False
-        if all_done:
-            return 200, {"run": run, "sessions": last_rows, "timed_out": False}
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return 200, {"run": run, "sessions": last_rows, "timed_out": True}
-        time.sleep(min(WAIT_POLL_SEC, remaining))
+    began = time.monotonic()
+    deadline = began + timeout_s
+    sessions = load_registry()["sessions"]
+    remote = [sid for sid in sids if is_node_entry(sessions.get(sid))]
+    if remote and hop:
+        raise NodeError(400, "no second hop")
+    own = [sid for sid in sids if sid not in remote]
+    with_island = not all(resolve_local_sid(sid) for sid in own)
+    last_seen = dict.fromkeys(own, began)
+    own_rows, refusal = own_run_rows(own, with_island, last_seen, began)
+    if refusal:
+        return refusal
+    # Not before: after a refusal the threads would go on without us. If Island
+    # took all of the time, the nodes get a second all the same.
+    watch = NodeWatch(remote, max(deadline, time.monotonic() + 1))
+    look_again = time.monotonic() + WAIT_POLL_SEC
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                watch.take_last_answers()
+            rows = dict(own_rows, **watch.rows)
+            timed_out = not all(rows[sid]["activity"] in RUN_DONE for sid in sids)
+            if remaining <= 0 or not timed_out:
+                last_rows = [rows[sid] for sid in sids]
+                return 200, {"run": run, "sessions": last_rows, "timed_out": timed_out}
+            watch.news.wait(min(look_again, deadline) - time.monotonic())
+            watch.news.clear()
+            if time.monotonic() >= min(look_again, deadline):
+                own_rows, refusal = own_run_rows(own, with_island, last_seen, began)
+                if refusal:
+                    return refusal
+                look_again = time.monotonic() + WAIT_POLL_SEC
+    finally:
+        watch.closed = True
 
 
 def exec_show_extract_result(sid):
@@ -3809,10 +3909,13 @@ def exec_show_response(sid, limit, offset):
     return 200, payload
 
 
-def exec_show(sid, limit=None, offset=0, extract=""):
+def exec_show(sid, limit=None, offset=0, extract="", hop=False):
     if not isinstance(sid, str) or not sid.strip():
         return 400, {"error": "sid required"}
     sid = sid.strip()
+    answer = show_on_node(sid, hop, limit, offset, extract)
+    if answer:
+        return answer
     if extract:
         if extract != "result":
             return 400, {"error": "extract must be result"}
@@ -3831,7 +3934,7 @@ def exec_island(args, timeout=TIMEOUT_SEC):
     return 200, payload
 
 
-def exec_send(body):
+def exec_send(body, hop=False):
     sid = body.get("sid")
     text = body.get("text")
     if not isinstance(sid, str) or not sid.strip():
@@ -3839,6 +3942,10 @@ def exec_send(body):
     if not isinstance(text, str) or text == "":
         return 400, {"error": "text required"}
     sid = sid.strip()
+    fields = {key: body[key] for key in ("text", "steer") if key in body}
+    answer = post_to_node("/send", sid, hop, fields, NODE_MAY_RUN)
+    if answer:
+        return answer
     for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send):
         reply = send(sid, text)
         if reply is not None:
@@ -3853,11 +3960,14 @@ def exec_send(body):
     return exec_island(args)
 
 
-def exec_stop(body):
+def exec_stop(body, hop=False):
     sid = body.get("sid")
     if not isinstance(sid, str) or not sid.strip():
         return 400, {"error": "sid required"}
     sid = sid.strip()
+    answer = post_to_node("/stop", sid, hop)
+    if answer:
+        return answer
     problem = local_sid_error(sid)
     if problem is not None:
         return problem
@@ -3881,10 +3991,7 @@ def _mcp_result(req_id, result):
 
 def _unwrapped(payload):
     """The JSON object in `stdout`, together with the fields next to it."""
-    try:
-        data = json.loads(payload["stdout"])
-    except ValueError:
-        return payload
+    data = parse_json(payload.get("stdout"), strict=True)
     if not isinstance(data, dict):
         return payload
     rest = {k: v for k, v in payload.items() if k not in ("exit_code", "stdout")}
@@ -3905,14 +4012,14 @@ def _mcp_tool_result(status, payload, unwrap_stdout=False, check_exit=True):
     }
 
 
-def _mcp_call_tool(name, arguments):
+def _mcp_call_tool(name, arguments, hop):
     if arguments is None:
         arguments = {}
     if not isinstance(arguments, dict):
         return None, (-32602, "arguments must be an object")
 
     if name == "targets":
-        status, payload = exec_targets()
+        status, payload = exec_targets(hop)
         # The exit code is that of Island; our own targets are there anyway.
         result = _mcp_tool_result(
             status, payload, unwrap_stdout=True, check_exit=False
@@ -3920,7 +4027,7 @@ def _mcp_call_tool(name, arguments):
         return result, None
 
     if name == "start":
-        status, payload = exec_start(arguments)
+        status, payload = exec_start(arguments, hop)
         return _mcp_tool_result(status, payload, unwrap_stdout=False), None
 
     if name == "wait":
@@ -3940,9 +4047,9 @@ def _mcp_call_tool(name, arguments):
             if err:
                 return _mcp_tool_result(400, {"error": err}), None
         if run:
-            status, payload = exec_wait_run(run, timeout_s)
+            status, payload = exec_wait_run(run, timeout_s, hop)
         else:
-            status, payload = exec_wait_sid(sid, timeout_s)
+            status, payload = exec_wait_sid(sid, timeout_s, hop)
         return _mcp_tool_result(status, payload, unwrap_stdout=False), None
 
     if name == "show":
@@ -3967,21 +4074,21 @@ def _mcp_call_tool(name, arguments):
             if not isinstance(extract_raw, str):
                 return _mcp_tool_result(400, {"error": "extract must be result"}), None
             extract = extract_raw.strip()
-        status, payload = exec_show(sid, limit=limit, offset=offset, extract=extract)
+        status, payload = exec_show(sid, limit, offset, extract, hop)
         return _mcp_tool_result(status, payload, unwrap_stdout=(not extract)), None
 
     if name == "send":
-        status, payload = exec_send(arguments)
+        status, payload = exec_send(arguments, hop)
         return _mcp_tool_result(status, payload), None
 
     if name == "stop":
-        status, payload = exec_stop(arguments)
+        status, payload = exec_stop(arguments, hop)
         return _mcp_tool_result(status, payload), None
 
     return None, (-32602, "Unknown tool: %s" % name)
 
 
-def handle_mcp_message(msg):
+def handle_mcp_message(msg, hop=False):
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
         return _mcp_error(None, -32600, "Invalid Request")
     has_id = "id" in msg
@@ -4028,7 +4135,10 @@ def handle_mcp_message(msg):
         tool_name = params.get("name")
         if not isinstance(tool_name, str) or not tool_name:
             return _mcp_error(req_id, -32602, "Tool name required")
-        result, err = _mcp_call_tool(tool_name, params.get("arguments"))
+        try:
+            result, err = _mcp_call_tool(tool_name, params.get("arguments"), hop)
+        except NodeError as exc:
+            result, err = _mcp_tool_result(exc.status, exc.payload), None
         if err is not None:
             return _mcp_error(req_id, err[0], err[1])
         return _mcp_result(req_id, result)
@@ -4036,10 +4146,10 @@ def handle_mcp_message(msg):
     return _mcp_error(req_id, -32601, "Method not found: %s" % method)
 
 
-def answer_mcp_message(msg):
+def answer_mcp_message(msg, hop=False):
     """handle_mcp_message(), but an unexpected error becomes an answer too."""
     try:
-        return handle_mcp_message(msg)
+        return handle_mcp_message(msg, hop)
     except Exception:
         sys.stderr.write(traceback.format_exc())
         return _mcp_error(msg.get("id"), -32603, "Internal error")
@@ -4108,6 +4218,7 @@ def health_payload():
             "a2a": count_targets(A2A_TARGETS_PATH, load_a2a_targets),
             "grokbot": len(grokbot_target_rows()),
             "gemini": len(gemini_target_rows()),
+            "nodes": count_targets(NODES_PATH, load_nodes),
         },
         "island": state,
     }
@@ -4800,7 +4911,7 @@ REMOTE_FAILS = {
 REMOTE_ENDS = ("completed", "failed", "rejected", "canceled")
 REMOTE_LIVE = {}  # the running turn of each session
 REMOTE_LOCK = threading.Lock()
-A2A_TOKEN_WARNED = set()
+TOKEN_WARNED = set()  # (kind, name) of each entry that stderr was told about
 PRINTABLE = re.compile(r"[!-~]+")
 
 
@@ -4830,54 +4941,62 @@ def is_remote_url(url):
     return parts.scheme in ("http", "https") and "@" not in parts.netloc
 
 
-def read_a2a_entries():
-    """The entries of the config as they are, good or bad."""
+def read_entries(path):
+    """The entries of a config file as they are, good or bad."""
     try:
-        with open(A2A_TARGETS_PATH, "r", encoding="utf-8") as fh:
-            return objects(json.load(fh))
+        with open(path, "r", encoding="utf-8") as fh:
+            entries = objects(json.load(fh))
     except (OSError, ValueError, RecursionError):
         return []
+    names = [item.get("token_env") for item in entries]
+    TOKEN_ENV_NAMES.update(name for name in names if isinstance(name, str))
+    return entries
+
+
+def remote_access(item):
+    """The checked url, token_env, token_file and allow_http of a config entry.
+
+    None if one of them is bad. At most one of the two for the token is set.
+    """
+    sources = [item.get(key) for key in ("token_env", "token_file")]
+    given = [value for value in sources if value is not None]
+    if len(given) > 1 or not all(isinstance(v, str) and v.strip() for v in given):
+        return None
+    allow_http = item.get("allow_http", False)
+    if type(allow_http) is not bool or not is_remote_url(item.get("url")):
+        return None
+    return {
+        "url": item["url"],
+        "token_env": sources[0],
+        "token_file": sources[1],
+        "allow_http": allow_http,
+    }
 
 
 def load_a2a_targets():
     ensure_targets_file(A2A_TARGETS_PATH)
     out = []
-    for item in read_a2a_entries():
+    for item in read_entries(A2A_TARGETS_PATH):
         name = item.get("name")
         if not isinstance(name, str) or not name.strip():
             continue
         if "token" in item:
-            warn_of_token(name.strip())
+            warn_of_token("a2a target", name.strip())
             continue
-        sources = [item.get(key) for key in ("token_env", "token_file")]
-        given = [value for value in sources if value is not None]
-        if len(given) > 1 or not all(isinstance(v, str) and v.strip() for v in given):
-            continue
+        access = remote_access(item)
         timeout = parse_target_timeout(item.get("timeout"), REMOTE_TURN_SEC)
-        allow_http = item.get("allow_http", False)
-        if timeout is None or type(allow_http) is not bool:
+        if access is None or timeout is None:
             continue
-        if not is_remote_url(item.get("url")):
-            continue
-        out.append(
-            {
-                "name": name.strip(),
-                "url": item["url"],
-                "token_env": sources[0],
-                "token_file": sources[1],
-                "timeout": timeout,
-                "allow_http": allow_http,
-            }
-        )
+        out.append(dict(access, name=name.strip(), timeout=timeout))
     return out
 
 
-def warn_of_token(name):
-    if name not in A2A_TOKEN_WARNED:
-        A2A_TOKEN_WARNED.add(name)
+def warn_of_token(kind, name):
+    if (kind, name) not in TOKEN_WARNED:
+        TOKEN_WARNED.add((kind, name))
         sys.stderr.write(
-            "a2a target %r is ignored: a token does not belong in the file; "
-            "use token_env or token_file\n" % name
+            "%s %r is ignored: a token does not belong in the file; "
+            "use token_env or token_file\n" % (kind, name)
         )
 
 
@@ -5168,6 +5287,104 @@ def failed_task(state, note, output):
     return fail_line(join_texts(": ", REMOTE_FAILS[state], reason))
 
 
+def finite(digits):
+    """For JSON: NaN, Infinity and 1e999 are no numbers to strict readers."""
+    number = float(digits)
+    if not math.isfinite(number):
+        raise ValueError("not a finite number")
+    return number
+
+
+def too_deep(value):
+    """Whether lists and objects are nested in a JSON value beyond all sense."""
+    level = [value]
+    for _ in range(JSON_DEPTH_MAX):
+        parts = [item for item in level if isinstance(item, list)]
+        parts += [item.values() for item in level if isinstance(item, dict)]
+        level = [item for part in parts for item in part]
+        if not level:
+            return False
+    return True
+
+
+def parse_json(raw, strict=False):
+    """The JSON in a body or a text, or None if there is none.
+
+    `strict` refuses what other code may fail to read or to write: numbers that
+    are not finite, and very deep nesting.
+    """
+    numbers = {"parse_float": finite, "parse_constant": finite} if strict else {}
+    try:
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        value = json.loads(text, parse_int=short_int, **numbers)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return None if strict and too_deep(value) else value
+
+
+def remote_headers(token, body, extra):
+    headers = {"Accept": "application/json", "User-Agent": "paihuo/" + VERSION}
+    headers.update(extra)
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    return headers
+
+
+def remote_connect(url, limit):
+    """A connection to the scheme, host and port of a url. It uses no proxy."""
+    scheme, host, port = remote_origin(url)
+    if scheme == "https":
+        # It checks the certificate and the name.
+        tls = ssl.create_default_context()
+        conn = http.client.HTTPSConnection(host, port, timeout=limit, context=tls)
+    else:
+        conn = http.client.HTTPConnection(host, port, timeout=limit)
+    try:
+        # Each address of the name gets a share, else each would get all of the time.
+        places = socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+        conn.timeout = limit / len(places)
+        conn.connect()
+    except (OSError, UnicodeError) as exc:  # UnicodeError: a bad host name.
+        conn.close()
+        reason = "cannot connect: " + network_reason(exc)
+        raise RemoteError(reason, again=True, how="refused")
+    return conn
+
+
+def remote_exchange(conn, deadline, most, method, path, body, headers):
+    """One request; returns (status, body). It follows no redirects.
+
+    The deadline holds for the whole of it. The timeout of a socket alone would
+    never end an answer that comes one byte at a time.
+    """
+    sock = conn.sock
+    timer = threading.Timer(deadline - time.monotonic(), hang_up, (sock,))
+    timer.daemon = True
+    timer.start()
+    try:
+        sock.settimeout(max(deadline - time.monotonic(), 0.001))
+        conn.request(method, path, body, headers)
+        resp = conn.getresponse()
+        # Not read(): it has no limit for a chunk with the size -1.
+        room = bytearray(most + 1)
+        raw = bytes(room[: resp.readinto(room)])
+        if time.monotonic() >= deadline or (resp.length and len(raw) <= most):
+            raise OSError("the answer is cut off")
+    except (OSError, http.client.HTTPException) as exc:
+        late = time.monotonic() >= deadline or isinstance(exc, socket.timeout)
+        reason = "timed out" if late else network_reason(exc)
+        how = "late" if late else "lost"
+        raise RemoteError("no answer: " + reason, again=True, how=how)
+    finally:
+        timer.cancel()
+        conn.close()
+    if len(raw) > most:
+        raise RemoteError("the answer is larger than %d bytes" % most)
+    return resp.status, raw
+
+
 def hang_up(sock):
     try:
         # Not that of SSLSocket: it takes TLS away from a thread that still reads.
@@ -5230,7 +5447,7 @@ class RemoteTurn(object):
             place = parts._replace(query="").geturl()
             raise RemoteError("no Agent Card under %s (HTTP 404)" % place)
         check_status(status)
-        card = self.parse(raw)
+        card = parse_json(raw)
         if not isinstance(card, dict):
             raise RemoteError("invalid Agent Card: not a JSON object")
         # An own context: it is what cancel() can look for without a task id.
@@ -5515,7 +5732,7 @@ class RemoteTurn(object):
                 raise
             problem = "%s; the remote agent may still be working" % exc
             raise RemoteError(problem, again=exc.again, how=exc.how)
-        reply = self.parse(raw)
+        reply = parse_json(raw)
         known = isinstance(reply, dict) and reply.get("jsonrpc") == "2.0"
         error = reply.get("error") if known else None
         if isinstance(error, dict) and status not in (401, 403):
@@ -5531,74 +5748,23 @@ class RemoteTurn(object):
             raise RemoteError("invalid answer: not a reply to this request")
         return reply["result"]
 
-    def parse(self, raw):
-        """The JSON in a body, or None if there is none."""
-        try:
-            return json.loads(raw.decode("utf-8"), parse_int=short_int)
-        except (ValueError, RecursionError):
-            return None
-
     def http(self, method, path, limit, most, body=None):
-        """One request; returns (status, body). It follows no redirects.
-
-        `limit` holds for the whole of it. The timeout of a socket alone would
-        never end an agent that sends one byte at a time.
-        """
+        """One request within `limit` seconds; returns (status, body)."""
         deadline = time.monotonic() + limit
         if limit <= 0:
             raise RemoteError("no answer: timed out", how="refused")
+        version = self.remote["version"] if self.remote else "1.0"
+        headers = remote_headers(self.token, body, {"A2A-Version": version})
         conn = self.connect(min(limit, REMOTE_CONNECT_SEC))
         sock = conn.sock
-        timer = threading.Timer(deadline - time.monotonic(), hang_up, (sock,))
-        timer.daemon = True
-        timer.start()
         try:
-            sock.settimeout(limit)
-            conn.request(method, path, body, self.headers(body))
-            resp = conn.getresponse()
-            raw = resp.read(most + 1)
-            if time.monotonic() >= deadline or (resp.length and len(raw) <= most):
-                raise OSError("the answer is cut off")
-        except (OSError, http.client.HTTPException) as exc:
-            late = time.monotonic() >= deadline or isinstance(exc, socket.timeout)
-            reason = "timed out" if late else network_reason(exc)
-            how = "late" if late else "lost"
-            raise RemoteError("no answer: " + reason, again=True, how=how)
+            return remote_exchange(conn, deadline, most, method, path, body, headers)
         finally:
-            timer.cancel()
             self.socks.discard(sock)
-            conn.close()
-        if len(raw) > most:
-            raise RemoteError("the answer is larger than %d bytes" % most)
-        return resp.status, raw
-
-    def headers(self, body):
-        headers = {
-            "Accept": "application/json",
-            "A2A-Version": self.remote["version"] if self.remote else "1.0",
-            "User-Agent": "paihuo/" + VERSION,
-        }
-        if body is not None:
-            headers["Content-Type"] = "application/json"
-        if self.token:
-            headers["Authorization"] = "Bearer " + self.token
-        return headers
 
     def connect(self, limit):
         """A connection that leave() can end."""
-        scheme, host, port = remote_origin(self.target["url"])
-        if scheme == "https":
-            # It checks the certificate and the name.
-            tls = ssl.create_default_context()
-            conn = http.client.HTTPSConnection(host, port, timeout=limit, context=tls)
-        else:
-            conn = http.client.HTTPConnection(host, port, timeout=limit)
-        try:
-            conn.connect()
-        except (OSError, UnicodeError) as exc:  # UnicodeError: a bad host name.
-            conn.close()
-            reason = "cannot connect: " + network_reason(exc)
-            raise RemoteError(reason, again=True, how="refused")
+        conn = remote_connect(self.target["url"], limit)
         with self.lock:
             if not self.done.is_set():
                 self.socks.add(conn.sock)
@@ -5755,6 +5921,380 @@ def withdraw_question(sid, entry):
     turn.end_log(turn.text, sure)
 
 
+# Nodes: a node is the paihuo of another machine. A target or a sid with its name
+# in front goes there; this paihuo passes the question and the answer on. Every
+# question has HOP_HEADER, and a paihuo that is asked with it uses only what is its
+# own. So two machines can have each other in their config.
+HOP_HEADER = "X-Paihuo-Hop"
+NODE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+JSON_ESCAPE = re.compile(r'\\(?:u([0-9A-Fa-f]{4})|(["\\/]))')
+NODE_LIST_SEC = 5
+NODE_CALL_SEC = 90  # Longer than a node waits for its own Island.
+NODE_WAIT_SEC = 25
+NODE_GRACE_SEC = 3  # For the way of an answer, when the caller's time is up.
+NODE_RETRY_SEC = 1
+NODE_REASON_MAX = 300
+NODE_VALUES_MAX = 500_000  # In one answer. A list of sessions of 5 MB has fewer.
+NODE_START_FIELDS = ("text", "report", "folder", "model", "effort")
+NODE_MAY_RUN = "the task may be running all the same: /sessions shows it"
+
+
+class NodeError(Exception):
+    """The answer if a node gave none that can be passed on.
+
+    `again` means that another try may help in a moment.
+    """
+
+    def __init__(self, status, error, node=None, reason="", again=False):
+        Exception.__init__(self, error)
+        self.status = status
+        self.payload = {"error": error}
+        if node:
+            self.payload["node"] = node["name"]
+        if reason:
+            self.payload["stderr"] = clip(reason)
+        self.again = again
+
+    def in_words(self):
+        words = join_texts(": ", self.payload["error"], self.payload.get("stderr"))
+        return one_line(words)[:NODE_REASON_MAX]
+
+
+def load_nodes():
+    ensure_targets_file(NODES_PATH)
+    out = {}
+    for item in read_entries(NODES_PATH):
+        name = item.get("name")
+        if not isinstance(name, str) or not NODE_NAME.fullmatch(name):
+            continue
+        if "token" in item or "key" in item:
+            warn_of_token("node", name)
+            continue
+        access = remote_access(item)
+        # Every paihuo needs its key, and a query has no meaning here.
+        if access is None or "?" in access["url"] or name in out:
+            continue
+        if access["token_env"] or access["token_file"]:
+            out[name] = dict(access, name=name)
+    return list(out.values())
+
+
+def find_route(name, hop):
+    """(node, name there) if a target or sid begins with a node, else None."""
+    first, slash, rest = name.partition("/")
+    nodes = load_nodes() if slash else []
+    for node in nodes:
+        if node["name"] == first:
+            if hop:
+                raise NodeError(400, "no second hop")
+            return node, rest
+    return None
+
+
+def session_route(sid, hop):
+    """Like find_route(), but a session of a node that is gone is not one of ours."""
+    route = find_route(sid, hop)
+    if route is None and "/" in sid:
+        for key, entry in load_registry()["sessions"].items():
+            if is_node_entry(entry) and (key == sid or key.startswith(sid)):
+                raise NodeError(410, "node is gone")
+    return route
+
+
+def unescaped(found):
+    return found.group(2) or chr(int(found.group(1), 16))
+
+
+def without_key(answer, key):
+    """The answer of a node without its key.
+
+    A text in it may be JSON, and a reader of that sees what is escaped there.
+    """
+
+    def clean(text):
+        text = without_token(text, key)
+        plain = JSON_ESCAPE.sub(unescaped, text)
+        return plain.replace(key, "[token]") if key in plain else text
+
+    return map_strings(answer, clean)
+
+
+def read_answer(status, raw, key):
+    """The JSON object in an answer of a node. RemoteError if there is none."""
+    if 300 <= status < 400:
+        raise RemoteError("a redirect is not followed (HTTP %d)" % status)
+    if status != 200 and not 400 <= status < 600:
+        raise RemoteError("not a status of paihuo (HTTP %d)" % status)
+    # Millions of tiny values would keep all other requests waiting. \u002c is a
+    # comma as well.
+    if raw.count(b",") + raw.count(b"\\u002") > NODE_VALUES_MAX:
+        raise RemoteError("more than %d values" % NODE_VALUES_MAX)
+    answer = parse_json(raw, strict=True)
+    if not isinstance(answer, dict):
+        # A proxy such as Tailscale Serve says 502 while paihuo restarts there.
+        problem = "not a JSON object (HTTP %d)" % status
+        raise RemoteError(problem, again=status >= 500)
+    return without_key(answer, key)
+
+
+def ask_node(
+    node, method, path, limit, body=None, not_sure="", connect=REMOTE_CONNECT_SEC
+):
+    """One question to a node, never repeated; returns (status, JSON object).
+
+    `not_sure` is for the reader of an error after the question went out.
+    `connect` is how much of the time may go into the connection.
+    """
+    deadline = time.monotonic() + limit
+    key = None
+    try:
+        key = remote_token(node)
+        conn = remote_connect(node["url"], min(limit, connect))
+    except RemoteError as exc:
+        reason = without_token(str(exc), key)
+        raise NodeError(502, "node unreachable", node, reason, exc.again)
+    path = urlsplit(node["url"]).path.rstrip("/") + path
+    body = None if body is None else json_bytes(body)
+    headers = remote_headers(key, body, {HOP_HEADER: "1"})
+    most = REMOTE_ANSWER_MAX
+    try:
+        status, raw = remote_exchange(conn, deadline, most, method, path, body, headers)
+        if status == 401:
+            raise NodeError(502, "node refused the key", node)
+        return status, read_answer(status, raw, key)
+    except RemoteError as exc:
+        reason = without_token(str(exc), key).replace("no answer: ", "", 1)
+        reason = join_texts("; ", reason, not_sure)
+        if exc.how in ("lost", "late"):
+            raise NodeError(504, "no answer from node", node, reason, exc.again)
+        raise NodeError(502, "invalid answer from node", node, reason, exc.again)
+
+
+def named_here(node, data):
+    """A copy of a JSON object with its sid as it is called on this machine."""
+    sid = data.get("sid")
+    if not isinstance(sid, str) or not sid:
+        return data
+    return dict(data, sid=node["name"] + "/" + sid)
+
+
+def pass_on(node, status, payload):
+    """The answer of a node as this paihuo gives it."""
+    said = parse_json(payload.get("stdout"), strict=True)
+    if isinstance(said, dict) and "sid" in said:
+        payload = dict(payload, stdout=fit_show_json(named_here(node, said)))
+    payload = named_here(node, payload)
+    if not 200 <= status < 300:
+        payload = dict(payload, node=node["name"])
+    return status, payload
+
+
+def start_on_node(node, name, target, body):
+    """/start with a target of a node. The node checks all but the run."""
+    try:
+        run = task_run(body)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    task = {key: body[key] for key in NODE_START_FIELDS if key in body}
+    task["target"] = name
+    status, payload = pass_on(
+        node, *ask_node(node, "POST", "/start", NODE_CALL_SEC, task, NODE_MAY_RUN)
+    )
+    payload = dict(payload, node=node["name"])
+    sid = payload.get("sid")
+    if status == 200 and is_remote_id(sid):
+        payload = with_dispatch(payload, sid, target, run, {"node": node["name"]})
+    return status, payload
+
+
+def post_to_node(path, sid, hop, fields=None, not_sure=""):
+    """The answer of the node that has the session, None if this machine has it."""
+    route = session_route(sid, hop)
+    if route is None:
+        return None
+    node, name = route
+    body = dict(fields or {}, sid=name)
+    answer = ask_node(node, "POST", path, NODE_CALL_SEC, body, not_sure)
+    return pass_on(node, *answer)
+
+
+def show_on_node(sid, hop, limit, offset, extract):
+    route = session_route(sid, hop)
+    if route is None:
+        return None
+    node, name = route
+    query = {"sid": name, "limit": limit, "offset": offset or None, "extract": extract}
+    query = {key: value for key, value in query.items() if value not in (None, "")}
+    path = "/show?" + urlencode(query)
+    return pass_on(node, *ask_node(node, "GET", path, NODE_CALL_SEC))
+
+
+def node_waits(node, name, deadline):
+    """Ask a node until the deadline, again and again, whether a session is over.
+
+    Yields (status, payload, whether to ask again) after every try. One try is
+    short, so that a connection that dies in silence costs little. If only the
+    last one gets no answer, the node is slow, and what it said before counts.
+    """
+    known = None
+    while True:
+        asked = time.monotonic()
+        left = deadline - asked
+        seconds = max(1, int(min(left, NODE_WAIT_SEC) + 0.5))
+        path = "/wait?" + urlencode({"sid": name, "timeout": seconds})
+        limit = min(seconds + REMOTE_CONNECT_SEC, left + NODE_GRACE_SEC)
+        connect = min(limit, REMOTE_CONNECT_SEC, max(1, left))
+        try:
+            status, payload = ask_node(node, "GET", path, limit, connect=connect)
+            if status == 200 and "activity" not in payload:
+                problem = "it does not say what the session does"
+                raise NodeError(502, "invalid answer from node", node, problem)
+            again = status == 200 and payload.get("timed_out") is True
+        except NodeError as exc:
+            status, payload, again = exc.status, exc.payload, exc.again
+        now = time.monotonic()
+        if status == 504 and again and known and now >= deadline:
+            status, payload = 200, known
+        known = payload if status == 200 else None
+        yield status, payload, again
+        now = time.monotonic()
+        if status == 200 and deadline - now < 0.5:
+            return
+        time.sleep(max(0, min(deadline, asked + NODE_RETRY_SEC) - now))
+        if time.monotonic() >= deadline:
+            return
+
+
+def wait_on_node(node, name, timeout_s):
+    for status, payload, again in node_waits(node, name, time.monotonic() + timeout_s):
+        if not again:
+            break
+    return pass_on(node, status, payload)
+
+
+class NodeWatch(object):
+    """The sessions of a run that are on nodes. A thread follows each of them."""
+
+    def __init__(self, sids, deadline):
+        self.deadline = deadline
+        self.closed = False
+        self.news = threading.Event()  # A session is over.
+        self.rows = {}
+        self.threads = []
+        for sid in sids:
+            try:
+                route = session_route(sid, False)
+            except NodeError:
+                route = None
+            error = "no answer from node" if route else "node is gone"
+            self.rows[sid] = self.row(sid, None, {"error": error})
+            if route:
+                args = (sid,) + route
+                thread = threading.Thread(target=self.follow, args=args, daemon=True)
+                self.threads.append(thread)
+        for thread in self.threads:
+            thread.start()
+
+    @staticmethod
+    def row(sid, activity, payload):
+        said = {key: payload[key] for key in ("error", "stderr") if payload.get(key)}
+        return {"sid": sid, "activity": activity, **details(payload), **said}
+
+    def follow(self, sid, node, name):
+        lost = None  # Since when the node does not know the session.
+        for status, payload, _again in node_waits(node, name, self.deadline):
+            if self.closed:
+                return
+            activity = payload.get("activity") if status == 200 else None
+            if status == 404 and payload.get("error") == "sid not found":
+                now, payload = time.monotonic(), {}
+                lost = lost or now
+                # Island may not list a session at once that has just begun.
+                if LOCAL_SID.fullmatch(name) or now - lost >= WAIT_MISSING_SEC:
+                    activity = "missing"
+            else:
+                lost = None
+            self.rows[sid] = self.row(sid, activity, payload)
+            if activity in RUN_DONE:
+                self.news.set()
+                return
+
+    def take_last_answers(self):
+        """The time is up, but the answers of the nodes may be on their way."""
+        end = self.deadline + NODE_GRACE_SEC
+        for thread in self.threads:
+            thread.join(max(0, end - time.monotonic()))
+
+
+def node_rows(node, path):
+    """What a node lists under a path, with the names that this machine uses."""
+    status, payload = ask_node(node, "GET", path, NODE_LIST_SEC)
+    if status != 200:
+        error = one_line(payload.get("error")) or "error"
+        raise NodeError(status, "%s (HTTP %d)" % (error, status))
+    kind, key = ("targets", "id") if path == "/targets" else ("sessions", "sid")
+    said = parse_json(payload.get("stdout"), strict=True)
+    if not isinstance(said, dict) or not isinstance(said.get(kind), list):
+        raise NodeError(502, "invalid answer from node", node, "no list of " + kind)
+    known = load_registry()["sessions"]
+    out = []
+    for row in objects(said[kind]):
+        if not is_remote_id(row.get(key)):
+            continue
+        name = node["name"] + "/" + row[key]
+        row = dict(row, node=node["name"], **{key: name})
+        if key == "sid":
+            entry = known.get(name)
+            row["mine"] = is_node_entry(entry)
+            row["run"] = entry.get("run") if row["mine"] else None
+        out.append(row)
+    return out
+
+
+def ask_nodes(nodes, path):
+    """Ask all nodes at the same time; returns a function that takes the answers.
+
+    An answer is (rows, "ok") or ([], the reason in words), by name of the node.
+    """
+    deadline = time.monotonic() + NODE_LIST_SEC
+    answers = {}
+
+    def ask(node):
+        try:
+            answers[node["name"]] = node_rows(node, path), "ok"
+        except NodeError as exc:
+            answers[node["name"]] = [], exc.in_words()
+
+    threads = [threading.Thread(target=ask, args=(n,), daemon=True) for n in nodes]
+    for thread in threads:
+        thread.start()
+
+    def take():
+        for thread in threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        late = [], "no answer from node: timed out"
+        return {node["name"]: answers.get(node["name"], late) for node in nodes}
+
+    return take
+
+
+def with_nodes(path, hop, own):
+    """The answer of own() for a path, and after its rows those of the nodes."""
+    nodes = [] if hop else load_nodes()
+    take = ask_nodes(nodes, path)
+    status, payload = own()
+    if not nodes or status != 200:
+        return status, payload
+    answers = take()
+    data = json.loads(payload["stdout"])
+    kind = "targets" if path == "/targets" else "sessions"
+    for rows, _state in answers.values():
+        data[kind] = data[kind] + rows
+    states = {name: state for name, (_rows, state) in answers.items()}
+    stdout = json.dumps(data, ensure_ascii=False)
+    return 200, dict(payload, stdout=stdout, nodes=states)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "paihuo/" + VERSION
     sys_version = ""
@@ -5813,29 +6353,9 @@ class Handler(BaseHTTPRequestHandler):
         status, payload = exec_island(args, timeout)
         self._send_json(status, payload)
 
-    def _merged_response(self, args, empty, merge):
-        status, payload = exec_merged(args, empty, merge)
-        self._send_json(status, payload)
-
-    def _sessions_response(self):
-        self._merged_response(
-            ["sessions"],
-            {"sessions": []},
-            lambda out: merge_local_sessions_stdout(simplify_sessions_stdout(out)),
-        )
-
-    def _pending_response(self):
-        self._merged_response(
-            ["sessions"],
-            {"sessions": []},
-            lambda out: filter_pending_sessions_stdout(
-                merge_local_sessions_stdout(simplify_sessions_stdout(out))
-            ),
-        )
-
-    def _targets_response(self):
-        status, payload = exec_targets()
-        self._send_json(status, payload)
+    def _from_node(self):
+        """Whether another paihuo asks. It gets only what is on this machine."""
+        return self.headers.get(HOP_HEADER) is not None
 
     def _bad_local_sid(self, sid):
         """Answer for a local sid that cannot be used, instead of asking Island."""
@@ -5845,20 +6365,19 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(*problem)
         return True
 
+    def _sent_to_node(self, path, sid, fields=None, not_sure=""):
+        """Let the node of a session answer. False if the session is on this machine."""
+        answer = post_to_node(path, sid, self._from_node(), fields, not_sure)
+        if answer:
+            self._send_json(*answer)
+        return bool(answer)
+
     def _show_extract_result(self, sid):
         status, payload = exec_show_extract_result(sid)
         self._send_json(status, payload)
 
     def _show_response(self, sid, limit, offset):
         status, payload = exec_show_response(sid, limit, offset)
-        self._send_json(status, payload)
-
-    def _wait_response(self, sid, timeout_s):
-        status, payload = exec_wait_sid(sid, timeout_s)
-        self._send_json(status, payload)
-
-    def _wait_run_response(self, run, timeout_s):
-        status, payload = exec_wait_run(run, timeout_s)
         self._send_json(status, payload)
 
     def _mcp_admits(self):
@@ -5893,7 +6412,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             data = json.loads(raw.decode("utf-8"), parse_int=short_int)
-            data = _clean_json_strings(data)
+            data = map_strings(data, clean_text)
         except (ValueError, RecursionError):
             self._send_json(400, _mcp_error(None, -32700, "Parse error"))
             return
@@ -5912,7 +6431,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             responses = []
             for item in data:
-                resp = answer_mcp_message(item)
+                resp = answer_mcp_message(item, self._from_node())
                 if resp is not None:
                     responses.append(resp)
             if not responses:
@@ -5925,7 +6444,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, _mcp_error(None, -32600, "Invalid Request"))
             return
 
-        resp = answer_mcp_message(data)
+        resp = answer_mcp_message(data, self._from_node())
         if resp is None:
             self._send(202, b"", None)
             return
@@ -5972,6 +6491,21 @@ class Handler(BaseHTTPRequestHandler):
             left -= len(piece)
         return None
 
+    def _drop_body(self):
+        """After an answer that did not wait for the body: take what still comes.
+
+        Else the connection breaks, and a client that is still sending may never
+        see the answer. The time is short, for the body may not come at all.
+        """
+        end = time.monotonic() + SOCKET_TIMEOUT_SEC
+        try:
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(DROP_BODY_SEC)
+            while time.monotonic() < end and self.rfile.read1(65536):
+                pass
+        except OSError:
+            pass
+
     def _a2a_call_response(self, path, query):
         body = self._body()
         if not self._authorized():
@@ -6016,10 +6550,16 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_json(200, answer[0])
 
+    def _run(self, route):
+        try:
+            route()
+        except NodeError as exc:
+            self._send_json(exc.status, exc.payload)
+
     def _guard(self, route):
         """Turn an unexpected error into a 500 instead of a dropped connection."""
         try:
-            route()
+            self._run(route)
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
             self.close_connection = True
         except Exception:
@@ -6060,10 +6600,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/sessions":
-            self._sessions_response()
+            self._send_json(*exec_sessions(self._from_node()))
             return
         if path == "/pending":
-            self._pending_response()
+            self._send_json(*exec_pending(self._from_node()))
             return
         if path == "/usage":
             self._island_response(["usage"])
@@ -6126,14 +6666,12 @@ class Handler(BaseHTTPRequestHandler):
                 if timeout_s > WAIT_MAX_SEC:
                     timeout_s = WAIT_MAX_SEC
             if run:
-                self._wait_run_response(run, timeout_s)
+                self._send_json(*exec_wait_run(run, timeout_s, self._from_node()))
                 return
-            if self._bad_local_sid(sid):
-                return
-            self._wait_response(sid, timeout_s)
+            self._send_json(*exec_wait_sid(sid, timeout_s, self._from_node()))
             return
         if path == "/targets":
-            self._targets_response()
+            self._send_json(*exec_targets(self._from_node()))
             return
         if path == "/show":
             sid = (qs.get("sid") or [""])[0].strip()
@@ -6154,9 +6692,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(400, {"error": "offset must be an integer"})
                     return
                 offset = int(offset_raw)
+            extract = (qs.get("extract") or [""])[0].strip()
+            answer = show_on_node(sid, self._from_node(), limit, offset, extract)
+            if answer:
+                self._send_json(*answer)
+                return
             if self._bad_local_sid(sid):
                 return
-            extract = (qs.get("extract") or [""])[0].strip()
             if extract:
                 if extract != "result":
                     self._send_json(400, {"error": "extract must be result"})
@@ -6195,6 +6737,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if not self._authorized():
             self._unauthorized()
+            self._drop_body()
             return
 
         if path in ("/mcp", "/mcp/"):
@@ -6208,12 +6751,12 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/start":
-            status, payload = exec_start(body)
+            status, payload = exec_start(body, self._from_node())
             self._send_json(status, payload)
             return
 
         if path == "/send":
-            status, payload = exec_send(body)
+            status, payload = exec_send(body, self._from_node())
             self._send_json(status, payload)
             return
 
@@ -6221,6 +6764,8 @@ class Handler(BaseHTTPRequestHandler):
             sid = body.get("sid")
             if not isinstance(sid, str) or not sid.strip():
                 self._send_json(400, {"error": "sid required"})
+                return
+            if self._sent_to_node(path, sid.strip()):
                 return
             if self._bad_local_sid(sid.strip()):
                 return
@@ -6233,7 +6778,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/stop":
-            status, payload = exec_stop(body)
+            status, payload = exec_stop(body, self._from_node())
             self._send_json(status, payload)
             return
 
@@ -6243,6 +6788,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "sid required"})
                 return
             sid = sid.strip()
+            if self._sent_to_node(path, sid):
+                return
             if self._bad_local_sid(sid):
                 return
             if resolve_acp_sid(sid):
@@ -6348,6 +6895,7 @@ def main():
     ensure_targets_file(ACP_TARGETS_PATH)
     ensure_targets_file(CLI_TARGETS_PATH)
     load_a2a_targets()  # It creates the file, and warns of tokens in it.
+    load_nodes()  # The same.
     httpd = listen(port)
     recover_sessions()
     if keep_days:

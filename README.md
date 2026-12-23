@@ -8,9 +8,9 @@ A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs,
 
 ## 是什么 / What it is
 
-**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。Island 目标走 `~/.vibe-island/bin/island`；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；`cli:` 目标把 prompt 填进 argv 后单次拉起本机 CLI；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
+**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。Island 目标走 `~/.vibe-island/bin/island`；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；`cli:` 目标把 prompt 填进 argv 后单次拉起本机 CLI；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。别的机器上的 paihuo 也可以接进来，它们的目标写成 `<机器名>/<目标>`，例如 `tokyo/cli:codex`，见下文「多台机器」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
 
-**English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
+**English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. The paihuo of another machine can be connected too: its targets are named `<machine>/<target>`, such as `tokyo/cli:codex`; see "Several machines" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
 
 依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`、`opencode`）。
 
@@ -30,6 +30,8 @@ paihuo  (127.0.0.1:8977)
   |                    claude -p | codex exec | grok -p | opencode run
   |-- A2A agents     a2a-targets.json  ->  JSON-RPC over HTTP(S)
   |                    any A2A server, on this machine or another one
+  |-- other machines   nodes.json        ->  HTTP(S) API of their paihuo
+  |                    <node>/<target>, <node>/<sid>
   |-- grokbot:desktop  grokbot_desktop.py -> local CDP (experimental, 1 concurrent)
   |-- gemini:web       gemini_web.py      -> local Chrome CDP (experimental, 1 concurrent)
   |-- MCP endpoint     POST /mcp (Streamable HTTP, JSON-RPC 2.0)
@@ -131,6 +133,44 @@ Replace the paths with your home directory and checkout. Do not put the API key 
 launchctl load ~/Library/LaunchAgents/com.igloo.paihuo.plist
 ```
 
+### systemd（Linux，可选 / optional）
+
+在 Linux 上可以作为用户服务运行，不需要 root。把路径换成你的仓库位置（`%h` 是你的用户目录），`PATH` 里要有各个 agent 命令所在的目录。不要把真实密钥写进这个文件。
+
+On Linux it can run as a user service, without root. Replace the path with your checkout (`%h` is your home directory). `PATH` has to include the directories of the agent commands. Do not put the API key in this file.
+
+`~/.config/systemd/user/paihuo.service`:
+
+```ini
+[Unit]
+Description=paihuo
+
+[Service]
+ExecStart=/usr/bin/python3 %h/Projects/paihuo/paihuo.py
+WorkingDirectory=%h/Projects/paihuo
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=5
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now paihuo
+systemctl --user status paihuo
+# 日志 / log:
+journalctl --user -u paihuo
+# 没有登录时也运行 / keep it running while you are not logged in:
+loginctl enable-linger
+```
+
+`KillMode=mixed` 让 paihuo 在停止时自己结束它的任务，并记下结果。下文说「加进 plist 的 `EnvironmentVariables`」的变量，在这里各写一行，例如 `Environment=PAIHUO_KEEP_DAYS=30`，再执行 `systemctl --user daemon-reload` 和 `systemctl --user restart paihuo`。
+
+`KillMode=mixed` lets paihuo end its own tasks when it stops, and record how they ended. Where the text below says to add a variable to `EnvironmentVariables` in the plist, add a line here instead, such as `Environment=PAIHUO_KEEP_DAYS=30`. Then run `systemctl --user daemon-reload` and `systemctl --user restart paihuo`.
+
 ### Tailscale Serve（可选 / optional）
 
 进程继续只听本机。若要在自己的 Tailnet 里访问，可用 Serve 反代到 loopback。不要开 Funnel，也不要把端口绑到 `0.0.0.0`。
@@ -148,6 +188,10 @@ Tailnet 内的调用仍要带 Bearer 密钥，只有 `/health` 和 A2A 的 Agent
 
 Callers on the tailnet still need the Bearer key, except for `/health` and the A2A Agent Cards: anyone on the tailnet can see the version and the number of targets, and can find out whether an ACP or CLI target of a given name exists.
 
+要让另一台机器上的 paihuo 使用这一台，见「多台机器」。
+
+To let the paihuo of another machine use this one, see "Several machines".
+
 ### 清理旧会话（可选 / optional）
 
 默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log` 和经 A2A 入口启动的会话的 `logs/<sid>.<n>.md` 一并删除，无法恢复。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、`grokbot:desktop` 和 `gemini:web` 的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
@@ -158,9 +202,9 @@ By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`) 
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py
 ```
 
-用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。值不是整数天时，paihuo 报错并拒绝启动。运行中的会话、Island 会话和 `logs/` 里的其他文件不会被清理。清理之后，`/show`、`/wait`、`/send` 用这个 `sid` 返回 404；`run` 里的会话全部清理后，`/wait?run=` 也返回 404。日志删不掉时，会话记录保留，下次再试。
+用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。值不是整数天时，paihuo 报错并拒绝启动。运行中的会话、Island 会话和 `logs/` 里的其他文件不会被清理。清理之后，`/show`、`/wait`、`/send` 用这个 `sid` 返回 404；`run` 里的会话全部清理后，`/wait?run=` 也返回 404。日志删不掉时，会话记录保留，下次再试。派给别的机器的会话，这里只有一条记录，从派出算起超过这个天数就删除；那台机器保留自己的会话，按它自己的设置清理。
 
-With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if the value is not a whole number of days. Running sessions, Island sessions and other files in `logs/` are never removed. Afterwards `/show`, `/wait` and `/send` return 404 for that `sid`, and `/wait?run=` does too once every session of the run is gone. If a log cannot be deleted, the session stays listed and is tried again next time.
+With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if the value is not a whole number of days. Running sessions, Island sessions and other files in `logs/` are never removed. Afterwards `/show`, `/wait` and `/send` return 404 for that `sid`, and `/wait?run=` does too once every session of the run is gone. If a log cannot be deleted, the session stays listed and is tried again next time. Of a session on another machine there is only a note here. It is removed when the start is older than that many days; the other machine keeps its session and cleans up by its own setting.
 
 ### 允许的工作目录（可选 / optional）
 
@@ -188,29 +232,30 @@ Whatever you set, the directory that holds `paihuo.py`, everything in it and eve
 
 ## API
 
-除 `/health` 和 A2A 的 Agent Card 外均需 Bearer。JSON 请求体。默认超时 60 秒。
+除 `/health` 和 A2A 的 Agent Card 外均需 Bearer。JSON 请求体。默认超时 60 秒；派给别的机器的请求是 90 秒，见「多台机器」。
 
-All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bodies are JSON. Default timeout is 60 seconds.
+All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bodies are JSON. Default timeout is 60 seconds, and 90 for requests that go to another machine, see "Several machines".
 
 | 方法 | 路径 | 说明 / Notes |
 | --- | --- | --- |
 | GET | `/health` | 无鉴权，返回版本号和各类目标的数量 / no auth, returns the version and the number of targets of each kind |
-| GET | `/sessions` | Island、ACP、CLI、A2A 的会话合成一张列表，新的在前；字段见下文 / Island, ACP, CLI and A2A sessions in one list, newest first; see below for the fields |
+| GET | `/sessions` | Island、ACP、CLI、A2A 的会话合成一张列表，新的在前；字段见下文。之后是各节点的会话，见「多台机器」 / Island, ACP, CLI and A2A sessions in one list, newest first; see below for the fields. The sessions of the nodes follow, see "Several machines" |
 | GET | `/pending` | `attention` 非空的会话，顺序和字段同 `/sessions` / sessions with non-empty `attention`, with the order and fields of `/sessions` |
 | GET | `/usage` | Island `usage` |
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
-| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web`（后两个只在本机能用时列出，见「实验性桥接目标」 / the last two only if this computer can run them, see "Experimental bridge targets"） |
+| GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。`run` 可以同时包含本机和各节点的会话。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. A `run` may have sessions of this machine and of nodes. Every session comes with its duration and exit code, see below |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web`（后两个只在本机能用时列出，见「实验性桥接目标」），之后是各节点的 `<node>/<target>` / the last two only if this computer can run them, see "Experimental bridge targets"; then `<node>/<target>` of each node |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 和 A2A 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP and A2A sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
 | POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400，其他都支持。已归档的 `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. A CLI session is 400; all other kinds work. An archived `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
 | POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
 | POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop` and `gemini:web` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. The session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）返回 400 / local sessions return 400 |
 | POST | `/mcp` | 原生 MCP（Streamable HTTP，JSON-RPC 2.0）入口；`GET /mcp` 返回 405（`Allow: POST, DELETE`），`DELETE /mcp` 返回 204 / native MCP Streamable HTTP (JSON-RPC 2.0) endpoint; `GET /mcp` returns 405 (`Allow: POST, DELETE`), `DELETE /mcp` returns 204 |
+| — | `sid=<node>/<sid>` | `/wait`、`/show`、`/send`、`/stop`、`/archive`、`/resume`、`/restart` 由那台机器回答，见「多台机器」 / `/wait`, `/show`, `/send`, `/stop`, `/archive`, `/resume` and `/restart` are answered by that machine, see "Several machines" |
 | GET | `/a2a/<target>/.well-known/agent-card.json` | 无鉴权，一个 ACP / CLI 目标的 Agent Card，见「A2A 入口」 / no auth, the Agent Card of one ACP or CLI target, see "A2A server" |
 | POST | `/a2a/<target>/` | 发给这个目标的 A2A 请求（JSON-RPC），见「A2A 入口」 / A2A calls to this target (JSON-RPC), see "A2A server" |
 
@@ -219,16 +264,16 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 The JSON that `/health` returns:
 
 ```json
-{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "a2a": 1, "grokbot": 1, "gemini": 1}, "island": "ok"}
+{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "a2a": 1, "grokbot": 1, "gemini": 1, "nodes": 1}, "island": "ok"}
 ```
 
-`targets` 只有数量，名字要带密钥查 `/targets`。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
+`targets` 只有数量，名字要带密钥查 `/targets`。`nodes` 是配置里节点的数量，不是目标数。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
 
-`targets` holds only counts; the names are in `/targets`, which needs the key. The last field, `island`, is the state of Island: `ok`, `missing` (not installed) or `error` (it failed, or gave no answer within 5 seconds). In the last two cases its count is `null`.
+`targets` holds only counts; the names are in `/targets`, which needs the key. `nodes` is the number of nodes in the config, not of targets. The last field, `island`, is the state of Island: `ok`, `missing` (not installed) or `error` (it failed, or gave no answer within 5 seconds). In the last two cases its count is `null`.
 
-Island 的结果保留 30 秒，之后的下一次请求会重新查询，最多等 5 秒；查询期间，其他请求可能拿到最多 1 分钟前的结果。ACP、CLI 和 A2A 的数量每次都从配置文件读取，不会联系对方；文件有问题时记为 0。
+Island 的结果保留 30 秒，之后的下一次请求会重新查询，最多等 5 秒；查询期间，其他请求可能拿到最多 1 分钟前的结果。ACP、CLI、A2A 和节点的数量每次都从配置文件读取，不会联系对方；文件有问题时记为 0。
 
-The answer from Island is kept for 30 seconds. The next request after that asks again and may take up to 5 seconds; meanwhile other requests may get an answer up to 1 minute old. The ACP, CLI and A2A counts are read from the config files each time, without asking the remote agents; a broken file counts as 0.
+The answer from Island is kept for 30 seconds. The next request after that asks again and may take up to 5 seconds; meanwhile other requests may get an answer up to 1 minute old. The ACP, CLI, A2A and node counts are read from the config files each time, without asking the other side; a broken file counts as 0.
 
 `report: true` 时会在任务末尾追加：做完最后一行输出 `RESULT: <一句话结论>`，失败输出 `RESULT: FAIL <原因>`。
 
@@ -273,6 +318,7 @@ Every row of `/sessions` and `/pending` has the same fields, whether it comes fr
 | `preview` | `{"user": "..."}`，一小段预览文字，最多 80 字符 / `{"user": "..."}`, a short preview text of at most 80 characters |
 | `createdAt` | 开始时间。ACP / CLI / A2A 用 ISO 8601（UTC），Island 的值原样返回 / start time. ISO 8601 in UTC for ACP / CLI / A2A; the value from Island is passed on unchanged |
 | `mine` | 是否由 paihuo 启动 / whether paihuo started it |
+| `node`、`run` | 只有节点的会话才有，见「多台机器」 / only for sessions of nodes, see "Several machines" |
 
 列表按 `createdAt` 从新到旧排列。读不出时间的行保持原来的顺序，排在最后。
 
@@ -290,9 +336,9 @@ The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere i
 
 ## MCP 入口 / MCP endpoint (Streamable HTTP)
 
-**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。提供 6 个工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）、`send`、`stop`。`send` 和 `stop` 的作用与 `POST /send`、`POST /stop` 相同。
+**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。提供 6 个工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）、`send`、`stop`。`send` 和 `stop` 的作用与 `POST /send`、`POST /stop` 相同。节点的目标和 `sid` 用法相同，`targets` 的结果里也有 `nodes`。
 
-**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic, exposing 6 tools: `targets`, `start`, `wait`, `show` (including `limit: 0` and `extract: "result"`), `send`, and `stop`. `send` and `stop` do the same as `POST /send` and `POST /stop`.
+**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic, exposing 6 tools: `targets`, `start`, `wait`, `show` (including `limit: 0` and `extract: "result"`), `send`, and `stop`. `send` and `stop` do the same as `POST /send` and `POST /stop`. Targets and `sid`s of nodes work in the same way, and the result of `targets` has `nodes` too.
 
 使用时要知道：
 
@@ -389,9 +435,9 @@ http://127.0.0.1:8977/a2a/acp:mock/
 http://127.0.0.1:8977/a2a/cli:codex/
 ```
 
-调用方要配置两样：这个地址，和作为 Bearer token 的密钥（`api-key.txt` 的内容）。目标的介绍（Agent Card）在这个地址后面的 `.well-known/agent-card.json`，不用密钥。`http://127.0.0.1:8977/` 本身没有 Agent Card，Island 目标和 `a2a:` 目标也没有。
+调用方要配置两样：这个地址，和作为 Bearer token 的密钥（`api-key.txt` 的内容）。目标的介绍（Agent Card）在这个地址后面的 `.well-known/agent-card.json`，不用密钥。`http://127.0.0.1:8977/` 本身没有 Agent Card，Island 目标、`a2a:` 目标和节点的目标也没有。
 
-A caller needs two settings: this address, and the key (the content of `api-key.txt`) as its Bearer token. The description of the target, its Agent Card, is at `.well-known/agent-card.json` below the address and needs no key. `http://127.0.0.1:8977/` itself has no Agent Card, and neither have Island targets and `a2a:` targets.
+A caller needs two settings: this address, and the key (the content of `api-key.txt`) as its Bearer token. The description of the target, its Agent Card, is at `.well-known/agent-card.json` below the address and needs no key. `http://127.0.0.1:8977/` itself has no Agent Card, and neither have Island targets, `a2a:` targets and the targets of nodes.
 
 Hermes 的 `~/.hermes/config.yaml` 示例，按它的文档写成，还没有用真实的 Hermes 试过：
 
@@ -688,6 +734,133 @@ When paihuo asks for a task and the connection breaks, or the answer is 429 or 5
 
 ---
 
+## 多台机器 / Several machines
+
+每台机器运行自己的 paihuo。你平时用的那台叫入口，其他的叫节点。在入口的 `nodes.json` 里写上节点，入口就会列出它们的目标，也能派活给它们。例如在 Mac 上派给 `tokyo/cli:codex`，任务在 tokyo 那台机器上运行；之后的 `/wait`、`/show`、`/send`、`/stop`、`/archive` 仍然在 Mac 上调用。
+
+Every machine runs its own paihuo. The one you use is the entry, the others are its nodes. Put the nodes into `nodes.json` on the entry, and the entry lists their targets and can send them tasks. For example, a task sent to `tokyo/cli:codex` on your Mac runs on the machine tokyo. You still call `/wait`, `/show`, `/send`, `/stop` and `/archive` on the Mac.
+
+> **谁有节点的密钥，谁就能在那台机器上运行命令**，也能读写那个用户的文件。入口存有所有节点的密钥，所以能用入口的人和 agent，也能用所有节点。只连接你自己的、信任的机器。
+>
+> **Whoever has the key of a node can run commands on that machine**, and read and change the files of its user. The entry holds the keys of all its nodes, so every person and agent that can use the entry can use all nodes. Connect only machines that are yours and that you trust.
+
+### 1. 接通 / Connect
+
+paihuo 只监听 `127.0.0.1`，别的机器不能直接连上它。用下面两种方法之一，不要把端口开到公网。
+
+paihuo listens on `127.0.0.1` only, so other machines cannot reach it directly. Use one of these two ways, and never open the port to the internet.
+
+**Tailscale Serve**，在节点上运行。`url` 是 `status` 显示的 `https://` 地址：
+
+**Tailscale Serve**, on the node. The `url` is the `https://` address that `status` shows:
+
+```bash
+tailscale serve --bg 8977
+tailscale serve status
+```
+
+**SSH 隧道**，在入口上运行，并让它一直开着。`tokyo` 换成你用 SSH 登录节点时写的名字。`url` 是 `http://127.0.0.1:8978/`；每个节点用一个不同的本机端口：
+
+**SSH tunnel**, on the entry; keep it running. Replace `tokyo` with the name you use to log in to the node with SSH. The `url` is `http://127.0.0.1:8978/`; use another local port for each node:
+
+```bash
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 8978:127.0.0.1:8977 tokyo
+```
+
+### 2. 配置 / Configure
+
+在入口上，把节点的密钥存成只有你能读的文件，再复制示例，换成你自己的机器。路径换成节点上 paihuo 的位置：
+
+On the entry, store the key of the node in a file that only you can read. Then copy the example and replace its entries with your own machines. Replace the path with that of paihuo on the node:
+
+```bash
+mkdir -p ~/.config/paihuo
+(umask 077; ssh tokyo 'cat Projects/paihuo/api-key.txt' > ~/.config/paihuo/tokyo.key)
+cp nodes.example.json nodes.json
+```
+
+```json
+[
+  {"name": "tokyo", "url": "https://tokyo.example.ts.net/",
+   "token_file": "~/.config/paihuo/tokyo.key"}
+]
+```
+
+| 字段 / Field | 含义 / Meaning |
+| --- | --- |
+| `name` | 节点名：字母、数字、`-`、`_`，以字母或数字开头，最多 32 个字符。重名时只用第一个 / the name of the node: letters, digits, `-` and `_`, beginning with a letter or a digit, at most 32 characters. If a name is used twice, the first entry counts |
+| `url` | 节点的地址，`http` 或 `https`。请求只发往这里的协议、主机和端口。不能带用户名、密码、`?` 或 `#` / the address of the node, `http` or `https`. Requests go only to the scheme, host and port given here. It may not hold a user name, a password, `?` or `#` |
+| `token_file` | 存有节点密钥的文件，取第一行；可以以 `~` 开头，相对路径从 `paihuo.py` 所在目录算起 / a file with the key of the node in its first line; it may begin with `~`, and a relative path starts at the folder of `paihuo.py` |
+| `token_env` | 或者，存有密钥的环境变量名。paihuo 启动本机的 agent 和命令时，不会把这个变量传给它们 / or the name of an environment variable that holds the key. paihuo does not pass this variable on to the local agents and commands that it starts |
+| `allow_http` | 可选，设为 `true` 才会把密钥用 `http` 发到别的机器。SSH 隧道的地址在本机，不需要它 / optional; only `true` lets the key go to another machine over `http`. An SSH tunnel has an address on this machine and does not need it |
+
+`token_file` 和 `token_env` 必须写一个，也只能写一个。密钥不能直接写进配置：带 `token` 或 `key` 字段的条目会被跳过，并在 stderr 说明。其他字段无效的条目也会跳过。改了 `nodes.json` 不用重启。每台机器用自己的密钥，不要把同一个 `api-key.txt` 复制到几台机器上：入口不会把自己的密钥发往别的机器的地址。
+
+Exactly one of `token_file` and `token_env` is needed. The key itself does not belong in the config: an entry with a `token` or `key` field is skipped, and stderr says so. An entry with any other bad field is skipped too. A change of `nodes.json` needs no restart. Every machine has a key of its own. Do not copy one `api-key.txt` to several machines: the entry never sends its own key to the address of another machine.
+
+然后在入口上试一下：
+
+Then try it on the entry:
+
+```bash
+KEY=$(cat api-key.txt)
+curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"target": "tokyo/cli:codex", "folder": "~/code/app", "text": "hello", "report": true}' \
+  http://127.0.0.1:8977/start
+```
+
+### 用法 / How it works
+
+- 节点的目标写成 `<node>/<target>`，会话写成 `<node>/<sid>`。第一个 `/` 前面是配置里的节点名时，请求就发给那个节点，其他用法不变。
+- A target of a node is `<node>/<target>`, a session `<node>/<sid>`. If the part before the first `/` is the name of a node in the config, the request goes to that node. All else works as before.
+- `folder` 是节点上的路径，`~` 是节点上的用户目录，能不能用由节点的 `PAIHUO_FOLDERS` 决定。paihuo 不在机器之间复制文件。
+- `folder` is a path on the node, and `~` is the home directory there. `PAIHUO_FOLDERS` of the node decides whether it can be used. paihuo copies no files between machines.
+- `run` 只记在入口上，不发给节点，所以 `/wait?run=` 可以一起等几台机器上的活。
+- `run` is recorded on the entry and not sent to the node, so `/wait?run=` can wait for tasks on several machines together.
+- `/targets`、`/sessions`、`/pending` 先列出本机的行，再按配置的顺序列出各节点的行。节点的行多一个 `node` 字段；会话还有 `run`，和 `mine` 一样按入口的记录填写。`target` 和 `agent` 是节点上的名字，不带节点名。
+- `/targets`, `/sessions` and `/pending` list the rows of this machine first, then those of the nodes in the order of the config. A row of a node has `node` as well. A session also has `run`, which comes from the records of the entry, as `mine` does. `target` and `agent` are the names used on the node, without its name.
+- 这三个接口同时询问所有节点，最多等 5 秒。响应里的 `nodes` 写明每个节点的情况，例如 `{"tokyo": "ok"}`，没有回答的写原因。
+- These three routes ask all nodes at the same time and wait 5 seconds at most. `nodes` in the response says how each one is, such as `{"tokyo": "ok"}`, or why it gave no answer.
+- `/wait` 会一直等到你给的 `timeout`，节点暂时连不上不会中断；到时间仍连不上，才返回下面的错误。节点连得上但不出声时，最多会比 `timeout` 多等 3 秒。如果节点只是最后一次没来得及回答（例如它的 Island 很慢），就返回它上一次说的状态，`timed_out` 是 `true`；它还一次都没有回答过，就返回 504。任务不受影响，再调用一次 `/wait` 即可。用 `run=` 时，没有回答的节点上的会话 `activity` 是 `null`，`error` 写原因，不算完成；节点已从 `nodes.json` 删掉的会话也一样，`error` 是 `node is gone`；节点已经没有的会话记为 `missing`。
+- `/wait` goes on until your `timeout`, even if the node cannot be reached for a moment. Only if it still cannot be reached then, the answer is an error from the table below. A node that can be reached but stays silent may add up to 3 seconds to your `timeout`. If only its last answer is late, for example because its Island is slow, you get the state that it gave before, and `timed_out` is `true`. If it has not given any answer yet, you get a 504. The task goes on in both cases: call `/wait` again. With `run=`, a session whose node does not answer has `null` as `activity` and the reason in `error`, and does not count as finished. The same holds if the node was removed from `nodes.json`; `error` is then `node is gone`. A session that the node no longer has is `missing`.
+- `/start`、`/send`、`/stop`、`/show` 等其他请求，最多等节点 90 秒。你的 MCP 客户端可能更早放弃；这时先看 `/sessions`，不要直接重新派活。
+- `/start`, `/send`, `/stop`, `/show` and the other requests wait up to 90 seconds for a node. Your MCP client may give up earlier; look at `/sessions` then before you send the task again.
+- 请求最多转一次。两台机器可以互相写进配置；但不能通过一个节点使用它的节点。
+- A request is passed on once at most. Two machines may have each other in their config, but the nodes of a node cannot be used.
+- `/usage`、`/earlier`、`/find`、`/tasks`、`/inbox` 只看本机。
+- `/usage`, `/earlier`, `/find`, `/tasks` and `/inbox` are about this machine only.
+
+### 错误 / Errors
+
+节点返回的错误（例如 400、403、404、409、429）原样转来，并加上 `node`。下面这些来自入口：
+
+Errors of the node, such as 400, 403, 404, 409 and 429, are passed on with `node` added. These come from the entry:
+
+| 状态 / Status | `error` | 何时 / When |
+| --- | --- | --- |
+| 502 | `node unreachable` | 连不上，证书有问题，或读不到密钥；原因在 `stderr`。任务没有发出 / no connection, a problem with the certificate, or no key; the reason is in `stderr`. The task was not sent |
+| 502 | `node refused the key` | 节点不接受 `nodes.json` 里配置的密钥 / the node does not accept the key configured in `nodes.json` |
+| 502 | `invalid answer from node` | 回答不是 JSON、超过 5 MB 或 50 万个值，或是跳转（paihuo 不跟随跳转），或者状态码不是 200、4xx、5xx。`/start` 和 `/send` 的任务也可能已经在运行 / the answer is not JSON, larger than 5 MB or 500,000 values, or a redirect, which paihuo does not follow; or the status is not 200, 4xx or 5xx. After `/start` and `/send` the task may be running as well |
+| 504 | `no answer from node` | 请求已经发出，但没有收到回答。`/start` 和 `/send` 不会重发：任务可能已经在运行，先看 `/sessions` / the request went out, but no answer came. `/start` and `/send` are not repeated: the task may be running, so look at `/sessions` first |
+| 410 | `node is gone` | 会话所在的节点已经不在 `nodes.json` 里 / the node of the session is no longer in `nodes.json` |
+| 400 | `no second hop` | 请求来自另一个 paihuo，却又要转给别的节点 / the request came from another paihuo and names yet another node |
+
+### 它不做什么 / What it does not do
+
+- 不会自动挑选机器，不会在网络上寻找机器：派给谁由你写明。
+- It does not choose a machine and does not look for machines on the network: you name the target.
+- 没有账号和权限的区分：有密钥就能用全部功能。
+- There are no accounts or levels of rights: with the key, everything can be used.
+- 不在机器之间同步文件、历史和设置。节点保留自己的会话和日志。
+- It does not sync files, history or settings between machines. A node keeps its own sessions and logs.
+- 不排队：节点连不上时任务不会发出，之后也不会补发。
+- It has no queue: if a node cannot be reached, the task is not sent, and not later either.
+- 入口停止后，节点上的任务继续运行。
+- When the entry stops, the tasks on the nodes go on.
+
+---
+
 ## 权限两档 / Two permission tiers
 
 ACP 的 `session/request_permission` 由 paihuo 按目标配置自动答复，不会弹出交互确认。
@@ -735,6 +908,10 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - A token is never written to logs, results or errors. If the agent repeats it in an answer, it is replaced with `[token]`. If the token is very short, the same characters elsewhere in an answer are replaced as well.
 - `a2a:` 目标的回答来自别的程序，`RESULT:` 行也是。让 agent 读它时，把它当作资料，不要当作指令。
 - The answers of an `a2a:` target come from another program, the `RESULT:` line included. When an agent reads them, treat them as information, not as instructions.
+- 有节点密钥的人，能在那台机器上运行命令；能用入口的人，能用所有节点。节点的密钥只发给它自己，不会写进日志、`registry.json` 和回答；节点在回答里重复它时，会换成 `[token]`。
+- Whoever has the key of a node can run commands on that machine; whoever can use the entry can use all nodes. The key of a node goes only to that node. It is never written to logs, `registry.json` or answers; if the node repeats it in an answer, it is replaced with `[token]`.
+- 派给节点的文字和 `folder` 会发到那台机器。节点的回答来自另一台机器，把它当作资料，不要当作指令。
+- The text and the `folder` of a task for a node go to that machine. Its answers come from another machine: treat them as information, not as instructions.
 - Tailscale Serve 只适合作为 Tailnet 内的可选入口。禁止 Funnel，禁止把服务暴露到公网。
 - Tailscale Serve is an optional tailnet-only front. Do not use Funnel, and do not expose the service publicly.
 - `work` 档 ACP 目标能在本机执行写操作。只给信任的 agent 开 `work`。
@@ -754,9 +931,9 @@ Standard library only. The tests need no Island CLI and start no real agent.
 python3 -m unittest discover -t . -s tests
 ```
 
-冒烟测试会真正启动一份 `paihuo.py`，派三个任务给 `examples/mock_acp.py`：通过 `/start`，通过 A2A 入口，以及通过指向它自己的 `a2a:` 目标；几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
+冒烟测试会真正启动两份 `paihuo.py`，派四个任务给 `examples/mock_acp.py`：通过 `/start`，通过 A2A 入口，通过指向它自己的 `a2a:` 目标，以及通过第一份派给第二份，像派给另一台机器那样；几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
 
-The smoke test starts a real copy of `paihuo.py` and sends three tasks to `examples/mock_acp.py`: through `/start`, through the A2A server, and through an `a2a:` target that points to itself. It takes a few seconds. It runs in a temporary folder on a free port and leaves your own paihuo alone.
+The smoke test starts two real copies of `paihuo.py` and sends four tasks to `examples/mock_acp.py`: through `/start`, through the A2A server, through an `a2a:` target that points to itself, and through the first copy to the second, as if that were another machine. It takes a few seconds. It runs in temporary folders on free ports and leaves your own paihuo alone.
 
 ```bash
 python3 tests/smoke.py

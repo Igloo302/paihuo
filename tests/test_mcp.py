@@ -272,7 +272,7 @@ class McpTest(McpCalls, ServerCase):
     def test_wait_ends_before_the_usual_limit_of_a_client(self):
         asked = []
 
-        def wait(name, timeout_s):
+        def wait(name, timeout_s, _hop):
             asked.append((name, timeout_s))
             return 200, {"timed_out": True}
 
@@ -438,7 +438,7 @@ class McpTest(McpCalls, ServerCase):
         self.assertEqual(self.mcp_post(PING)[0], 200)
 
     def test_an_unexpected_error_keeps_the_other_answers(self):
-        def boom(_body):
+        def boom(_body, _hop):
             raise RuntimeError("private detail")
 
         self.mod.exec_start = boom

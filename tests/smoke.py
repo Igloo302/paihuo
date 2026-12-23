@@ -3,8 +3,9 @@
 
     python3 tests/smoke.py
 
-It runs a copy in a temporary folder on a free port, so a paihuo that is
-already running, its key and its sessions are not touched.
+It runs two copies in temporary folders on free ports, so a paihuo that is
+already running, its key and its sessions are not touched. The second one plays
+another machine: the first has it as the node "box".
 """
 
 import json
@@ -84,19 +85,46 @@ def round_trip(base, key, target):
     check("%s: /show returns its result" % target, ok, (status, reply))
 
 
+def other_machine(base, key, other, other_key):
+    """Send a task to the second paihuo through the first."""
+    status, reply = request(base + "/targets", key)
+    found = [row["id"] for row in json.loads(reply["stdout"])["targets"]]
+    # Each has the other in its config, but a question goes one step at most.
+    ok = "box/acp:mock" in found and not any("/first/" in name for name in found)
+    check("box: /targets lists its targets", ok, found)
+    ok = reply.get("nodes") == {"box": "ok"}
+    check("box: /targets says that it answers", ok, reply)
+
+    round_trip(base, key, "box/acp:mock")
+    status, reply = request(base + "/sessions", key)
+    rows = json.loads(reply["stdout"])["sessions"]
+    [row] = [row for row in rows if row.get("node") == "box"]
+    check("box: /sessions knows the task", row["mine"] is True, row)
+
+    status, reply = request(other + "/show?sid=" + row["sid"][len("box/") :], other_key)
+    check("box: the task ran there", status == 200, (status, reply))
+    status, reply = request(other + "/targets", key)
+    check("box: it has a key of its own", status == 401, (status, reply))
+
+
+def read_key(folder):
+    with open(os.path.join(folder, "api-key.txt")) as fh:
+        return fh.read().strip()
+
+
 def run(proc, folder, base):
     status, reply = wait_until_up(proc, base)
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
     counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 0, "gemini": 1}
+    counts["nodes"] = 1
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
     for path, body in (("/sessions", None), ("/start", {})):
         status = request(base + path, body=body)[0]
         check("%s without a key is 401" % path, status == 401, status)
 
-    with open(os.path.join(folder, "api-key.txt")) as fh:
-        key = fh.read().strip()
+    key = read_key(folder)
     status, reply = request(base + "/sessions", key)
     ok = status == 200 and reply.get("island") == "missing"
     check("/sessions works without Vibe Island", ok, (status, reply))
@@ -139,44 +167,72 @@ def run(proc, folder, base):
     ok = status == 200 and tool_names == ["targets", "start", "wait", "show", "send", "stop"]
     check("/mcp lists the six tools", ok, (status, reply))
 
+
+def stop(proc):
     proc.terminate()
     code = proc.wait(timeout=30)
     check("the server stops cleanly", code == 0, code)
 
 
+def write_config(folder, name, *rows):
+    with open(os.path.join(folder, name), "w") as fh:
+        json.dump(rows, fh)
+
+
+def copy_paihuo(folder):
+    os.mkdir(folder)
+    shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+    for bridge in ("grokbot_desktop.py", "gemini_web.py"):
+        src = os.path.join(ROOT, bridge)
+        if os.path.exists(src):
+            shutil.copy(src, folder)
+    shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(folder, "examples"))
+    write_config(folder, "acp-targets.json", MOCK)
+
+
+def launch(folder, port):
+    # An empty home folder: no Vibe Island, whatever this machine has.
+    env = dict(os.environ, HOME=folder, PAIHUO_PORT=str(port))
+    env.pop("PAIHUO_KEEP_DAYS", None)
+    env.pop("PAIHUO_FOLDERS", None)
+    # No program is there, and nothing answers on the port.
+    env.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
+    env.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
+    command = [sys.executable, os.path.join(folder, "paihuo.py")]
+    return subprocess.Popen(command, cwd=folder, env=env)
+
+
 def main():
-    with tempfile.TemporaryDirectory(prefix="paihuo-smoke-") as folder:
-        shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
-        for bridge in ("grokbot_desktop.py", "gemini_web.py"):
-            src = os.path.join(ROOT, bridge)
-            if os.path.exists(src):
-                shutil.copy(src, folder)
-        shutil.copytree(
-            os.path.join(ROOT, "examples"), os.path.join(folder, "examples")
-        )
-        with open(os.path.join(folder, "acp-targets.json"), "w") as fh:
-            json.dump([MOCK], fh)
-        port = free_port()
-        itself = "http://127.0.0.1:%d/a2a/acp:mock/" % port
-        with open(os.path.join(folder, "a2a-targets.json"), "w") as fh:
-            row = {"name": "self", "url": itself, "token_file": "api-key.txt"}
-            json.dump([row], fh)
-        # An empty home folder: no Vibe Island, whatever this machine has.
-        env = dict(os.environ, HOME=folder, PAIHUO_PORT=str(port))
-        env.pop("PAIHUO_KEEP_DAYS", None)
-        env.pop("PAIHUO_FOLDERS", None)
-        # No program is there, and nothing answers on the port.
-        env.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
-        env.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
-        proc = subprocess.Popen(
-            [sys.executable, os.path.join(folder, "paihuo.py")], cwd=folder, env=env
-        )
+    with tempfile.TemporaryDirectory(prefix="paihuo-smoke-") as root:
+        first, second = os.path.join(root, "first"), os.path.join(root, "second")
+        ports = free_port(), free_port()
+        base, other = ["http://127.0.0.1:%d" % port for port in ports]
+        for folder in (first, second):
+            copy_paihuo(folder)
+        itself = {"name": "self", "url": base + "/a2a/acp:mock/"}
+        write_config(first, "a2a-targets.json", dict(itself, token_file="api-key.txt"))
+        for folder, name, url, peer in (
+            (first, "box", other, second),
+            (second, "first", base, first),
+        ):
+            key_file = os.path.join(peer, "api-key.txt")
+            row = {"name": name, "url": url, "token_file": key_file}
+            write_config(folder, "nodes.json", row)
+        procs = []
         try:
-            run(proc, folder, "http://127.0.0.1:%d" % port)
+            procs.append(launch(first, ports[0]))
+            run(procs[0], first, base)
+            procs.append(launch(second, ports[1]))
+            status, reply = wait_until_up(procs[1], other)
+            check("a second server starts", status == 200, (status, reply))
+            other_machine(base, read_key(first), other, read_key(second))
+            for proc in procs:
+                stop(proc)
         finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
     print("smoke test passed")
 
 

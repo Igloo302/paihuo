@@ -6,6 +6,7 @@ paihuo.lock
 acp-targets.json
 cli-targets.json
 a2a-targets.json
+nodes.json
 logs/
 workspace/
 chrome-profile/
