@@ -12,7 +12,7 @@ from tests.harness import ServerCase, http_json, load_module
 
 class HttpTest(ServerCase):
     def test_health_needs_no_key_and_everything_else_does(self):
-        self.assertEqual(http_json(self.port, "GET", "/health"), (200, "ok"))
+        self.assertEqual(http_json(self.port, "GET", "/health")[0], 200)
         self.assertEqual(http_json(self.port, "GET", "/sessions")[0], 401)
         self.assertEqual(http_json(self.port, "POST", "/start", {})[0], 401)
 

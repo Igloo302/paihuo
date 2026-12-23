@@ -137,9 +137,9 @@ tailscale serve status
 tailscale serve --https=443 off
 ```
 
-Tailnet 内的调用仍要带 Bearer 密钥。
+Tailnet 内的调用仍要带 Bearer 密钥，只有 `/health` 不用：Tailnet 里的人都能看到版本号和目标数量。
 
-Callers on the tailnet still need the Bearer key.
+Callers on the tailnet still need the Bearer key, except for `/health`: anyone on the tailnet can see the version and the number of targets.
 
 ### 清理旧会话（可选 / optional）
 
@@ -165,7 +165,7 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 
 | 方法 | 路径 | 说明 / Notes |
 | --- | --- | --- |
-| GET | `/health` | 无鉴权，返回 `ok` / no auth, returns `ok` |
+| GET | `/health` | 无鉴权，返回版本号和各类目标的数量 / no auth, returns the version and the number of targets of each kind |
 | GET | `/sessions` | 会话列表，含 ACP 与 CLI / session list, including ACP and CLI |
 | GET | `/pending` | `attention` 非空的会话 / sessions with non-empty `attention` |
 | GET | `/usage` | Island `usage` |
@@ -181,6 +181,22 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | POST | `/archive` | `sid`；ACP / CLI 会结束进程并从列表隐藏，日志保留 / ACP and CLI: end the process, hide the session, keep its log |
 | POST | `/stop` | `sid`；ACP / CLI 会结束进程组，状态记为 `done`，已失败的保持 `failed` / ACP and CLI: end the process group; the session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；ACP / CLI 会话返回 400 |
+
+`/health` 返回的 JSON：
+
+The JSON that `/health` returns:
+
+```json
+{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1}, "island": "ok"}
+```
+
+`targets` 只有数量，名字要带密钥查 `/targets`。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
+
+`targets` holds only counts; the names are in `/targets`, which needs the key. The last field, `island`, is the state of Island: `ok`, `missing` (not installed) or `error` (it failed, or gave no answer within 5 seconds). In the last two cases its count is `null`.
+
+Island 的结果保留 30 秒，之后的下一次请求会重新查询，最多等 5 秒；查询期间，其他请求可能拿到最多 1 分钟前的结果。ACP 和 CLI 的数量每次都从配置文件读取，文件有问题时记为 0。
+
+The answer from Island is kept for 30 seconds. The next request after that asks again and may take up to 5 seconds; meanwhile other requests may get an answer up to 1 minute old. The ACP and CLI counts are read from the config files each time; a broken file counts as 0.
 
 `report: true` 时会在任务末尾追加：做完最后一行输出 `RESULT: <一句话结论>`，失败输出 `RESULT: FAIL <原因>`。
 

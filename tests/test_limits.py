@@ -136,7 +136,10 @@ class PortTest(unittest.TestCase):
 
     def boot(self, value):
         """Start with PAIHUO_PORT=value. Returns (process, first stderr line)."""
-        code = "import paihuo; paihuo.PORT = %d; paihuo.main()" % free_port()
+        code = (
+            "import paihuo; paihuo.PORT = %d; "
+            "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % free_port()
+        )
         proc = subprocess.Popen(
             [sys.executable, "-c", code],
             cwd=self.dir,
@@ -159,7 +162,7 @@ class PortTest(unittest.TestCase):
         port = free_port()
         _proc, line = self.boot(str(port))
         self.assertEqual(line, "paihuo listening on http://127.0.0.1:%d\n" % port)
-        self.assertEqual(http_json(port, "GET", "/health"), (200, "ok"))
+        self.assertEqual(http_json(port, "GET", "/health")[0], 200)
 
     def test_a_port_in_use_stops_the_start_with_one_line(self):
         with socket.socket() as sock:
