@@ -84,8 +84,7 @@ class RowTest(SessionsCase):
             {"sid": "isl-000002"},
         )
         self.mod.record_dispatch("isl-000001", "claude-code", None)
-        folder = os.path.join(self.dir, "examples")
-        done = self.start("ok", folder=folder)
+        done = self.start("ok")
         failed, running = self.start("cli:fail"), self.start("cli:sleep")
         self.wait(done)
         self.wait(failed)
@@ -113,12 +112,13 @@ class RowTest(SessionsCase):
         self.assertEqual((other["kind"], other["result"]), ("island", None))
         entry = self.mod.load_registry()["sessions"][done]
         self.assertEqual(
-            {key: rows[done][key] for key in KEYS - {"duration_sec", "project"}},
+            {key: rows[done][key] for key in KEYS - {"duration_sec"}},
             {
                 "sid": done,
                 "agent": "acp:ok",
                 "activity": "waiting_for_input",
                 "attention": "",
+                "project": "workspace",
                 "preview": {"user": entry["preview"]},
                 "createdAt": entry["at"],
                 "mine": True,
