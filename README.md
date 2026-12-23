@@ -141,6 +141,20 @@ Tailnet 内的调用仍要带 Bearer 密钥。
 
 Callers on the tailnet still need the Bearer key.
 
+### 清理旧会话（可选 / optional）
+
+默认保留全部 ACP / CLI 会话记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的 ACP / CLI 会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md` 和 `logs/<sid>.stderr.log` 一并删除，无法恢复。最后活动取启动时间和两个日志文件修改时间中最晚的一个。
+
+By default every ACP and CLI session and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. ACP and CLI sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md` and `logs/<sid>.stderr.log` are deleted for good. Last activity is the start time or the last change of either log file, whichever is latest.
+
+```bash
+PAIHUO_KEEP_DAYS=30 python3 paihuo.py
+```
+
+用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。值不是整数天时，paihuo 报错并拒绝启动。运行中的会话、Island 会话和 `logs/` 里的其他文件不会被清理。清理之后，`/show`、`/wait` 查这个 `sid` 返回 404；`run` 里的会话全部清理后，`/wait?run=` 也返回 404。日志删不掉时，会话记录保留，下次再试。
+
+With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to start if the value is not a whole number of days. Running sessions, Island sessions and other files in `logs/` are never removed. Afterwards `/show` and `/wait` return 404 for that `sid`, and `/wait?run=` does too once every session of the run is gone. If a log cannot be deleted, the session stays listed and is tried again next time.
+
 ---
 
 ## API
