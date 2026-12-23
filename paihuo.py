@@ -63,6 +63,7 @@ ACP_LIVE = {}
 ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
 STOPPING = threading.Event()
+FAIL_STOPPED = "FAIL stopped"
 
 
 def resolve_acp_exec_path(value):
@@ -891,9 +892,14 @@ def extract_result_from_text(text):
 def result_from_log(entry):
     """Whether a RESULT: line in the log counts more than the stored result."""
     stored = str(entry.get("result") or "")
-    # An ACP turn can fail after its RESULT: line; an exit code cannot.
-    failed = stored.startswith("FAIL") and stored != "FAIL stopped"
-    return is_cli_entry(entry) or not failed
+    if not stored.startswith("FAIL"):
+        return True
+    if is_cli_entry(entry):
+        # A command may well succeed and still end with a line like "FAIL: 0".
+        ended = entry.get("activity") == "failed" or stored == FAIL_STOPPED
+        return stored == CLI_NO_EXTRACT or not ended
+    # An agent that is asked to stop may still give a RESULT: line.
+    return stored == FAIL_STOPPED
 
 
 def pick_permission_option(options, permission):
@@ -1498,7 +1504,8 @@ class AcpClient(object):
                 activity = "failed" if failed else "done"
                 self.stop_fields = {"activity": activity, "expired": True}
                 if busy:
-                    self.stop_fields["result"] = "FAIL " + (reason or "stopped")
+                    result = "FAIL " + reason if reason else FAIL_STOPPED
+                    self.stop_fields["result"] = result
         if busy:
             self._cancel()
         self.kill()
@@ -1759,6 +1766,8 @@ def archive_local(sid):
 
 CLI_TURN_HARD_SEC = 600
 CLI_MAX_CONCURRENT = 4
+CLI_RESULT_MAX = 300
+CLI_NO_EXTRACT = "FAIL extract"
 CLI_LIVE = {}
 CLI_LIVE_LOCK = threading.Lock()
 
@@ -1868,16 +1877,19 @@ def cli_target_rows():
 
 
 def fill_prompt_args(args, prompt):
+    # A CLI would read a prompt that begins with "-" as an option.
+    pad = " " if prompt.startswith("-") else ""
     filled = []
     saw = False
     for item in args:
         if "{prompt}" in item:
-            filled.append(item.replace("{prompt}", prompt))
+            text = item.replace("{prompt}", prompt)
+            filled.append(pad + text if item.startswith("{prompt}") else text)
             saw = True
         else:
             filled.append(item)
     if not saw:
-        filled.append(prompt)
+        filled.append(pad + prompt)
     return filled
 
 
@@ -1961,7 +1973,10 @@ def run_cli_job(sid, target, prompt, cwd):
 
 
 def run_cli_process(job, target, prompt, cwd):
-    """Run the command to its end. Returns (code, stdout, stderr, timed_out)."""
+    """Run the command to its end. Returns (code, stdout, stderr, timed_out).
+
+    The code is None, with the system error as stderr, if it cannot start.
+    """
     argv = [target["cmd"]] + fill_prompt_args(target["args"], prompt)
     timed_out = False
     try:
@@ -1978,7 +1993,7 @@ def run_cli_process(job, target, prompt, cwd):
                 shell=False,
             )
     except (OSError, ValueError) as exc:
-        return 1, "", str(exc), False
+        return None, "", str(exc), False
     try:
         out, err = proc.communicate(timeout=CLI_TURN_HARD_SEC)
     except subprocess.TimeoutExpired:
@@ -1996,12 +2011,29 @@ def run_cli_process(job, target, prompt, cwd):
     )
 
 
+def cli_failure(code, stdout, conclusion, stderr):
+    """One line that begins with FAIL, whatever the failed command printed."""
+    conclusion = conclusion or ""
+    result = extract_result_from_text(stdout) or ""
+    if not result.startswith("FAIL"):
+        # It said RESULT: before it failed; what it said last is the reason.
+        result = extract_result_from_text(conclusion)
+    text = " ".join((result or conclusion).split())
+    if not text.startswith("FAIL"):
+        last = extract_cli_conclusion(stderr, {"extract_kind": "last-line"})
+        reason = text or " ".join((last or "").split())
+        text = "FAIL cannot start" if code is None else "FAIL exit %s" % code
+        if reason:
+            text += ": " + reason
+    return text[:CLI_RESULT_MAX]
+
+
 def cli_outcome(job, target, code, stdout, stderr, timed_out):
     if job["stopped"]:
         reason = job["reason"]
         return {
             "activity": "failed" if reason else "done",
-            "result": "FAIL " + (reason or "stopped"),
+            "result": "FAIL " + reason if reason else FAIL_STOPPED,
         }
     if timed_out:
         return {
@@ -2015,12 +2047,12 @@ def cli_outcome(job, target, code, stdout, stderr, timed_out):
     if code != 0:
         return {
             "activity": "failed",
-            "result": conclusion or "FAIL exit %s" % code,
+            "result": cli_failure(code, stdout, conclusion, stderr),
             "preview": (stdout or stderr)[:80],
         }
     return {
         "activity": "failed" if conclusion is None else "done",
-        "result": "FAIL extract" if conclusion is None else conclusion,
+        "result": CLI_NO_EXTRACT if conclusion is None else conclusion,
         "preview": stdout[:80],
     }
 
