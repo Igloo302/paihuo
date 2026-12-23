@@ -1,0 +1,20 @@
+# Runtime secrets and local state
+api-key.txt
+registry.json
+registry.json.tmp
+acp-targets.json
+logs/
+*.log
+stdout.log
+stderr.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+
+# OS
+.DS_Store

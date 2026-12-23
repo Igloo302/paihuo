@@ -1,0 +1,20 @@
+[
+  {
+    "name": "mock",
+    "cmd": "python3",
+    "args": ["examples/mock_acp.py"],
+    "permission": "work"
+  },
+  {
+    "name": "claude-acp",
+    "cmd": "npx",
+    "args": ["-y", "@agentclientprotocol/claude-agent-acp"],
+    "permission": "work"
+  },
+  {
+    "name": "codex-acp",
+    "cmd": "npx",
+    "args": ["-y", "@agentclientprotocol/codex-acp"],
+    "permission": "readonly"
+  }
+]

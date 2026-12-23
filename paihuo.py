@@ -1,0 +1,1970 @@
+#!/usr/bin/env python3
+"""Minimal local HTTP wrapper around the Vibe Island CLI and ACP agents."""
+
+from __future__ import annotations
+
+import fcntl
+import hmac
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HOST = "127.0.0.1"
+PORT = 8977
+ISLAND = os.path.expanduser("~/.vibe-island/bin/island")
+TIMEOUT_SEC = 60
+MAX_CHARS = 6000
+SHOW_DEFAULT_LIMIT = 20
+WAIT_DEFAULT_SEC = 120
+WAIT_MAX_SEC = 600
+WAIT_POLL_SEC = 3
+WAIT_DONE = ("waiting_for_input", "done", "failed")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+KEY_PATH = os.path.join(BASE_DIR, "api-key.txt")
+REGISTRY_PATH = os.path.join(BASE_DIR, "registry.json")
+REPORT_SUFFIX = "做完最后一行输出 RESULT: <一句话结论>，失败输出 RESULT: FAIL <原因>。"
+RESULT_LINE = re.compile(r"^RESULT:\s*(.*)$")
+SHOW_EXTRACT_LIMIT = 50
+REGISTRY_THREAD_LOCK = threading.Lock()
+ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
+LOGS_DIR = os.path.join(BASE_DIR, "logs")
+ACP_LINE_MAX = 1_000_000
+ACP_TURN_MAX = 2_000_000
+ACP_TURN_HARD_SEC = 600
+ACP_TURN_SILENCE_SEC = 120
+ACP_IDLE_TTL_SEC = 15 * 60
+ACP_MAX_CONCURRENT = 4
+ACP_INIT_TIMEOUT_SEC = 30
+ACP_CANCEL_WAIT_SEC = 3
+ACP_LIVE = {}
+ACP_LIVE_LOCK = threading.Lock()
+ACP_REAPER_STARTED = False
+
+
+def resolve_acp_exec_path(value):
+    if not isinstance(value, str):
+        return value
+    raw = value.strip()
+    if not raw:
+        return raw
+    expanded = os.path.expanduser(raw)
+    if os.path.isabs(expanded):
+        return expanded
+    looks_like_path = (
+        raw.startswith((".", "~"))
+        or os.sep in raw
+        or (os.altsep and os.altsep in raw)
+        or raw.endswith((".py", ".js", ".mjs", ".cjs", ".sh"))
+    )
+    if looks_like_path and not raw.startswith("@"):
+        return os.path.abspath(os.path.join(BASE_DIR, expanded))
+    return raw
+
+
+def load_or_create_key():
+    if not os.path.exists(KEY_PATH):
+        key = secrets.token_urlsafe(32)
+        fd = os.open(KEY_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(key + "\n")
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+        os.chmod(KEY_PATH, 0o600)
+        return key
+    with open(KEY_PATH, "r") as fh:
+        key = fh.read().strip()
+    if not key:
+        raise RuntimeError("api-key.txt is empty")
+    return key
+
+
+API_KEY = load_or_create_key()
+
+
+def clip(text):
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        text = text.decode("utf-8", "replace")
+    if len(text) > MAX_CHARS:
+        return text[:MAX_CHARS]
+    return text
+
+
+def run_island(args, timeout=TIMEOUT_SEC, clip_output=True):
+    cmd = [ISLAND, "--json"] + list(args)
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=False,
+        )
+        stdout = proc.stdout or ""
+        stderr = proc.stderr or ""
+        if clip_output:
+            stdout = clip(stdout)
+            stderr = clip(stderr)
+        else:
+            stderr = clip(stderr)
+        return proc.returncode, stdout, stderr, False
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout or ""
+        if clip_output:
+            stdout = clip(stdout)
+        elif not isinstance(stdout, str):
+            stdout = stdout.decode("utf-8", "replace")
+        stderr = clip(exc.stderr) or ("island timed out after %ss" % timeout)
+        return 124, stdout, stderr, True
+    except OSError as exc:
+        return 127, "", clip(str(exc)), False
+
+
+def _agent_name(agent):
+    if isinstance(agent, dict):
+        name = agent.get("name")
+        return name if isinstance(name, str) else ""
+    if isinstance(agent, str):
+        return agent
+    return ""
+
+
+def _preview_user(preview):
+    user = ""
+    if isinstance(preview, dict):
+        raw = preview.get("user")
+        if isinstance(raw, str):
+            user = raw
+        elif raw is not None:
+            user = str(raw)
+    elif isinstance(preview, str):
+        user = preview
+    return user[:80]
+
+
+def parse_sessions_rows(stdout):
+    data = json.loads(stdout)
+    if isinstance(data, dict):
+        rows = data.get("sessions")
+    elif isinstance(data, list):
+        rows = data
+    else:
+        raise ValueError("unexpected sessions payload")
+    if not isinstance(rows, list):
+        raise ValueError("sessions is not a list")
+    return data, rows
+
+
+def utc_now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def truthy(value):
+    if value is True:
+        return True
+    if isinstance(value, str) and value.strip().lower() in ("1", "true", "yes"):
+        return True
+    return False
+
+
+def empty_registry():
+    return {"runs": {}, "sessions": {}}
+
+
+def _normalize_registry(data):
+    if not isinstance(data, dict):
+        return empty_registry()
+    runs = data.get("runs")
+    sessions = data.get("sessions")
+    if not isinstance(runs, dict):
+        runs = {}
+    if not isinstance(sessions, dict):
+        sessions = {}
+    return {"runs": runs, "sessions": sessions}
+
+
+def load_registry():
+    if not os.path.exists(REGISTRY_PATH):
+        return empty_registry()
+    with open(REGISTRY_PATH, "r") as fh:
+        try:
+            data = json.load(fh)
+        except json.JSONDecodeError:
+            return empty_registry()
+    return _normalize_registry(data)
+
+
+def save_registry(data):
+    payload = _normalize_registry(data)
+    tmp_path = REGISTRY_PATH + ".tmp"
+    with open(tmp_path, "w") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, REGISTRY_PATH)
+    os.chmod(REGISTRY_PATH, 0o600)
+
+
+def with_registry(mutator):
+    with REGISTRY_THREAD_LOCK:
+        fd = os.open(REGISTRY_PATH, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with os.fdopen(os.dup(fd), "r") as fh:
+                raw = fh.read()
+            if raw.strip():
+                try:
+                    data = _normalize_registry(json.loads(raw))
+                except json.JSONDecodeError:
+                    data = empty_registry()
+            else:
+                data = empty_registry()
+            result = mutator(data)
+            save_registry(data)
+            return result
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+
+
+def record_dispatch(sid, target, run, extra=None):
+    now = utc_now()
+
+    def mutate(data):
+        entry = {"target": target, "run": run, "at": now}
+        if isinstance(extra, dict):
+            entry.update(extra)
+        data["sessions"][sid] = entry
+        if run:
+            bucket = data["runs"].get(run)
+            if not isinstance(bucket, list):
+                bucket = []
+            bucket.append({"sid": sid, "at": now})
+            data["runs"][run] = bucket
+        return data["sessions"][sid]
+
+    return with_registry(mutate)
+
+
+def owned_sids():
+    data = load_registry()
+    sessions = data.get("sessions") or {}
+    return set(sid for sid in sessions if isinstance(sid, str) and sid)
+
+
+def run_sids(run):
+    data = load_registry()
+    bucket = (data.get("runs") or {}).get(run)
+    sids = []
+    seen = set()
+    if isinstance(bucket, list):
+        for item in bucket:
+            sid = None
+            if isinstance(item, dict):
+                sid = item.get("sid")
+            elif isinstance(item, str):
+                sid = item
+            if isinstance(sid, str) and sid and sid not in seen:
+                seen.add(sid)
+                sids.append(sid)
+    return sids
+
+
+def parse_start_sid(stdout):
+    text = stdout or ""
+    data = None
+    try:
+        data = json.loads(text)
+    except (ValueError, json.JSONDecodeError, TypeError):
+        data = None
+    candidates = []
+    if isinstance(data, dict):
+        candidates.append(data)
+        for key in ("session", "result", "started"):
+            nested = data.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested)
+    for obj in candidates:
+        for key in ("sid", "sessionId", "id"):
+            val = obj.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    match = re.search(r'"sid"\s*:\s*"([^"]+)"', text)
+    if match:
+        return match.group(1)
+    return None
+
+
+def extract_result_from_show(stdout):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected show payload")
+    items = data.get("items")
+    texts = []
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            for key in ("text", "summary"):
+                val = item.get(key)
+                if isinstance(val, str) and val.strip():
+                    texts.append(val)
+    markdown = data.get("markdown")
+    if isinstance(markdown, str) and markdown.strip():
+        texts.append(markdown)
+    found = None
+    for text in texts:
+        for line in text.splitlines():
+            match = RESULT_LINE.match(line.strip())
+            if match:
+                found = match.group(1)
+    return found
+
+
+def simplify_sessions_stdout(stdout):
+    data, rows = parse_sessions_rows(stdout)
+    owned = owned_sids()
+    simplified = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("session row is not an object")
+        sid = row.get("sid")
+        simplified.append(
+            {
+                "sid": sid,
+                "agent": _agent_name(row.get("agent")),
+                "activity": row.get("activity"),
+                "attention": row.get("attention"),
+                "project": row.get("project"),
+                "preview": {"user": _preview_user(row.get("preview"))},
+                "createdAt": row.get("createdAt"),
+                "mine": isinstance(sid, str) and sid in owned,
+            }
+        )
+    payload = {"sessions": simplified}
+    if isinstance(data, dict) and "v" in data:
+        payload["v"] = data["v"]
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def attention_nonempty(value):
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return value.strip() != ""
+    if isinstance(value, (list, tuple, dict, set)):
+        return len(value) > 0
+    return True
+
+
+def filter_pending_sessions_stdout(stdout):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected simplified sessions payload")
+    rows = data.get("sessions")
+    if not isinstance(rows, list):
+        raise ValueError("sessions is not a list")
+    data["sessions"] = [
+        row
+        for row in rows
+        if isinstance(row, dict) and attention_nonempty(row.get("attention"))
+    ]
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _id_label_choices(items):
+    out = []
+    if not isinstance(items, list):
+        return out
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        choice = {}
+        if "id" in item:
+            choice["id"] = item.get("id")
+        if "label" in item:
+            choice["label"] = item.get("label")
+        if choice:
+            out.append(choice)
+    return out
+
+
+def _target_models_efforts(target):
+    models = None
+    efforts = None
+    block = target.get("models")
+    if isinstance(block, dict):
+        if "models" in block:
+            models = _id_label_choices(block.get("models"))
+        if "efforts" in block:
+            efforts = _id_label_choices(block.get("efforts"))
+    controls = target.get("controls")
+    if isinstance(controls, dict):
+        if models is None:
+            model_ctrl = controls.get("model")
+            if isinstance(model_ctrl, dict) and "choices" in model_ctrl:
+                models = _id_label_choices(model_ctrl.get("choices"))
+        if efforts is None:
+            effort_ctrl = controls.get("effort")
+            if isinstance(effort_ctrl, dict) and "choices" in effort_ctrl:
+                efforts = _id_label_choices(effort_ctrl.get("choices"))
+    return models, efforts
+
+
+def simplify_targets_stdout(stdout):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected targets payload")
+    folders_out = []
+    folders = data.get("folders")
+    if isinstance(folders, list):
+        for folder in folders:
+            if not isinstance(folder, dict):
+                continue
+            item = {}
+            for key in ("id", "name", "hint"):
+                if key in folder:
+                    item[key] = folder.get(key)
+            if item:
+                folders_out.append(item)
+    targets = data.get("targets")
+    if not isinstance(targets, list):
+        raise ValueError("targets is not a list")
+    targets_out = []
+    for target in targets:
+        if not isinstance(target, dict):
+            raise ValueError("target row is not an object")
+        models, efforts = _target_models_efforts(target)
+        row = {
+            "id": target.get("id"),
+            "label": target.get("label"),
+            "agent": target.get("agent"),
+            "agentKey": target.get("agentKey"),
+            "folder": target.get("folder"),
+        }
+        if models is not None:
+            row["models"] = models
+        if efforts is not None:
+            row["efforts"] = efforts
+        targets_out.append(row)
+    payload = {"folders": folders_out, "targets": targets_out}
+    if "v" in data:
+        payload["v"] = data["v"]
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def lookup_island_session(sid):
+    code, stdout, stderr, timed_out = run_island(["sessions"], clip_output=False)
+    if timed_out:
+        return None, "timeout", stderr
+    if code != 0:
+        return None, "island", stderr or stdout
+    try:
+        _data, rows = parse_sessions_rows(stdout)
+    except (ValueError, json.JSONDecodeError, TypeError):
+        return None, "parse", stderr or "failed to parse sessions"
+    exact = None
+    prefix_hits = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        row_sid = row.get("sid")
+        if not isinstance(row_sid, str):
+            continue
+        if row_sid == sid:
+            exact = row
+            break
+        if len(sid) >= 6 and row_sid.startswith(sid):
+            prefix_hits.append(row)
+    row = exact
+    if row is None and len(prefix_hits) == 1:
+        row = prefix_hits[0]
+    if row is None:
+        return None, "missing", ""
+    return row, None, ""
+
+
+def lookup_session(sid):
+    acp_row = lookup_acp_session_row(sid)
+    if acp_row is not None:
+        return acp_row, None, ""
+    return lookup_island_session(sid)
+
+
+def slice_show_stdout(stdout, limit, offset):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected show payload")
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise ValueError("show items is not a list")
+    if offset:
+        items = items[:-offset] if offset < len(items) else []
+    if limit is not None and len(items) > limit:
+        items = items[-limit:]
+    data["items"] = items
+    return json.dumps(data, ensure_ascii=False)
+
+
+def json_bytes(payload):
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+def ensure_logs_dir():
+    if not os.path.isdir(LOGS_DIR):
+        os.makedirs(LOGS_DIR, 0o700)
+    try:
+        os.chmod(LOGS_DIR, 0o700)
+    except OSError:
+        pass
+
+
+def ensure_acp_targets_file():
+    if os.path.exists(ACP_TARGETS_PATH):
+        return
+    tmp_path = ACP_TARGETS_PATH + ".tmp"
+    with open(tmp_path, "w") as fh:
+        fh.write("[]\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, ACP_TARGETS_PATH)
+
+
+def load_acp_targets():
+    ensure_acp_targets_file()
+    try:
+        with open(ACP_TARGETS_PATH, "r") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError, json.JSONDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        cmd = item.get("cmd")
+        args = item.get("args")
+        permission = item.get("permission")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(cmd, str) or not cmd.strip():
+            continue
+        if args is None:
+            args = []
+        if not isinstance(args, list) or any(not isinstance(a, str) for a in args):
+            continue
+        if permission not in ("work", "readonly"):
+            continue
+        out.append(
+            {
+                "name": name.strip(),
+                "cmd": resolve_acp_exec_path(cmd.strip()),
+                "args": [resolve_acp_exec_path(a) for a in args],
+                "permission": permission,
+            }
+        )
+    return out
+
+
+def find_acp_target(name):
+    for item in load_acp_targets():
+        if item["name"] == name:
+            return item
+    return None
+
+
+def acp_target_rows():
+    rows = []
+    for item in load_acp_targets():
+        rows.append(
+            {
+                "id": "acp:" + item["name"],
+                "label": item["name"],
+                "agent": "acp",
+                "agentKey": "acp",
+                "folder": None,
+            }
+        )
+    return rows
+
+
+def merge_acp_targets_stdout(stdout):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected targets payload")
+    targets = data.get("targets")
+    if not isinstance(targets, list):
+        raise ValueError("targets is not a list")
+    targets.extend(acp_target_rows())
+    data["targets"] = targets
+    return json.dumps(data, ensure_ascii=False)
+
+
+def registry_session(sid):
+    data = load_registry()
+    sessions = data.get("sessions") or {}
+    entry = sessions.get(sid)
+    if isinstance(entry, dict):
+        return entry
+    return None
+
+
+def is_acp_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("kind") == "acp":
+        return True
+    target = entry.get("target")
+    return isinstance(target, str) and target.startswith("acp:")
+
+
+def resolve_acp_sid(sid):
+    data = load_registry()
+    sessions = data.get("sessions") or {}
+    if sid in sessions and is_acp_entry(sessions.get(sid)):
+        return sid
+    if len(sid) < 6:
+        return None
+    hits = []
+    for key, entry in sessions.items():
+        if isinstance(key, str) and key.startswith(sid) and is_acp_entry(entry):
+            hits.append(key)
+    if len(hits) == 1:
+        return hits[0]
+    return None
+
+
+def lookup_acp_session_row(sid):
+    real = resolve_acp_sid(sid)
+    if not real:
+        if isinstance(sid, str) and sid.startswith("acp-"):
+            entry = registry_session(sid)
+            if is_acp_entry(entry):
+                real = sid
+        if not real:
+            return None
+    entry = registry_session(real) or {}
+    live = None
+    with ACP_LIVE_LOCK:
+        live = ACP_LIVE.get(real)
+    activity = entry.get("activity") or "done"
+    if live is not None:
+        activity = live.activity or activity
+    preview = entry.get("preview") or ""
+    if not isinstance(preview, str):
+        preview = str(preview)
+    return {
+        "sid": real,
+        "agent": {"name": entry.get("target") or "acp"},
+        "activity": activity,
+        "attention": "",
+        "project": "",
+        "preview": {"user": preview[:80]},
+        "createdAt": entry.get("at"),
+        "mine": True,
+        "kind": "acp",
+        "expired": bool(entry.get("expired")),
+    }
+
+
+def acp_session_rows():
+    data = load_registry()
+    sessions = data.get("sessions") or {}
+    rows = []
+    for sid, entry in sessions.items():
+        if not isinstance(sid, str) or not is_acp_entry(entry):
+            continue
+        row = lookup_acp_session_row(sid)
+        if row:
+            rows.append(row)
+    return rows
+
+
+def merge_acp_sessions_stdout(stdout):
+    data = json.loads(stdout)
+    if not isinstance(data, dict):
+        raise ValueError("unexpected simplified sessions payload")
+    rows = data.get("sessions")
+    if not isinstance(rows, list):
+        raise ValueError("sessions is not a list")
+    seen = set()
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("sid"), str):
+            seen.add(row.get("sid"))
+    for row in acp_session_rows():
+        sid = row.get("sid")
+        if sid in seen:
+            continue
+        rows.append(
+            {
+                "sid": sid,
+                "agent": _agent_name(row.get("agent")),
+                "activity": row.get("activity"),
+                "attention": row.get("attention"),
+                "project": row.get("project"),
+                "preview": row.get("preview") or {"user": ""},
+                "createdAt": row.get("createdAt"),
+                "mine": True,
+            }
+        )
+    data["sessions"] = rows
+    return json.dumps(data, ensure_ascii=False)
+
+
+def update_registry_session(sid, fields):
+    def mutate(data):
+        entry = data["sessions"].get(sid)
+        if not isinstance(entry, dict):
+            entry = {}
+        entry.update(fields)
+        data["sessions"][sid] = entry
+        return entry
+
+    return with_registry(mutate)
+
+
+def acp_log_path(sid):
+    return os.path.join(LOGS_DIR, sid + ".md")
+
+
+def acp_stderr_path(sid):
+    return os.path.join(LOGS_DIR, sid + ".stderr.log")
+
+
+def read_acp_log(sid):
+    path = acp_log_path(sid)
+    if not os.path.exists(path):
+        return ""
+    with open(path, "r") as fh:
+        return fh.read()
+
+
+def extract_result_from_text(text):
+    found = None
+    if not isinstance(text, str):
+        return None
+    for line in text.splitlines():
+        match = RESULT_LINE.match(line.strip())
+        if match:
+            found = match.group(1)
+    return found
+
+
+def pick_permission_option(options, permission):
+    if permission == "work":
+        wanted = ("allow_once", "allow_always")
+    else:
+        wanted = ("reject_once", "reject_always")
+    if not isinstance(options, list):
+        return None
+    for kind in wanted:
+        for opt in options:
+            if not isinstance(opt, dict):
+                continue
+            if opt.get("kind") != kind:
+                continue
+            option_id = opt.get("optionId")
+            if isinstance(option_id, str) and option_id:
+                return option_id
+    return None
+
+
+def chunk_text(update):
+    if not isinstance(update, dict):
+        return ""
+    content = update.get("content")
+    if isinstance(content, dict):
+        text = content.get("text")
+        if isinstance(text, str):
+            return text
+        return ""
+    if isinstance(content, str):
+        return content
+    return ""
+
+
+class AcpClient(object):
+    def __init__(self, sid, target, cwd):
+        self.sid = sid
+        self.target = target
+        self.cwd = cwd
+        self.permission = target["permission"]
+        self.proc = None
+        self.acp_session_id = None
+        self.activity = "processing"
+        self.expired = False
+        self.cancelled = False
+        self.closed = False
+        self.next_id = 1
+        self.pending = {}
+        self.lock = threading.Lock()
+        self.write_lock = threading.Lock()
+        self.turn_lock = threading.Lock()
+        self.last_rx = time.monotonic()
+        self.last_active = time.monotonic()
+        self.turn_text = []
+        self.turn_bytes = 0
+        self.turn_truncated = False
+        self.reader = None
+        self.err_reader = None
+        self.stderr_fh = None
+
+    def start_process(self):
+        ensure_logs_dir()
+        self.stderr_fh = open(acp_stderr_path(self.sid), "ab")
+        cmd = [self.target["cmd"]] + list(self.target["args"])
+        self.proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=self.cwd,
+            start_new_session=True,
+            bufsize=0,
+        )
+        self.reader = threading.Thread(target=self._read_stdout, daemon=True)
+        self.err_reader = threading.Thread(target=self._read_stderr, daemon=True)
+        self.reader.start()
+        self.err_reader.start()
+
+    def _read_stderr(self):
+        try:
+            while True:
+                chunk = self.proc.stderr.read(4096)
+                if not chunk:
+                    break
+                if self.stderr_fh:
+                    self.stderr_fh.write(chunk)
+                    self.stderr_fh.flush()
+        except Exception:
+            pass
+
+    def _read_stdout(self):
+        buf = b""
+        try:
+            while True:
+                piece = self.proc.stdout.read(4096)
+                if not piece:
+                    break
+                buf += piece
+                while True:
+                    nl = buf.find(b"\n")
+                    if nl < 0:
+                        if len(buf) > ACP_LINE_MAX:
+                            buf = buf[:ACP_LINE_MAX]
+                        break
+                    line = buf[:nl]
+                    buf = buf[nl + 1 :]
+                    if len(line) > ACP_LINE_MAX:
+                        line = line[:ACP_LINE_MAX]
+                    self.last_rx = time.monotonic()
+                    self.last_active = time.monotonic()
+                    text = line.decode("utf-8", "replace").strip()
+                    if not text:
+                        continue
+                    try:
+                        msg = json.loads(text)
+                    except (ValueError, json.JSONDecodeError):
+                        continue
+                    if isinstance(msg, dict):
+                        self._dispatch(msg)
+        except Exception:
+            pass
+
+    def _dispatch(self, msg):
+        method = msg.get("method")
+        msg_id = msg.get("id")
+        if method and msg_id is not None:
+            self._handle_agent_request(msg)
+            return
+        if method:
+            self._handle_notification(msg)
+            return
+        if msg_id is not None:
+            with self.lock:
+                waiter = self.pending.get(msg_id)
+            if waiter is not None:
+                waiter["response"] = msg
+                waiter["event"].set()
+
+    def _handle_notification(self, msg):
+        if msg.get("method") != "session/update":
+            return
+        params = msg.get("params")
+        if not isinstance(params, dict):
+            return
+        update = params.get("update")
+        if not isinstance(update, dict):
+            return
+        if update.get("sessionUpdate") != "agent_message_chunk":
+            return
+        text = chunk_text(update)
+        if not text:
+            return
+        self._append_turn_text(text)
+
+    def _append_turn_text(self, text):
+        encoded = text.encode("utf-8")
+        with self.lock:
+            if self.turn_bytes >= ACP_TURN_MAX:
+                if not self.turn_truncated:
+                    self.turn_text.append("\n[truncated at 2MB]\n")
+                    self.turn_truncated = True
+                return
+            remain = ACP_TURN_MAX - self.turn_bytes
+            if len(encoded) > remain:
+                text = encoded[:remain].decode("utf-8", "ignore")
+                self.turn_truncated = True
+            self.turn_text.append(text)
+            self.turn_bytes += len(text.encode("utf-8"))
+            snapshot = "".join(self.turn_text)
+        self._write_log(snapshot)
+
+    def _write_log(self, text):
+        ensure_logs_dir()
+        path = acp_log_path(self.sid)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+
+    def _handle_agent_request(self, msg):
+        method = msg.get("method")
+        msg_id = msg.get("id")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method == "session/request_permission":
+            if self.cancelled:
+                result = {"outcome": {"outcome": "cancelled"}}
+            else:
+                option_id = pick_permission_option(
+                    params.get("options"), self.permission
+                )
+                if option_id is None:
+                    result = {"outcome": {"outcome": "cancelled"}}
+                else:
+                    result = {
+                        "outcome": {"outcome": "selected", "optionId": option_id}
+                    }
+            self._send({"jsonrpc": "2.0", "id": msg_id, "result": result})
+            return
+        self._send(
+            {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32601, "message": "method not found"},
+            }
+        )
+
+    def _send(self, obj):
+        raw = json.dumps(obj, ensure_ascii=False) + "\n"
+        data = raw.encode("utf-8")
+        with self.write_lock:
+            if not self.proc or not self.proc.stdin:
+                raise RuntimeError("acp process stdin closed")
+            self.proc.stdin.write(data)
+            self.proc.stdin.flush()
+
+    def request(self, method, params, timeout):
+        with self.lock:
+            msg_id = self.next_id
+            self.next_id += 1
+            waiter = {"event": threading.Event(), "response": None}
+            self.pending[msg_id] = waiter
+        try:
+            self._send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "method": method,
+                    "params": params,
+                }
+            )
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("%s timed out" % method)
+                if waiter["event"].wait(min(0.2, remaining)):
+                    break
+                if self.proc and self.proc.poll() is not None:
+                    raise RuntimeError("acp process exited")
+            resp = waiter["response"] or {}
+            if "error" in resp:
+                err = resp.get("error")
+                raise RuntimeError("acp error: %s" % err)
+            return resp.get("result")
+        finally:
+            with self.lock:
+                self.pending.pop(msg_id, None)
+
+    def notify(self, method, params):
+        self._send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def initialize_and_new(self):
+        self.request(
+            "initialize",
+            {
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": {"readTextFile": False, "writeTextFile": False},
+                    "terminal": False,
+                },
+                "clientInfo": {"name": "paihuo", "version": "1.0"},
+            },
+            ACP_INIT_TIMEOUT_SEC,
+        )
+        result = self.request(
+            "session/new",
+            {"cwd": self.cwd, "mcpServers": []},
+            ACP_INIT_TIMEOUT_SEC,
+        )
+        if not isinstance(result, dict) or not isinstance(result.get("sessionId"), str):
+            raise RuntimeError("session/new missing sessionId")
+        self.acp_session_id = result.get("sessionId")
+
+    def run_prompt(self, text):
+        with self.turn_lock:
+            self.cancelled = False
+            self.activity = "processing"
+            self.last_active = time.monotonic()
+            update_registry_session(
+                self.sid, {"activity": "processing", "expired": False}
+            )
+            with self.lock:
+                self.turn_text = []
+                self.turn_bytes = 0
+                self.turn_truncated = False
+            self._write_log("")
+            try:
+                result = self._prompt_with_timeouts(text)
+                stop = ""
+                if isinstance(result, dict):
+                    stop = result.get("stopReason") or ""
+                log_text = read_acp_log(self.sid)
+                conclusion = extract_result_from_text(log_text)
+                fields = {
+                    "activity": "waiting_for_input",
+                    "preview": (log_text or "")[:80],
+                }
+                if conclusion is not None:
+                    fields["result"] = conclusion
+                if stop == "cancelled":
+                    fields["activity"] = "done"
+                self.activity = fields["activity"]
+                update_registry_session(self.sid, fields)
+            except Exception as exc:
+                self.activity = "failed"
+                update_registry_session(
+                    self.sid,
+                    {
+                        "activity": "failed",
+                        "result": "FAIL %s" % clip(str(exc)),
+                        "expired": True,
+                    },
+                )
+                self._cancel_then_kill()
+                drop_live_acp(self.sid)
+            finally:
+                self.last_active = time.monotonic()
+
+    def _prompt_with_timeouts(self, text):
+        with self.lock:
+            msg_id = self.next_id
+            self.next_id += 1
+            waiter = {"event": threading.Event(), "response": None}
+            self.pending[msg_id] = waiter
+        self.last_rx = time.monotonic()
+        start = time.monotonic()
+        try:
+            self._send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "method": "session/prompt",
+                    "params": {
+                        "sessionId": self.acp_session_id,
+                        "prompt": [{"type": "text", "text": text}],
+                    },
+                }
+            )
+            while True:
+                if waiter["event"].wait(0.2):
+                    break
+                now = time.monotonic()
+                if now - start >= ACP_TURN_HARD_SEC:
+                    raise TimeoutError("acp turn hard timeout")
+                if now - self.last_rx >= ACP_TURN_SILENCE_SEC:
+                    raise TimeoutError("acp turn silence timeout")
+                if self.proc and self.proc.poll() is not None:
+                    raise RuntimeError("acp process exited")
+            resp = waiter["response"] or {}
+            if "error" in resp:
+                raise RuntimeError("acp error: %s" % resp.get("error"))
+            return resp.get("result")
+        except Exception:
+            self._cancel_then_kill()
+            raise
+        finally:
+            with self.lock:
+                self.pending.pop(msg_id, None)
+
+    def _cancel_then_kill(self):
+        self.cancelled = True
+        try:
+            if self.acp_session_id and self.proc and self.proc.poll() is None:
+                self.notify("session/cancel", {"sessionId": self.acp_session_id})
+        except Exception:
+            pass
+        deadline = time.monotonic() + ACP_CANCEL_WAIT_SEC
+        while time.monotonic() < deadline:
+            if self.proc is None or self.proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        self.kill()
+
+    def kill(self):
+        self.closed = True
+        proc = self.proc
+        if proc is None:
+            return
+        pid = proc.pid
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            if self.stderr_fh:
+                self.stderr_fh.close()
+        except Exception:
+            pass
+        self.stderr_fh = None
+
+    def stop(self):
+        self.activity = "done"
+        update_registry_session(self.sid, {"activity": "done"})
+        self._cancel_then_kill()
+
+
+def acp_live_count():
+    with ACP_LIVE_LOCK:
+        return len(ACP_LIVE)
+
+
+def get_live_acp(sid):
+    real = resolve_acp_sid(sid) or sid
+    with ACP_LIVE_LOCK:
+        return ACP_LIVE.get(real), real
+
+
+def drop_live_acp(sid):
+    with ACP_LIVE_LOCK:
+        ACP_LIVE.pop(sid, None)
+
+
+def reap_acp_idle():
+    now = time.monotonic()
+    victims = []
+    with ACP_LIVE_LOCK:
+        for sid, client in list(ACP_LIVE.items()):
+            if client.activity == "processing":
+                continue
+            if now - client.last_active >= ACP_IDLE_TTL_SEC:
+                victims.append((sid, client))
+        for sid, _client in victims:
+            ACP_LIVE.pop(sid, None)
+    for sid, client in victims:
+        try:
+            client.kill()
+        except Exception:
+            pass
+        try:
+            update_registry_session(sid, {"expired": True, "activity": "done"})
+        except OSError:
+            pass
+
+
+def acp_reaper_loop():
+    while True:
+        time.sleep(15)
+        try:
+            reap_acp_idle()
+        except Exception:
+            pass
+
+
+def start_acp_reaper():
+    global ACP_REAPER_STARTED
+    if ACP_REAPER_STARTED:
+        return
+    ACP_REAPER_STARTED = True
+    thread = threading.Thread(target=acp_reaper_loop, daemon=True)
+    thread.start()
+
+
+def start_acp_session(name, text, run, folder):
+    target = find_acp_target(name)
+    if target is None:
+        return 400, {"error": "unknown acp target"}
+    if acp_live_count() >= ACP_MAX_CONCURRENT:
+        return 429, {"error": "acp concurrency limit"}
+    cwd = BASE_DIR
+    if isinstance(folder, str) and folder.strip():
+        cwd = os.path.abspath(os.path.expanduser(folder.strip()))
+        if not os.path.isdir(cwd):
+            return 400, {"error": "folder must be an existing directory"}
+    sid = "acp-" + str(uuid.uuid4())
+    client = AcpClient(sid, target, cwd)
+    try:
+        client.start_process()
+        client.initialize_and_new()
+    except Exception as exc:
+        try:
+            client.kill()
+        except Exception:
+            pass
+        return 502, {
+            "error": "acp start failed",
+            "stderr": clip(str(exc)),
+            "exit_code": 1,
+            "stdout": "",
+        }
+    extra = {
+        "kind": "acp",
+        "activity": "processing",
+        "result": "",
+        "preview": text[:80],
+        "expired": False,
+        "permission": target["permission"],
+    }
+    record_dispatch(sid, "acp:" + name, run, extra=extra)
+    with ACP_LIVE_LOCK:
+        ACP_LIVE[sid] = client
+    worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
+    worker.start()
+    payload = {
+        "exit_code": 0,
+        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
+        "stderr": "",
+        "sid": sid,
+    }
+    if run:
+        payload["run"] = run
+    return 200, payload
+
+
+def acp_show_stdout(sid, limit, offset):
+    real = resolve_acp_sid(sid)
+    if not real:
+        return None
+    text = read_acp_log(real)
+    items = []
+    if text:
+        for line in text.splitlines():
+            items.append({"text": line})
+        if not items:
+            items.append({"text": text})
+    if offset:
+        items = items[:-offset] if offset < len(items) else []
+    use_limit = limit if limit is not None else None
+    if use_limit is not None and len(items) > use_limit:
+        items = items[-use_limit:]
+    payload = {"sid": real, "markdown": text, "items": items}
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def acp_send(sid, text):
+    client, real = get_live_acp(sid)
+    entry = registry_session(real) if real else None
+    if not is_acp_entry(entry) and client is None:
+        return None
+    if client is None or (isinstance(entry, dict) and entry.get("expired")):
+        return 410, {"error": "acp session expired"}
+    if client.proc is None or client.proc.poll() is not None:
+        return 410, {"error": "acp session expired"}
+    if client.activity == "processing":
+        return 409, {"error": "acp turn in progress"}
+    worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
+    worker.start()
+    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+
+
+def acp_stop(sid):
+    client, real = get_live_acp(sid)
+    entry = registry_session(real) if real else None
+    if client is None and not is_acp_entry(entry):
+        return None
+    if client is not None:
+        client.stop()
+        drop_live_acp(real)
+    else:
+        update_registry_session(real, {"activity": "done"})
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "paihuo/1.0"
+    sys_version = ""
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def _send(self, status, body, content_type):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_json(self, status, payload):
+        self._send(status, json_bytes(payload), "application/json; charset=utf-8")
+
+    def _unauthorized(self):
+        self._send_json(401, {"error": "unauthorized"})
+
+    def _authorized(self):
+        header = self.headers.get("Authorization") or ""
+        if not header.startswith("Bearer "):
+            return False
+        token = header[7:].strip()
+        if not token:
+            return False
+        return hmac.compare_digest(token, API_KEY)
+
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0:
+            return {}
+        if length > 1_000_000:
+            raise ValueError("body too large")
+        raw = self.rfile.read(length)
+        if not raw:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON object required")
+        return data
+
+    def _island_response(self, args, timeout=TIMEOUT_SEC):
+        code, stdout, stderr, timed_out = run_island(args, timeout=timeout)
+        payload = {"exit_code": code, "stdout": stdout, "stderr": stderr}
+        if timed_out:
+            payload["error"] = "timeout"
+            self._send_json(504, payload)
+            return
+        self._send_json(200, payload)
+
+    def _start_response(self, args, target, run):
+        code, stdout, stderr, timed_out = run_island(args, clip_output=False)
+        payload = {
+            "exit_code": code,
+            "stdout": clip(stdout),
+            "stderr": clip(stderr),
+        }
+        if timed_out:
+            payload["error"] = "timeout"
+            self._send_json(504, payload)
+            return
+        sid = parse_start_sid(stdout) if code == 0 else None
+        if sid:
+            try:
+                record_dispatch(sid, target, run)
+                payload["sid"] = sid
+                if run:
+                    payload["run"] = run
+            except OSError as exc:
+                payload["registry_error"] = clip(str(exc))
+        self._send_json(200, payload)
+
+    def _sessions_response(self):
+        code, stdout, stderr, timed_out = run_island(["sessions"], clip_output=False)
+        if timed_out:
+            self._send_json(
+                504,
+                {
+                    "exit_code": code,
+                    "stdout": clip(stdout),
+                    "stderr": stderr,
+                    "error": "timeout",
+                },
+            )
+            return
+        try:
+            stdout = merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
+        except (ValueError, json.JSONDecodeError, TypeError):
+            stdout = clip(stdout)
+        self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
+
+    def _pending_response(self):
+        code, stdout, stderr, timed_out = run_island(["sessions"], clip_output=False)
+        if timed_out:
+            self._send_json(
+                504,
+                {
+                    "exit_code": code,
+                    "stdout": clip(stdout),
+                    "stderr": stderr,
+                    "error": "timeout",
+                },
+            )
+            return
+        try:
+            stdout = filter_pending_sessions_stdout(
+                merge_acp_sessions_stdout(simplify_sessions_stdout(stdout))
+            )
+        except (ValueError, json.JSONDecodeError, TypeError):
+            stdout = clip(stdout)
+        self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
+
+    def _targets_response(self):
+        code, stdout, stderr, timed_out = run_island(
+            ["start", "--list"], clip_output=False
+        )
+        if timed_out:
+            self._send_json(
+                504,
+                {
+                    "exit_code": code,
+                    "stdout": clip(stdout),
+                    "stderr": stderr,
+                    "error": "timeout",
+                },
+            )
+            return
+        try:
+            stdout = merge_acp_targets_stdout(simplify_targets_stdout(stdout))
+        except (ValueError, json.JSONDecodeError, TypeError):
+            stdout = clip(stdout)
+        self._send_json(200, {"exit_code": code, "stdout": stdout, "stderr": stderr})
+
+    def _show_extract_result(self, sid):
+        acp_sid = resolve_acp_sid(sid)
+        if acp_sid:
+            text = read_acp_log(acp_sid)
+            found = extract_result_from_text(text)
+            if found is None:
+                entry = registry_session(acp_sid) or {}
+                stored = entry.get("result")
+                if isinstance(stored, str) and stored:
+                    found = stored
+            self._send_json(
+                200,
+                {
+                    "exit_code": 0,
+                    "found": found is not None,
+                    "result": found if found is not None else "",
+                    "stderr": "",
+                },
+            )
+            return
+        code, stdout, stderr, timed_out = run_island(
+            ["show", sid, "--limit", str(SHOW_EXTRACT_LIMIT)],
+            clip_output=False,
+        )
+        if timed_out:
+            self._send_json(
+                504,
+                {
+                    "exit_code": code,
+                    "stdout": "",
+                    "stderr": stderr,
+                    "error": "timeout",
+                    "found": False,
+                    "result": "",
+                },
+            )
+            return
+        found = None
+        if code == 0:
+            try:
+                found = extract_result_from_show(stdout)
+            except (ValueError, json.JSONDecodeError, TypeError, KeyError):
+                found = None
+        self._send_json(
+            200,
+            {
+                "exit_code": code,
+                "found": found is not None,
+                "result": found if found is not None else "",
+                "stderr": clip(stderr),
+            },
+        )
+
+    def _show_response(self, sid, limit, offset):
+        acp_stdout = acp_show_stdout(sid, limit, offset)
+        if acp_stdout is not None:
+            self._send_json(
+                200,
+                {"exit_code": 0, "stdout": clip(acp_stdout), "stderr": ""},
+            )
+            return
+        fetch_limit = limit + offset
+        code, stdout, stderr, timed_out = run_island(
+            ["show", sid, "--limit", str(fetch_limit)],
+            clip_output=False,
+        )
+        if timed_out:
+            self._send_json(
+                504,
+                {
+                    "exit_code": code,
+                    "stdout": clip(stdout),
+                    "stderr": stderr,
+                    "error": "timeout",
+                },
+            )
+            return
+        if code == 0:
+            try:
+                stdout = slice_show_stdout(stdout, limit, offset)
+            except (ValueError, json.JSONDecodeError, TypeError, KeyError):
+                pass
+        self._send_json(
+            200,
+            {"exit_code": code, "stdout": clip(stdout), "stderr": clip(stderr)},
+        )
+
+    def _wait_response(self, sid, timeout_s):
+        deadline = time.monotonic() + timeout_s
+        last_sid = sid
+        last_activity = None
+        while True:
+            row, err, detail = lookup_session(sid)
+            if err == "missing":
+                self._send_json(404, {"error": "sid not found"})
+                return
+            if err == "timeout":
+                self._send_json(504, {"error": "timeout", "stderr": detail})
+                return
+            if err:
+                self._send_json(502, {"error": "sessions failed", "stderr": clip(detail)})
+                return
+            last_sid = row.get("sid") or sid
+            last_activity = row.get("activity")
+            if last_activity in WAIT_DONE:
+                self._send_json(
+                    200,
+                    {
+                        "sid": last_sid,
+                        "activity": last_activity,
+                        "timed_out": False,
+                    },
+                )
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._send_json(
+                    200,
+                    {
+                        "sid": last_sid,
+                        "activity": last_activity,
+                        "timed_out": True,
+                    },
+                )
+                return
+            time.sleep(min(WAIT_POLL_SEC, remaining))
+
+    def _wait_run_response(self, run, timeout_s):
+        sids = run_sids(run)
+        if not sids:
+            self._send_json(
+                200,
+                {"run": run, "sessions": [], "timed_out": False},
+            )
+            return
+        deadline = time.monotonic() + timeout_s
+        last_rows = [{"sid": sid, "activity": None} for sid in sids]
+        acp_only = all(resolve_acp_sid(sid) for sid in sids)
+        while True:
+            rows = []
+            if not acp_only:
+                code, stdout, stderr, timed_out = run_island(
+                    ["sessions"], clip_output=False
+                )
+                if timed_out:
+                    self._send_json(504, {"error": "timeout", "stderr": stderr})
+                    return
+                if code != 0:
+                    self._send_json(
+                        502,
+                        {"error": "sessions failed", "stderr": clip(stderr or stdout)},
+                    )
+                    return
+                try:
+                    _data, rows = parse_sessions_rows(stdout)
+                except (ValueError, json.JSONDecodeError, TypeError):
+                    self._send_json(
+                        502,
+                        {
+                            "error": "sessions failed",
+                            "stderr": "failed to parse sessions",
+                        },
+                    )
+                    return
+            by_sid = {}
+            for row in rows:
+                if isinstance(row, dict) and isinstance(row.get("sid"), str):
+                    by_sid[row.get("sid")] = row
+            for row in acp_session_rows():
+                if isinstance(row, dict) and isinstance(row.get("sid"), str):
+                    by_sid[row.get("sid")] = row
+            last_rows = []
+            all_done = True
+            for sid in sids:
+                row = by_sid.get(sid)
+                activity = row.get("activity") if isinstance(row, dict) else None
+                last_rows.append({"sid": sid, "activity": activity})
+                if activity not in WAIT_DONE:
+                    all_done = False
+            if all_done:
+                self._send_json(
+                    200,
+                    {"run": run, "sessions": last_rows, "timed_out": False},
+                )
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._send_json(
+                    200,
+                    {"run": run, "sessions": last_rows, "timed_out": True},
+                )
+                return
+            time.sleep(min(WAIT_POLL_SEC, remaining))
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
+
+        if path == "/health":
+            self._send(200, "ok", "text/plain; charset=utf-8")
+            return
+
+        if not self._authorized():
+            self._unauthorized()
+            return
+
+        if path == "/sessions":
+            self._sessions_response()
+            return
+        if path == "/pending":
+            self._pending_response()
+            return
+        if path == "/usage":
+            self._island_response(["usage"])
+            return
+        if path == "/earlier":
+            limit_raw = (qs.get("limit") or [""])[0].strip()
+            if not limit_raw:
+                limit = 20
+            elif not limit_raw.isdigit():
+                self._send_json(400, {"error": "limit must be an integer"})
+                return
+            else:
+                limit = int(limit_raw)
+                if limit < 1:
+                    self._send_json(400, {"error": "limit must be >= 1"})
+                    return
+                if limit > 50:
+                    limit = 50
+            self._island_response(["earlier", "--limit", str(limit)])
+            return
+        if path == "/find":
+            query = (qs.get("q") or [""])[0]
+            if not query.strip():
+                self._send_json(400, {"error": "q required"})
+                return
+            timeout_raw = (qs.get("timeout") or [""])[0].strip()
+            if not timeout_raw:
+                timeout_s = 30
+            elif not timeout_raw.isdigit():
+                self._send_json(400, {"error": "timeout must be an integer"})
+                return
+            else:
+                timeout_s = int(timeout_raw)
+                if timeout_s < 1:
+                    self._send_json(400, {"error": "timeout must be >= 1"})
+                    return
+            self._island_response(
+                ["find", query, "--timeout", str(timeout_s)],
+                timeout=max(TIMEOUT_SEC, timeout_s + 5),
+            )
+            return
+        if path == "/wait":
+            sid = (qs.get("sid") or [""])[0].strip()
+            run = (qs.get("run") or [""])[0].strip()
+            if not sid and not run:
+                self._send_json(400, {"error": "sid or run required"})
+                return
+            timeout_raw = (qs.get("timeout") or [""])[0].strip()
+            if not timeout_raw:
+                timeout_s = WAIT_DEFAULT_SEC
+            elif not timeout_raw.isdigit():
+                self._send_json(400, {"error": "timeout must be an integer"})
+                return
+            else:
+                timeout_s = int(timeout_raw)
+                if timeout_s < 1:
+                    self._send_json(400, {"error": "timeout must be >= 1"})
+                    return
+                if timeout_s > WAIT_MAX_SEC:
+                    timeout_s = WAIT_MAX_SEC
+            if run:
+                self._wait_run_response(run, timeout_s)
+                return
+            self._wait_response(sid, timeout_s)
+            return
+        if path == "/targets":
+            self._targets_response()
+            return
+        if path == "/show":
+            sid = (qs.get("sid") or [""])[0].strip()
+            if not sid:
+                self._send_json(400, {"error": "sid required"})
+                return
+            limit_raw = (qs.get("limit") or [""])[0].strip()
+            offset_raw = (qs.get("offset") or [""])[0].strip()
+            limit = None
+            offset = 0
+            if limit_raw:
+                if not limit_raw.isdigit():
+                    self._send_json(400, {"error": "limit must be an integer"})
+                    return
+                limit = int(limit_raw)
+            if offset_raw:
+                if not offset_raw.isdigit():
+                    self._send_json(400, {"error": "offset must be an integer"})
+                    return
+                offset = int(offset_raw)
+            extract = (qs.get("extract") or [""])[0].strip()
+            if extract:
+                if extract != "result":
+                    self._send_json(400, {"error": "extract must be result"})
+                    return
+                self._show_extract_result(sid)
+                return
+            if offset:
+                self._show_response(
+                    sid,
+                    limit if limit is not None else SHOW_DEFAULT_LIMIT,
+                    offset,
+                )
+                return
+            if resolve_acp_sid(sid):
+                self._show_response(
+                    sid,
+                    limit if limit is not None else SHOW_DEFAULT_LIMIT,
+                    0,
+                )
+                return
+            args = ["show", sid]
+            if limit is not None:
+                args.extend(["--limit", str(limit)])
+            self._island_response(args)
+            return
+        if path == "/tasks":
+            args = ["tasks"]
+            pending = (qs.get("pending") or [""])[0].strip()
+            if pending in ("1", "true", "yes"):
+                args.append("--pending")
+            self._island_response(args)
+            return
+        if path == "/inbox":
+            args = ["inbox"]
+            limit = (qs.get("limit") or [""])[0].strip()
+            if limit:
+                if not limit.isdigit():
+                    self._send_json(400, {"error": "limit must be an integer"})
+                    return
+                args.extend(["--limit", limit])
+            self._island_response(args)
+            return
+
+        self._send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if not self._authorized():
+            self._unauthorized()
+            return
+
+        try:
+            body = self._read_json()
+        except (ValueError, json.JSONDecodeError):
+            self._send_json(400, {"error": "invalid json"})
+            return
+
+        if path == "/start":
+            target = body.get("target")
+            text = body.get("text")
+            if not isinstance(target, str) or not target.strip():
+                self._send_json(400, {"error": "target required"})
+                return
+            if not isinstance(text, str) or text == "":
+                self._send_json(400, {"error": "text required"})
+                return
+            report = body.get("report")
+            if report is not None and not isinstance(report, (bool, str, int)):
+                self._send_json(400, {"error": "report must be a boolean"})
+                return
+            run = body.get("run")
+            if run is not None:
+                if not isinstance(run, str) or not run.strip():
+                    self._send_json(400, {"error": "run must be a string"})
+                    return
+                run = run.strip()
+            if truthy(report):
+                text = text.rstrip() + "\n\n" + REPORT_SUFFIX
+            target = target.strip()
+            folder = body.get("folder")
+            model = body.get("model")
+            effort = body.get("effort")
+            if folder is not None:
+                if not isinstance(folder, str) or not folder:
+                    self._send_json(400, {"error": "folder must be a string"})
+                    return
+            if model is not None:
+                if not isinstance(model, str) or not model:
+                    self._send_json(400, {"error": "model must be a string"})
+                    return
+            if effort is not None:
+                if not isinstance(effort, str) or not effort:
+                    self._send_json(400, {"error": "effort must be a string"})
+                    return
+            if target.startswith("acp:"):
+                status, payload = start_acp_session(
+                    target[4:], text, run, folder
+                )
+                self._send_json(status, payload)
+                return
+            args = ["start", target, text]
+            if folder is not None:
+                args.extend(["--folder", folder])
+            if model is not None:
+                args.extend(["--model", model])
+            if effort is not None:
+                args.extend(["--effort", effort])
+            self._start_response(args, target, run)
+            return
+
+        if path == "/send":
+            sid = body.get("sid")
+            text = body.get("text")
+            if not isinstance(sid, str) or not sid.strip():
+                self._send_json(400, {"error": "sid required"})
+                return
+            if not isinstance(text, str) or text == "":
+                self._send_json(400, {"error": "text required"})
+                return
+            acp_result = acp_send(sid.strip(), text)
+            if acp_result is not None:
+                status, payload = acp_result
+                self._send_json(status, payload)
+                return
+            args = ["send", sid, text]
+            if body.get("steer"):
+                args.append("--steer")
+            self._island_response(args)
+            return
+
+        if path == "/archive":
+            sid = body.get("sid")
+            if not isinstance(sid, str) or not sid.strip():
+                self._send_json(400, {"error": "sid required"})
+                return
+            self._island_response(["archive", sid.strip()])
+            return
+
+        if path in ("/stop", "/resume", "/restart"):
+            sid = body.get("sid")
+            if not isinstance(sid, str) or not sid.strip():
+                self._send_json(400, {"error": "sid required"})
+                return
+            if path == "/stop":
+                acp_result = acp_stop(sid.strip())
+                if acp_result is not None:
+                    status, payload = acp_result
+                    self._send_json(status, payload)
+                    return
+            elif resolve_acp_sid(sid.strip()):
+                self._send_json(400, {"error": "acp session cannot resume or restart"})
+                return
+            self._island_response([path[1:], sid.strip()])
+            return
+
+        self._send_json(404, {"error": "not found"})
+
+    def do_PUT(self):
+        self._method_not_allowed()
+
+    def do_DELETE(self):
+        self._method_not_allowed()
+
+    def do_PATCH(self):
+        self._method_not_allowed()
+
+    def _method_not_allowed(self):
+        if urlparse(self.path).path != "/health" and not self._authorized():
+            self._unauthorized()
+            return
+        self._send_json(405, {"error": "method not allowed"})
+
+
+def main():
+    ensure_logs_dir()
+    ensure_acp_targets_file()
+    start_acp_reaper()
+    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, PORT))
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
