@@ -330,8 +330,27 @@ def _create_tab_http(port, url):
     return None
 
 
+def _find_tab(pages, id_key, target_id, tab_url):
+    """The tab of this conversation. Any other one may hold the user's own work."""
+    for page in pages:
+        if target_id and page.get(id_key) == target_id:
+            return page
+    # The bare start page is no conversation, so its address identifies no tab.
+    if tab_url and tab_url.rstrip("/") != GEMINI_URL.rstrip("/"):
+        for page in pages:
+            if page.get("url") == tab_url:
+                return page
+    return None
+
+
+def _url_to_open(target_id, tab_url, create_new):
+    if target_id and not tab_url and not create_new:
+        raise GeminiWebError("the Gemini tab of this conversation is gone")
+    return tab_url or GEMINI_URL
+
+
 def connect_tab(target_id=None, tab_url=None, create_new=False, port=None):
-    """Connect to a Gemini Chrome tab via HTTP /json/list or browser-level WS."""
+    """Connect to the tab of a conversation, or open one, via HTTP or browser WS."""
     port = CDP_PORT if port is None else port
     st = cdp_status(port)
     if not st.get("ok"):
@@ -344,24 +363,9 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None):
     if st.get("mode") == "http":
         targets = list_targets(st["port"]) or []
         pages = [t for t in targets if isinstance(t, dict) and t.get("type") == "page"]
-        chosen = None
-        if target_id:
-            for p in pages:
-                if p.get("id") == target_id:
-                    chosen = p
-                    break
-        if chosen is None and tab_url:
-            for p in pages:
-                if p.get("url") == tab_url:
-                    chosen = p
-                    break
-        if chosen is None and not create_new:
-            for p in pages:
-                if "gemini.google.com" in (p.get("url") or ""):
-                    chosen = p
-                    break
+        chosen = _find_tab(pages, "id", target_id, tab_url)
         if chosen is None:
-            open_url = tab_url if tab_url else GEMINI_URL
+            open_url = _url_to_open(target_id, tab_url, create_new)
             chosen = _create_tab_http(st["port"], open_url)
         if chosen and chosen.get("webSocketDebuggerUrl"):
             cdp = CDP(_WS(chosen["webSocketDebuggerUrl"]))
@@ -379,21 +383,10 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None):
     try:
         infos = (cdp.send("Target.getTargets", timeout=10, session_id="") or {}).get("targetInfos") or []
         pages = [t for t in infos if isinstance(t, dict) and t.get("type") == "page"]
-        chosen_id = None
-        if target_id and any(p.get("targetId") == target_id for p in pages):
-            chosen_id = target_id
-        if not chosen_id and tab_url:
-            for p in pages:
-                if p.get("url") == tab_url:
-                    chosen_id = p.get("targetId")
-                    break
-        if not chosen_id and not create_new:
-            for p in pages:
-                if "gemini.google.com" in (p.get("url") or ""):
-                    chosen_id = p.get("targetId")
-                    break
+        chosen = _find_tab(pages, "targetId", target_id, tab_url) or {}
+        chosen_id = chosen.get("targetId")
         if not chosen_id:
-            open_url = tab_url if tab_url else GEMINI_URL
+            open_url = _url_to_open(target_id, tab_url, create_new)
             created = cdp.send("Target.createTarget", {"url": open_url}, timeout=10, session_id="") or {}
             chosen_id = created.get("targetId")
         if not chosen_id:

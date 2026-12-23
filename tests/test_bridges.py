@@ -461,6 +461,90 @@ class BridgeUnitTest(ServerCase):
                 with self.assertRaises(gw.GeminiWebError):
                     gw.cdp_status()
 
+    def test_an_open_grok_bot_is_never_quit(self):
+        gb = self.mod.grokbot_desktop
+        commands = []
+
+        def record(args, **_kwargs):
+            commands.append(args[0])
+            return mock.Mock(returncode=0 if running else 1)
+
+        with mock.patch.object(gb.subprocess, "run", record), mock.patch.object(
+            gb.subprocess, "Popen", record
+        ), mock.patch.object(gb, "APP_PATH", self.dir), mock.patch.object(
+            gb, "list_targets", lambda port=None: None
+        ):
+            running = True
+            with self.assertRaisesRegex(gb.GrokbotError, "Quit it and try again"):
+                gb.launch(timeout=0)
+            self.assertEqual(commands, ["pgrep"])
+            running = False
+            with self.assertRaisesRegex(gb.GrokbotError, "never opened"):
+                gb.launch(timeout=0)
+            self.assertEqual(commands, ["pgrep", "pgrep", "open"])
+
+
+class GeminiTabTest(ServerCase):
+    """Which tab a turn uses, with a browser that is only a list of tabs."""
+
+    HOME = "https://gemini.google.com/app"
+    MINE = HOME + "/mine"
+
+    def connect(self, mode, tabs, **kwargs):
+        """The id of the tab that was used, and the address that was opened."""
+        gw, opened = self.mod.gemini_web, []
+
+        def open_tab(url):
+            opened.append(url)
+            return "new"
+
+        def send(_cdp, method, params=None, **_kwargs):
+            if method == "Target.getTargets":
+                rows = [{"type": "page", "targetId": k, "url": u} for k, u in tabs]
+                return {"targetInfos": rows}
+            if method == "Target.createTarget":
+                return {"targetId": open_tab(params["url"])}
+            return {"sessionId": "s"}
+
+        socket_url = "ws://127.0.0.1:1/x"
+        rows = [
+            {"type": "page", "id": k, "url": u, "webSocketDebuggerUrl": socket_url}
+            for k, u in tabs
+        ]
+        status = {"ok": True, "mode": mode, "port": 1, "ws_url": socket_url}
+        with mock.patch.multiple(
+            gw,
+            _WS=mock.Mock(),
+            cdp_status=lambda port=None: status,
+            list_targets=lambda port=None: rows,
+            _create_tab_http=lambda port, url: {
+                "id": open_tab(url),
+                "webSocketDebuggerUrl": socket_url,
+            },
+        ), mock.patch.object(gw.CDP, "send", send):
+            return gw.connect_tab(**kwargs)[1], opened
+
+    def test_a_turn_never_uses_a_foreign_tab(self):
+        foreign = [("a", self.HOME), ("b", self.HOME + "/other")]
+        send = {"target_id": "old", "tab_url": self.MINE}
+        for mode in ("http", "active_port"):
+            for tabs, kwargs, expected in (
+                (foreign + [("old", self.MINE)], send, ("old", [])),
+                (foreign + [("c", self.MINE)], send, ("c", [])),
+                (foreign, send, ("new", [self.MINE])),
+                (foreign, dict(send, tab_url=self.HOME), ("new", [self.HOME])),
+                (foreign, {}, ("new", [self.HOME])),
+                (foreign, {"create_new": True}, ("new", [self.HOME])),
+            ):
+                with self.subTest(mode=mode, kwargs=kwargs):
+                    self.assertEqual(self.connect(mode, tabs, **kwargs), expected)
+
+    def test_a_tab_that_is_gone_without_an_address(self):
+        gw = self.mod.gemini_web
+        for mode in ("http", "active_port"):
+            with self.assertRaisesRegex(gw.GeminiWebError, "tab .* is gone"):
+                self.connect(mode, [("a", self.HOME)], target_id="old")
+
 
 if __name__ == "__main__":
     unittest.main()

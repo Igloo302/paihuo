@@ -314,14 +314,15 @@ Both bridges are optional stdlib-only modules (`grokbot_desktop.py`, `gemini_web
 
 - 通过本机 CDP 连接 Grok Bot 桌面端（默认端口 `9333`，环境变量 `GROKBOT_CDP_PORT`、`GROKBOT_APP`），最多同时 1 路，单轮默认上限 600 秒。
 - `/start` 中可用 `model` 指定 bot 名称或 ID；`folder` 与 `effort` 会列入 `ignored`。支持 `/send` 复用同一 bot 继续对话、`/stop` 中断当前轮、`/archive` 归档。
-- Connects to the Grok Bot desktop app over local CDP (`GROKBOT_CDP_PORT` default `9333`, `GROKBOT_APP` default `/Applications/Grok Bot.app`). Concurrency is limited to 1; default turn timeout is 600 seconds. Use `model` on `/start` to select a bot by name or id (`folder` and `effort` are listed in `ignored`). Supports multi-turn `/send`, `/stop`, and `/archive`.
+- Grok Bot 没开时，paihuo 会带调试端口启动它。已经开着但没有调试端口时，这一轮会失败并说明原因；paihuo 不会关掉它，请先自己退出再派活。
+- Connects to the Grok Bot desktop app over local CDP (`GROKBOT_CDP_PORT` default `9333`, `GROKBOT_APP` default `/Applications/Grok Bot.app`). Concurrency is limited to 1; default turn timeout is 600 seconds. Use `model` on `/start` to select a bot by name or id (`folder` and `effort` are listed in `ignored`). Supports multi-turn `/send`, `/stop`, and `/archive`. If Grok Bot is not running, paihuo starts it with the debug port. If it is open without that port, the turn fails and says so; paihuo never quits it, so quit it yourself before you dispatch.
 
 ### `gemini:web`（实验性 / Experimental）
 
 - 通过本机 Chrome CDP 操作 `gemini.google.com`（默认端口 `9222`，环境变量 `GEMINI_CDP_PORT` / `CHROME_CDP_PORT`、`GEMINI_CDP_WS_URL`、`GEMINI_CHROME_BIN`、`GEMINI_CHROME_PROFILE`、`GEMINI_WEB_URL`），最多同时 1 路，单轮默认上限 600 秒。
 - 可用 `python3 gemini_web.py check` 检查 CDP 状态，或用 `python3 gemini_web.py launch` 启动专用 Chrome profile（默认存放在仓库目录下的 `chrome-profile/`，权限 `0700`，已加入 `.gitignore`，不触碰系统默认 Chrome profile），手动登录一次后即可使用。
-- `/start` 忽略 `folder`、`model`、`effort`（列入 `ignored`）。支持 `/send` 复用原标签页继续对话、`/stop` 点击停止按钮、`/archive` 归档。
-- Drives `gemini.google.com` over local Chrome CDP (`GEMINI_CDP_PORT` / `CHROME_CDP_PORT` default `9222`, optional `GEMINI_CDP_WS_URL`, `GEMINI_CHROME_BIN`, `GEMINI_CHROME_PROFILE`, `GEMINI_WEB_URL`). Concurrency is limited to 1; default turn timeout is 600 seconds. Run `python3 gemini_web.py check` to inspect CDP status or `python3 gemini_web.py launch` to open a dedicated Chrome profile (default `./chrome-profile/`, mode `0700`, gitignored; never touches the default browser profile). `/start` ignores `folder`, `model`, and `effort`. Supports multi-turn `/send`, `/stop`, and `/archive`.
+- `/start` 忽略 `folder`、`model`、`effort`（列入 `ignored`）。支持 `/send` 在原标签页继续对话（标签页已关时重新打开原对话，不会用别的 Gemini 标签页）、`/stop` 点击停止按钮、`/archive` 归档。
+- Drives `gemini.google.com` over local Chrome CDP (`GEMINI_CDP_PORT` / `CHROME_CDP_PORT` default `9222`, optional `GEMINI_CDP_WS_URL`, `GEMINI_CHROME_BIN`, `GEMINI_CHROME_PROFILE`, `GEMINI_WEB_URL`). Concurrency is limited to 1; default turn timeout is 600 seconds. Run `python3 gemini_web.py check` to inspect CDP status or `python3 gemini_web.py launch` to open a dedicated Chrome profile (default `./chrome-profile/`, mode `0700`, gitignored; never touches the default browser profile). `/start` ignores `folder`, `model`, and `effort`. `/send` goes on in the original tab; if that is closed, it opens the conversation again and never uses another Gemini tab. Also supports `/stop`, and `/archive`.
 
 ---
 

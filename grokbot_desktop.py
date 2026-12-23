@@ -61,31 +61,15 @@ def _pgrep_running():
         return False
 
 
-def _quit_app():
-    if not _pgrep_running():
-        return
-    subprocess.run(
-        ["osascript", "-e", 'tell application "Grok Bot" to quit'],
-        capture_output=True,
-        timeout=15,
-    )
-    for _ in range(80):
-        if not _pgrep_running():
-            return
-        time.sleep(0.25)
-    raise GrokbotError("Grok Bot didn't quit")
-
-
-def _start_app(debug):
-    args = ["open", "-a", APP_PATH]
-    if debug:
-        args.extend(
-            [
-                "--args",
-                "--remote-debugging-port=%s" % CDP_PORT,
-                "--remote-debugging-address=127.0.0.1",
-            ]
-        )
+def _start_app():
+    args = [
+        "open",
+        "-a",
+        APP_PATH,
+        "--args",
+        "--remote-debugging-port=%s" % CDP_PORT,
+        "--remote-debugging-address=127.0.0.1",
+    ]
     subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -95,8 +79,13 @@ def launch(timeout=30):
         return {"port": CDP_PORT, "restarted": False}
     if not os.path.exists(APP_PATH):
         raise GrokbotError("Grok Bot app not found: %s" % APP_PATH)
-    _quit_app()
-    _start_app(True)
+    # Never quit it here: the user may be in the middle of something.
+    if _pgrep_running():
+        raise GrokbotError(
+            "Grok Bot is open without debug port %s. Quit it and try again; "
+            "paihuo then starts it with the port" % CDP_PORT
+        )
+    _start_app()
     deadline = time.time() + timeout
     while time.time() < deadline:
         if cdp_open():
@@ -104,11 +93,6 @@ def launch(timeout=30):
             return {"port": CDP_PORT, "restarted": True}
         time.sleep(0.25)
     raise GrokbotError("Grok Bot started but debug port %s never opened" % CDP_PORT)
-
-
-def restore():
-    _quit_app()
-    _start_app(False)
 
 
 def _validate_loopback_ws(url):
