@@ -1,8 +1,8 @@
 # paihuo
 
-本机 HTTP 桥：把 Vibe Island CLI、ACP agent 和 headless CLI 收成一套带 Bearer 密钥的 API。
+本机 HTTP 桥：把 Vibe Island CLI、ACP agent、headless CLI，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
 
-A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, and headless CLIs behind one Bearer-authenticated API.
+A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
 
 ---
 
@@ -28,11 +28,15 @@ paihuo  (127.0.0.1:8977)
   |                    examples/mock_acp.py | claude-agent-acp | codex-acp
   |-- headless CLI   cli-targets.json  ->  argv, no shell, 600s by default
   |                    claude -p | codex exec | grok -p | opencode run
+  |-- grokbot:desktop  grokbot_desktop.py -> local CDP (experimental, 1 concurrent)
+  |-- gemini:web       gemini_web.py      -> local Chrome CDP (experimental, 1 concurrent)
+  |-- MCP endpoint     POST /mcp (Streamable HTTP, JSON-RPC 2.0)
   +-- local state    api-key.txt
                      registry.json
                      logs/<sid>.md
                      logs/<sid>.stderr.log
                      workspace/
+                     chrome-profile/ (optional, Gemini Web dedicated profile)
 ```
 
 `/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，输出边运行边写入 `logs/<sid>.md`，registry 只保留结论行。
@@ -194,22 +198,23 @@ All routes except `/health` need the Bearer key. POST bodies are JSON. Default t
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `grokbot:desktop` + `gemini:web` |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束。ACP / CLI 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For ACP / CLI, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400 |
-| POST | `/archive` | `sid`；ACP / CLI 会结束进程并从列表隐藏，日志保留 / ACP and CLI: end the process, hide the session, keep its log |
-| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，状态记为 `done`，已失败的保持 `failed` / ACP and CLI: end the process group; the session becomes `done`, a failed one stays `failed` |
-| POST | `/resume` `/restart` | `sid`；ACP / CLI 会话返回 400 |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，这两类不支持 `model` `effort`，会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI / ACP and CLI targets do not support `model` and `effort`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。支持 ACP、Island、`grokbot:desktop`、`gemini:web`；CLI 会话返回 400 / supports ACP, Island, `grokbot:desktop`, and `gemini:web`; CLI sessions return 400 |
+| POST | `/archive` | `sid`；本地会话（ACP / CLI / `grokbot:desktop` / `gemini:web`）会结束任务并从列表隐藏，日志保留 / local sessions: end the task, hide the session, keep its log |
+| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` 会请求停止当前轮；状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop` and `gemini:web` interrupt the active turn; the session becomes `done`, a failed one stays `failed` |
+| POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / `grokbot:desktop` / `gemini:web`）返回 400 / local sessions return 400 |
+| POST | `/mcp` | 原生 MCP（Streamable HTTP，JSON-RPC 2.0）入口；`GET /mcp` 返回 405（`Allow: POST, DELETE`），`DELETE /mcp` 返回 204 / native MCP Streamable HTTP (JSON-RPC 2.0) endpoint; `GET /mcp` returns 405 (`Allow: POST, DELETE`), `DELETE /mcp` returns 204 |
 
 `/health` 返回的 JSON：
 
 The JSON that `/health` returns:
 
 ```json
-{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1}, "island": "ok"}
+{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "grokbot": 1, "gemini": 1}, "island": "ok"}
 ```
 
 `targets` 只有数量，名字要带密钥查 `/targets`。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
@@ -248,7 +253,7 @@ Every row of `/sessions` and `/pending` has the same fields, whether it comes fr
 | 字段 / Field | 含义 / Meaning |
 | --- | --- |
 | `sid` | 会话编号 / session ID |
-| `kind` | `island`、`acp` 或 `cli` / `island`, `acp` or `cli` |
+| `kind` | `island`、`acp`、`cli`、`grokbot` 或 `gemini` / `island`, `acp`, `cli`, `grokbot`, or `gemini` |
 | `target` | `/start` 用的目标，例如 `cli:codex`；不是由 paihuo 启动的 Island 会话是 `null` / the target given to `/start`, such as `cli:codex`; `null` for an Island session that paihuo did not start |
 | `agent` | agent 名称，ACP / CLI 与 `target` 相同 / name of the agent; for ACP / CLI the same as `target` |
 | `activity` | 状态：`processing`、`waiting_for_input`、`done`、`failed` 等 / the state: `processing`, `waiting_for_input`, `done`, `failed` and so on |
@@ -271,6 +276,53 @@ The result of an ACP or CLI session is settled when its turn or job ends. Text w
 `/sessions`、`/pending`、`/targets` 的 `stdout` 不截断。其他响应最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
 
 The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere it holds at most 6000 characters. `/show` first empties `markdown` (`markdown_truncated`), then drops the oldest items (`truncated`), so the JSON always parses; page with `limit` / `offset`. Other Island output is cut off and the response has `"truncated": true`.
+
+---
+
+## MCP 入口 / MCP endpoint (Streamable HTTP)
+
+**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。提供 4 个工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）。
+
+**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic, exposing 4 tools: `targets`, `start`, `wait`, and `show` (including `limit: 0` and `extract: "result"`).
+
+客户端配置 / Client setup:
+- Transport: **Streamable HTTP**
+- URL: 本机为 `http://127.0.0.1:8977/mcp`；跨设备仅建议通过 Tailscale Serve（`https://<tailnet-host>/mcp`）或自有受控 HTTPS 隧道访问，保持 `paihuo.py` 只监听 `127.0.0.1`
+- Header: `Authorization: Bearer <api-key.txt 内容>`（勿将密钥放在 URL 查询参数中）
+
+```bash
+KEY=$(cat api-key.txt)
+curl -sS -X POST http://127.0.0.1:8977/mcp \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+curl -sS -X POST http://127.0.0.1:8977/mcp \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"targets","arguments":{}}}'
+```
+
+---
+
+## 实验性桥接目标 / Experimental bridge targets
+
+两个桥接模块都是可选的纯标准库文件（`grokbot_desktop.py`、`gemini_web.py`），仅通过本机回环 CDP 通信，不读取浏览器或应用的登录凭据文件；缺失对应文件时，对应目标不会出现在 `/targets` 中，`/health` 中计数为 `0`。
+
+Both bridges are optional stdlib-only modules (`grokbot_desktop.py`, `gemini_web.py`) that speak only to local loopback CDP ports without reading login-state files. If a module file is absent, its target is omitted from `/targets` and counted as `0` in `/health`.
+
+### `grokbot:desktop`（实验性 / Experimental）
+
+- 通过本机 CDP 连接 Grok Bot 桌面端（默认端口 `9333`，环境变量 `GROKBOT_CDP_PORT`、`GROKBOT_APP`），最多同时 1 路，单轮默认上限 600 秒。
+- `/start` 中可用 `model` 指定 bot 名称或 ID；`folder` 与 `effort` 会列入 `ignored`。支持 `/send` 复用同一 bot 继续对话、`/stop` 中断当前轮、`/archive` 归档。
+- Grok Bot 没开时，paihuo 会带调试端口启动它。已经开着但没有调试端口时，这一轮会失败并说明原因；paihuo 不会关掉它，请先自己退出再派活。
+- Connects to the Grok Bot desktop app over local CDP (`GROKBOT_CDP_PORT` default `9333`, `GROKBOT_APP` default `/Applications/Grok Bot.app`). Concurrency is limited to 1; default turn timeout is 600 seconds. Use `model` on `/start` to select a bot by name or id (`folder` and `effort` are listed in `ignored`). Supports multi-turn `/send`, `/stop`, and `/archive`. If Grok Bot is not running, paihuo starts it with the debug port. If it is open without that port, the turn fails and says so; paihuo never quits it, so quit it yourself before you dispatch.
+
+### `gemini:web`（实验性 / Experimental）
+
+- 通过本机 Chrome CDP 操作 `gemini.google.com`（默认端口 `9222`，环境变量 `GEMINI_CDP_PORT` / `CHROME_CDP_PORT`、`GEMINI_CDP_WS_URL`、`GEMINI_CHROME_BIN`、`GEMINI_CHROME_PROFILE`、`GEMINI_WEB_URL`），最多同时 1 路，单轮默认上限 600 秒。
+- 可用 `python3 gemini_web.py check` 检查 CDP 状态，或用 `python3 gemini_web.py launch` 启动专用 Chrome profile（默认存放在仓库目录下的 `chrome-profile/`，权限 `0700`，已加入 `.gitignore`，不触碰系统默认 Chrome profile），手动登录一次后即可使用。
+- `/start` 忽略 `folder`、`model`、`effort`（列入 `ignored`）。支持 `/send` 在原标签页继续对话（标签页已关时重新打开原对话，不会用别的 Gemini 标签页）、`/stop` 点击停止按钮、`/archive` 归档。
+- Drives `gemini.google.com` over local Chrome CDP (`GEMINI_CDP_PORT` / `CHROME_CDP_PORT` default `9222`, optional `GEMINI_CDP_WS_URL`, `GEMINI_CHROME_BIN`, `GEMINI_CHROME_PROFILE`, `GEMINI_WEB_URL`). Concurrency is limited to 1; default turn timeout is 600 seconds. Run `python3 gemini_web.py check` to inspect CDP status or `python3 gemini_web.py launch` to open a dedicated Chrome profile (default `./chrome-profile/`, mode `0700`, gitignored; never touches the default browser profile). `/start` ignores `folder`, `model`, and `effort`. `/send` goes on in the original tab; if that is closed, it opens the conversation again and never uses another Gemini tab. Also supports `/stop`, and `/archive`.
 
 ---
 
@@ -394,8 +446,10 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - Listen on `127.0.0.1` only. Do not bind a public address or publish the port to the internet.
 - 密钥在 `api-key.txt`（权限 `0600`）。请求头使用 `Authorization: Bearer <key>`。不要把密钥提交进 git、写进 plist 或发到聊天。
 - The key lives in `api-key.txt` (mode `0600`). Send `Authorization: Bearer <key>`. Do not commit the key, put it in a plist, or paste it into chat.
-- `registry.json`、`logs/`、运行日志含会话内容，同样不要入仓。
-- `registry.json`, `logs/`, and process logs contain session text. Keep them out of git.
+- `registry.json`、`logs/`、`chrome-profile/`、运行日志含会话内容或浏览器状态，同样不要入仓。
+- `registry.json`, `logs/`, `chrome-profile/`, and process logs contain session text or browser state. Keep them out of git.
+- `grokbot:desktop` 和 `gemini:web` 只连接本机回环 CDP 端口，不读取登录凭据文件；不要把 Chrome 或桌面端调试端口暴露到非回环地址。
+- `grokbot:desktop` and `gemini:web` connect only to loopback CDP ports and do not read login-state files; never expose remote debugging ports beyond loopback.
 - ACP agent 和 CLI 以你的用户身份运行，能读到你能读的文件，包括 `api-key.txt`。不信任的不要接入。
 - ACP agents and CLIs run as your user and can read what you can, `api-key.txt` included. Do not connect one you do not trust.
 - `folder` 的检查和 `PAIHUO_FOLDERS` 只限制任务从哪个目录开始，不是沙箱：agent 和 CLI 启动后，仍能读写你有权限的其他文件。
