@@ -367,10 +367,53 @@ class ContextTest(TasksCase):
         self.assertEqual(self.text(self.task("acp:ok", first["id"] + ".2")), "RESULT: ok 2")
         self.assertEqual(self.task("acp:ok", first["id"]), first)
 
+    def send_in_between(self, name, sid, wait=True, before=True):
+        """A native /send just before or after the call of this function."""
+        real = getattr(self.mod, name)
+
+        def func(*args):
+            result = None if before else real(*args)
+            if len(args) == 2:  # Not the wait for the end of the new task.
+                setattr(self.mod, name, real)
+                if not before:
+                    self.wait(sid)
+                body = {"sid": sid, "text": "native"}
+                self.assertEqual(self.call("POST", "/send", body)[0], 200)
+                if wait:
+                    self.wait(sid)
+            return real(*args) if before else result
+
+        setattr(self.mod, name, func)
+
+    def test_a_native_send_in_between_is_not_taken_for_the_follow_up(self):
+        for before, number in ((True, ".3"), (False, ".2")):
+            sid = self.send("acp:echo", "one", contextId="c" + number)["id"]
+            name = "a2a_wait" if before else "acp_next_turn"
+            self.send_in_between(name, sid, before=before)
+            task = self.send("acp:echo", "mine", contextId="c" + number)
+            self.assertEqual((task["id"], self.text(task)), (sid + number, "mine"))
+            other = self.task("acp:echo", sid + (".2" if before else ".3"))
+            self.assertEqual(self.text(other), "native")
+
+    def test_a_refusal_names_the_task_that_is_running(self):
+        sid = self.send("acp:slow-second", contextId="c")["id"]
+        self.mod.A2A_SETTLE_SEC = 0
+        self.send_in_between("a2a_wait", sid, wait=False)
+        params = {"message": self.message(contextId="c")}
+        found = self.fails(-32004, "acp:slow-second", "SendMessage", params)
+        self.assertTrue(found.endswith(": " + sid + ".2"), found)
+
     def test_one_context_id_on_two_targets_is_two_conversations(self):
         first, second = (self.send(t, contextId="c") for t in ("acp:ok", "acp:echo"))
         self.assertNotEqual(first["id"], second["id"])
         self.assertNotIn("note", second["metadata"]["paihuo"])
+
+    def test_one_context_id_on_two_targets_at_once(self):
+        targets = ["acp:slow-start", "acp:ok"]
+        params = {"message": self.message(contextId="c")}
+        replies = self.together(2, lambda: self.rpc(targets.pop(), "SendMessage", params))
+        for reply in replies:
+            self.assertEqual(self.state(reply["result"]["task"]), "COMPLETED")
 
     def test_two_first_messages_at_once_make_one_session(self):
         params = {"message": self.message(contextId="c")}
@@ -423,13 +466,13 @@ class ContextTest(TasksCase):
 
     def test_a_session_that_ends_just_before_the_message_is_replaced(self):
         first = self.send("acp:ok", contextId="c")
-        real = self.mod.acp_send
+        real = self.mod.acp_next_turn
 
         def too_late(sid, text):
             self.mod.acp_stop(sid)
             return real(sid, text)
 
-        self.mod.acp_send = too_late
+        self.mod.acp_next_turn = too_late
         second = self.send("acp:ok", contextId="c")
         self.assertEqual(self.state(second), "COMPLETED")
         self.assertNotIn(first["id"], second["id"])

@@ -1482,14 +1482,15 @@ class AcpClient(object):
             }
 
     def begin_turn(self):
-        """Claim the session for one turn, or return False if it is not idle.
+        """Claim the session for one turn, or return 0 if it is not idle.
 
         Runs in the request thread, so /wait and /show called right after /send
-        already see the new turn.
+        already see the new turn. Returns its number if the session comes from
+        A2A, else 1.
         """
         with self.lock:
             if self.closed or self.activity == "processing":
-                return False
+                return 0
             previous = self.activity, self.duration
             self.activity = "processing"
             self.began = self.last_active = time.monotonic()
@@ -1507,7 +1508,7 @@ class AcpClient(object):
                 keep_a2a_log(self.sid)
             with open_private(acp_log_path(self.sid), os.O_TRUNC):
                 pass
-            update_registry_session(
+            entry = update_registry_session(
                 self.sid,
                 {
                     "activity": "processing",
@@ -1521,7 +1522,7 @@ class AcpClient(object):
             with self.lock:
                 self.activity, self.duration = previous
             raise
-        return True
+        return len(a2a_turns(entry)) or 1
 
     def run_prompt(self, text):
         turn_done = self.turn_done
@@ -2169,22 +2170,29 @@ def local_show_stdout(sid, limit, offset):
     return fit_show_json({"sid": real, "markdown": text, "items": items})
 
 
-def acp_send(sid, text):
+def acp_next_turn(sid, text):
+    """Returns (status, payload, number of the turn), or None if it is not ACP."""
     client, real = get_live_acp(sid)
     entry = registry_session(real) if real else None
     if not is_acp_entry(entry) and client is None:
         return None
     if client is None or (isinstance(entry, dict) and entry.get("expired")):
-        return 410, {"error": "acp session expired"}
+        return 410, {"error": "acp session expired"}, 0
     if client.proc is None or client.proc.poll() is not None:
-        return 410, {"error": "acp session expired"}
-    if not client.begin_turn():
+        return 410, {"error": "acp session expired"}, 0
+    number = client.begin_turn()
+    if not number:
         if client.closed:
-            return 410, {"error": "acp session expired"}
-        return 409, {"error": "acp turn in progress"}
+            return 410, {"error": "acp session expired"}, 0
+        return 409, {"error": "acp turn in progress"}, 0
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
-    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}, number
+
+
+def acp_send(sid, text):
+    turn = acp_next_turn(sid, text)
+    return turn and turn[:2]
 
 
 def acp_stop(sid):
@@ -3108,17 +3116,17 @@ def a2a_dispatch(target, context, text, run, folder):
 
 def a2a_continue(sid, entry, text):
     """Give a session its next turn. None if it is over."""
-    turns, status = a2a_turns(entry), 409
-    if turns[-1]["state"] != "working":
+    status, number = 409, 0
+    if a2a_turns(entry)[-1]["state"] != "working":
         # The end of a turn is on record a moment before the next one may begin.
         a2a_wait(sid, A2A_SETTLE_SEC)
-        status = (acp_send(sid, text) or [0])[0]
+        status, _payload, number = acp_next_turn(sid, text) or (410, None, 0)
     if status == 409:
-        raise A2aError(
-            "UNSUPPORTED_OPERATION",
-            "A task is still running in this context: " + a2a_task_id(sid, len(turns)),
-        )
-    return a2a_task_id(sid, len(turns) + 1) if status == 200 else None
+        # A native /send may have started another turn since `entry` was read.
+        running = a2a_task_id(sid, len(a2a_turns(registry_session(sid))))
+        problem = "A task is still running in this context: " + running
+        raise A2aError("UNSUPPORTED_OPERATION", problem)
+    return a2a_task_id(sid, number) if status == 200 else None
 
 
 def a2a_start(target, inbound, text, run, folder):
