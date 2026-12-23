@@ -61,6 +61,22 @@ class CliDetailsTest(DetailsCase):
     def script(self, **script):
         return self.start("cli:scripted", text=json.dumps(script))
 
+    def test_a_job_that_fails_during_the_request_is_no_success(self):
+        script = {"out": "RESULT: all good\n", "sleep": 0.5, "code": 3}
+        sid = self.start("cli:scripted", text=json.dumps(script))
+        self.until(lambda: self.show(sid)["markdown"])
+        local_state = self.mod.local_state
+
+        def and_then_it_ends(sid, entry):
+            state = local_state(sid, entry)
+            self.until(lambda: self.mod.live_state(sid) is None)
+            return state
+
+        self.mod.local_state = and_then_it_ends
+        self.assertFalse(self.result(sid)["found"])
+        self.mod.local_state = local_state
+        self.assertEqual(self.result(sid)["result"], "FAIL exit 3: all good")
+
     def test_the_time_and_the_exit_code_of_a_command(self):
         duration, code = self.finished(self.script(code=0, out="ok\n", sleep=0.7))
         self.assertEqual(code, 0)
@@ -178,6 +194,35 @@ class AcpDetailsTest(DetailsCase):
             duration, code = self.finished(sid)
             self.assertEqual(code, expected, name)
             self.assertIsNotNone(duration)
+
+    def test_an_agent_that_is_gone_takes_no_new_turn(self):
+        """The first result must survive a /send right after /wait."""
+        turn_fields = self.mod.AcpClient._turn_fields
+
+        def once_the_output_has_ended(client, result):
+            self.until(lambda: client.eof)
+            return turn_fields(client, result)
+
+        self.mod.AcpClient._turn_fields = once_the_output_has_ended
+        sid = self.start("exit-slowly")
+        self.wait(sid)
+        first = self.result(sid)["result"]
+        self.assertTrue(first)
+        status, payload = self.call("POST", "/send", {"sid": sid, "text": "more"})
+        self.assertEqual((status, payload), (410, {"error": "acp session expired"}))
+        self.until(lambda: self.wait(sid) == "done")
+        self.assertEqual(self.result(sid)["result"], first)
+
+    def test_a_log_that_cannot_be_read_does_not_get_in_the_way(self):
+        sid = self.start("hang")
+        path = self.mod.acp_log_path(sid)
+        if os.path.exists(path):
+            os.unlink(path)
+        os.mkdir(path)
+        self.stop(sid)
+        self.assertEqual(self.wait(sid), "done")
+        self.assertEqual(self.entry(sid)["result"], "FAIL stopped")
+        self.assertEqual(self.rows()[1]["sessions"][0]["result"], "FAIL stopped")
 
     def test_an_agent_that_paihuo_ends_has_no_exit_code(self):
         for name in ("hang", "exit-on-cancel"):

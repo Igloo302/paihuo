@@ -1017,7 +1017,11 @@ def conclusion(sid, entry):
     stored = entry.get("result")
     if entry.get("settled") or not result_from_log(entry):
         return stored
-    found = extract_result_from_text(read_acp_log(sid))
+    try:
+        found = extract_result_from_text(read_acp_log(sid))
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("cannot read the log of %r: %s\n" % (sid, exc))
+        return stored
     if found is None:
         found = extract_result_from_text(stored)
     return (stored or None) if found is None else found
@@ -1530,6 +1534,9 @@ class AcpClient(object):
             if lost:
                 drop_live_acp(self.sid)
             with self.lock:
+                # Without its output it takes no more turns, so /send must not
+                # clear the result while retire() waits for it to exit.
+                self.closed = self.closed or self.eof
                 self.activity = (self.stop_fields or fields)["activity"]
                 self.last_active = time.monotonic()
 
@@ -1814,10 +1821,7 @@ def recover_sessions():
                     entry["activity"] = "done"
             if not entry.get("settled"):
                 # Cut off just now, or left by a version that did not settle it.
-                try:
-                    entry["result"] = conclusion(sid, entry)
-                except (OSError, ValueError) as exc:
-                    sys.stderr.write("cannot read the log of %r: %s\n" % (sid, exc))
+                entry["result"] = conclusion(sid, entry)
                 entry["settled"] = True
 
     with_registry(mutate)
@@ -2816,10 +2820,11 @@ class Handler(BaseHTTPRequestHandler):
         local_sid = resolve_local_sid(sid)
         if local_sid:
             entry = registry_session(local_sid) or {}
+            # The last line of a command that still runs may be half written.
+            # Asked first: if it ends in between, `state` is the finished one.
+            unfinished = is_cli_entry(entry) and live_state(local_sid) is not None
             state = local_state(local_sid, entry)
             found = state["result"]
-            # The last line of a command that still runs may be half written.
-            unfinished = is_cli_entry(entry) and live_state(local_sid) is not None
             if state["activity"] == "processing" and not unfinished:
                 found = extract_result_from_text(read_acp_log(local_sid))
             self._send_json(
