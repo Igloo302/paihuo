@@ -1735,13 +1735,14 @@ class AcpClient(object):
     def stop(self, reason="", turn=None):
         """End the session. A turn cut short for `reason` is recorded as failed.
 
-        With `turn`, the turn_done of one turn, it does nothing if the agent has
-        finished that turn: an idle session would end, and its memory with it.
+        With `turn`, the turn_done of one turn, it returns False and does nothing
+        if the agent has finished that turn: an idle session would end, and its
+        memory with it.
         """
         with self.lock:
             if turn is not None:
                 if turn is not self.turn_done or self.duration is not None:
-                    return
+                    return False
             self.closed = True
             busy = self.activity == "processing"
             if self.stop_fields is None:
@@ -1763,6 +1764,7 @@ class AcpClient(object):
             drop_live_acp(self.sid)
             with self.lock:
                 self.activity = self.stop_fields["activity"]
+        return True
 
     def close_for_new_work(self):
         """Close the session to new turns if new work may take its slot.
@@ -3230,8 +3232,8 @@ def a2a_cancel(target, params, old):
     running = a2a_turns(entry)[number - 1]["state"] == "working"
     if running:
         if client:
-            client.stop(turn=turn)
-            turn.wait()
+            if not client.stop(turn=turn):
+                turn.wait()  # It is over, and its outcome is being recorded.
         else:
             (acp_stop if target.startswith("acp:") else cli_stop)(sid)
         record_ends()

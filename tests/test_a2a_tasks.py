@@ -726,6 +726,28 @@ class CancelTest(TasksCase):
         done = self.finished("acp:slow-second", second["id"])
         self.assertEqual(self.state(done), "COMPLETED")
 
+    def test_a_task_whose_thread_did_not_start(self):
+        real = threading.Thread.start
+
+        def start(thread):
+            if getattr(thread._target, "__name__", "") == "run_prompt":
+                raise RuntimeError("can't start new thread")
+            real(thread)
+
+        threading.Thread.start = start
+        self.addCleanup(setattr, threading.Thread, "start", real)
+        self.fails(-32603, "acp:ok", "SendMessage", {"message": self.message()})
+        threading.Thread.start = real
+        [sid] = self.ids("acp:ok")
+        got = []
+
+        def cancel():
+            got.append(self.ok("acp:ok", "CancelTask", {"id": sid}))
+
+        threading.Thread(target=cancel, daemon=True).start()
+        self.until(lambda: got)
+        self.assertEqual(self.state(got[0]), "CANCELED")
+
     def before_the_stop(self, func):
         """Call func after a cancel has seen that the task is running."""
         real = self.mod.find_a2a_task
