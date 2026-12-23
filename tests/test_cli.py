@@ -13,7 +13,7 @@ class CliTest(ServerCase):
     def test_the_conclusion_is_extracted(self):
         sid = self.start("cli:echo", text="-x 'quoted' $HOME")
         self.assertEqual(self.wait(sid), "done")
-        self.assertEqual(self.result(sid)["result"], "answer to -x 'quoted' $HOME")
+        self.assertEqual(self.result(sid)["result"], "answer to  -x 'quoted' $HOME")
         self.assertEqual(self.show(sid)["items"][0]["text"], "working")
         sid = self.start("cli:json")
         self.assertEqual(self.wait(sid), "done")
@@ -22,7 +22,9 @@ class CliTest(ServerCase):
     def test_a_failing_command_is_reported(self):
         sid = self.start("cli:fail")
         self.assertEqual(self.wait(sid), "failed")
-        self.assertEqual(self.result(sid)["result"], "FAIL exit 4")
+        self.assertEqual(
+            self.result(sid)["result"], "FAIL exit 4: stub: no credit left"
+        )
 
     def test_odd_json_ends_the_session(self):
         script = "import sys; print(eval(sys.argv[1]))"

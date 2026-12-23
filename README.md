@@ -208,6 +208,14 @@ cp cli-targets.example.json cli-targets.json
 
 Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), and `extract` (`last-line` or `json-field:<path>`). Start with `target` set to `cli:claude`, `cli:codex`, or `cli:grok`. The process is spawned with argv and no shell; after 600 seconds the process group is killed. Full stdout goes to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
 
+prompt 以 `-` 开头、又放在参数最前面时，paihuo 会在前面补一个空格，免得 CLI 把它当成选项。`--prompt={prompt}` 这类参数不变。
+
+If a prompt begins with `-` and comes first in its argument, paihuo puts a space in front so the CLI does not read it as an option. Arguments such as `--prompt={prompt}` stay as they are.
+
+退出码不为 0 时，结果一定以 `FAIL` 开头。结论本身以 `FAIL` 开头就保留，否则记为 `FAIL exit <退出码>: <原因>`：原因取提取出的结论，没有结论就取 stderr 最后一个非空行，都没有就只写退出码。结果是一行，最多 300 字符。命令无法启动时记为 `FAIL cannot start: <系统错误>`。
+
+If the exit code is not 0, the result always begins with `FAIL`. A conclusion that already begins with `FAIL` is kept. Otherwise the result is `FAIL exit <code>: <reason>`, where the reason is the extracted conclusion, else the last non-empty stderr line; with neither, only the code is given. It is one line of at most 300 characters. A command that cannot be started gives `FAIL cannot start: <system error>`.
+
 示例里的三条命令来自本机 `--help`：`claude -p` / `--print`、`codex exec`、`grok -p` / `--single`。
 
 The three example commands match local `--help`: `claude -p` / `--print`, `codex exec`, and `grok -p` / `--single`.

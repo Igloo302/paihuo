@@ -24,6 +24,15 @@ def main():
     elif mode == "sleep":
         print("started", flush=True)
         time.sleep(30)
+    elif mode == "argv":
+        print(json.dumps(sys.argv[2:]))
+    elif mode == "scripted":
+        script = json.loads(prompt)
+        sys.stdout.write(script.get("out", ""))
+        sys.stderr.write(script.get("err", ""))
+        sys.stdout.flush()
+        time.sleep(script.get("sleep", 0))
+        sys.exit(script["code"])
 
 
 if __name__ == "__main__":
