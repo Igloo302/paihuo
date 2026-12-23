@@ -6292,8 +6292,21 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(405, {"error": "method not allowed"})
 
 
-def _exit_on_signal(_signum, _frame):
-    raise SystemExit(0)
+class Server(ThreadingHTTPServer):
+    request_queue_size = 128  # With the default of 5, macOS refuses some of many.
+    ending = False
+
+    def service_actions(self):
+        """Called between requests.
+
+        Raised in the signal handler, the exception could be lost: Python drops
+        it if it was just cleaning up an object.
+        """
+        if self.ending:
+            raise SystemExit(0)
+
+    def end(self, _signum, _frame):
+        self.ending = True
 
 
 def listen_port():
@@ -6320,7 +6333,7 @@ def lock_folder():
 
 def listen(port):
     try:
-        return ThreadingHTTPServer((HOST, port), Handler)
+        return Server((HOST, port), Handler)
     except OSError as exc:
         raise SystemExit("cannot listen on %s:%s: %s" % (HOST, port, exc.strerror))
 
@@ -6341,15 +6354,13 @@ def main():
         remove_old_sessions(keep_days)
     start_acp_reaper(keep_days)
     # nohup ignores SIGHUP, and that has to stay so.
-    signals = [signal.SIGTERM, signal.SIGHUP]
+    signals = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
     signals = [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
     for signum in signals:
-        signal.signal(signum, _exit_on_signal)
+        signal.signal(signum, httpd.end)
     sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, port))
     try:
         httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
     finally:
         for signum in signals:
             signal.signal(signum, signal.SIG_IGN)

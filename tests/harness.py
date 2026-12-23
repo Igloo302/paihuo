@@ -169,7 +169,7 @@ class ServerCase(unittest.TestCase):
         self.mod.ACP_CANCEL_WAIT_SEC = 0.5
         self.mod.ISLAND = os.path.join(self.dir, "no-island")
         self.mod.ensure_logs_dir()
-        self.httpd = self.mod.ThreadingHTTPServer(("127.0.0.1", 0), self.mod.Handler)
+        self.httpd = self.mod.Server(("127.0.0.1", 0), self.mod.Handler)
         self.port = self.httpd.server_address[1]
         thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
         thread.daemon = True
