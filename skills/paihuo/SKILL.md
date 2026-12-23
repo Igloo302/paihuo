@@ -34,7 +34,7 @@ curl -sS http://127.0.0.1:8977/health
 
 ## 派一个活
 
-**1. 看能派给谁。** `stdout` 是一段 JSON 文本，里面每个 `id` 就是一个目标，例如 `cli:codex`、`acp:claude-acp`。
+**1. 看能派给谁。** `stdout` 是一段 JSON 文本，里面每个 `id` 就是一个目标，例如 `cli:codex`、`acp:claude-acp`。每台电脑配置的不一样，以这里列出的为准。
 
 ```bash
 paihuo /targets
@@ -50,7 +50,7 @@ JSON
 ```
 
 - `text`：对方看不到你和用户的对话，所以要写全：做什么、在哪里、不能动什么、怎样算完成。它是 JSON 字符串，里面的 `"` 写成 `\"`，换行写成 `\n`
-- `folder`：在哪个目录里做，写绝对路径或以 `~` 开头。要改某个项目就必须写，否则对方在 paihuo 的空目录里工作
+- `folder`：在哪个目录里做，写绝对路径或以 `~` 开头。要看或改某个项目就必须写，不写时对方在 paihuo 自己的工作目录里做，看不到项目。用户没说是哪个目录，就先问
 - `report`：写 `true`，对方就会用一行 `RESULT: …` 收尾
 
 **3. 等它做完。**
@@ -63,7 +63,7 @@ paihuo '/wait?sid=<sid>&timeout=100'
 - `waiting_for_input` 或 `done`：这一轮结束了
 - `failed`：没做成
 
-一次最多等 600 秒。如果你的命令有时间限制，`timeout` 要比它短。
+`timeout` 是这次最多等几秒，上限 600。你的命令有时间限制时，要写得更短：限制是 20 秒，就写 `timeout=15`，没等到就再执行一次。
 
 **4. 取结论。**
 
@@ -71,7 +71,7 @@ paihuo '/wait?sid=<sid>&timeout=100'
 paihuo '/show?sid=<sid>&extract=result'
 ```
 
-`result` 是结论行。以 `FAIL` 开头就是失败，后面是原因。`found` 是 `false` 时没有结论行，去掉 `&extract=result` 看全文。
+`result` 是结论行。以 `FAIL` 开头就是失败，后面是原因：把原因告诉用户，不要自己反复重派。`found` 是 `false` 时没有结论行，去掉 `&extract=result` 看全文。
 
 把结论原样告诉用户，说明是谁做的。这是对方自己的说法，用户要求确认时，去看实际的文件或测试结果。
 
@@ -79,7 +79,7 @@ paihuo '/show?sid=<sid>&extract=result'
 
 | 要做什么 | 命令 |
 | --- | --- |
-| 接着说（`cli:` 目标不行，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等 |
+| 接着说（`cli:` 目标不行，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等。先取好上一轮的结论：新的一轮开始后，旧的就查不到了 |
 | 一次派几个 | 每个 `/start` 都加上同一个 `"run": "<自己取的名字>"`，再用 `paihuo '/wait?run=<名字>&timeout=100'` 一起等 |
 | 看所有的活 | `paihuo /sessions`，结论在 `result`，`mine` 是 `true` 的是经 paihuo 派的 |
 | 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'` |
