@@ -1,0 +1,856 @@
+"""Unit, mocked service-manager, and end-to-end tests for install.sh and paihuo_cli.py."""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import json
+import os
+import plistlib
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+import paihuo_cli
+from tests.harness import ROOT, free_port
+
+
+def _isolated_env(home_dir: str, extra: dict | None = None) -> dict:
+    env = dict(os.environ)
+    env["HOME"] = home_dir
+    for var in (
+        "PAIHUO_HOME",
+        "PAIHUO_PORT",
+        "PAIHUO_BIN_DIR",
+        "PAIHUO_SERVICE_LABEL",
+        "PAIHUO_SOURCE",
+        "PAIHUO_TARBALL_URL",
+        "PAIHUO_PYTHON",
+        "PAIHUO_FOLDERS",
+        "PAIHUO_KEEP_DAYS",
+        "GROKBOT_APP",
+        "GEMINI_CHROME_BIN",
+    ):
+        env.pop(var, None)
+    env["SHELL"] = "/bin/zsh"
+    env["GROKBOT_APP"] = "/nonexistent"
+    env["GEMINI_CHROME_BIN"] = "/nonexistent"
+    env["DOUBAO_APP"] = "/nonexistent"
+    env["DOUBAO_CDP_PORT"] = "1"
+    env["PATH"] = os.path.join(home_dir, "empty-bin") + os.pathsep + env.get("PATH", "")
+    env["NO_PROXY"] = "127.0.0.1,localhost"
+    env["no_proxy"] = "127.0.0.1,localhost"
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _create_fake_cli(bin_dir: str, name: str) -> str:
+    os.makedirs(bin_dir, exist_ok=True)
+    path = os.path.join(bin_dir, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho ok\n")
+    os.chmod(path, 0o755)
+    return path
+
+
+class UnitHelpersTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-cli-unit-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def test_validate_port(self):
+        self.assertEqual(paihuo_cli.validate_port("8977"), 8977)
+        self.assertEqual(paihuo_cli.validate_port(1), 1)
+        self.assertEqual(paihuo_cli.validate_port(65535), 65535)
+        for bad in ("", "0", "-1", "65536", "abc", "89.7", "99999"):
+            with self.assertRaises(paihuo_cli.CliError):
+                paihuo_cli.validate_port(bad)
+
+    def test_validate_label(self):
+        self.assertEqual(paihuo_cli.validate_label("com.igloo.paihuo"), "com.igloo.paihuo")
+        self.assertEqual(paihuo_cli.validate_label("paihuo_2-dev"), "paihuo_2-dev")
+        for bad in ("", "../evil", "a/b", "a..b", "bad label", "x" * 65, ".hidden"):
+            if bad == ".hidden":
+                self.assertEqual(paihuo_cli.validate_label(bad), ".hidden")
+                continue
+            with self.assertRaises(paihuo_cli.CliError):
+                paihuo_cli.validate_label(bad)
+
+    def test_build_service_path_drops_relative_and_deduplicates(self):
+        real_dir = os.path.join(self.tmp, "bin")
+        os.makedirs(real_dir)
+        raw = os.pathsep.join([".", "relative/dir", "", real_dir, real_dir])
+        result = paihuo_cli.build_service_path(current_path=raw, home=self.tmp)
+        parts = result.split(os.pathsep)
+        self.assertEqual(parts.count(real_dir), 1)
+        self.assertNotIn(".", parts)
+        self.assertNotIn("relative/dir", parts)
+        self.assertTrue(all(os.path.isabs(p) for p in parts))
+
+    def test_detect_local_tools(self):
+        fake_bin = os.path.join(self.tmp, "tools")
+        _create_fake_cli(fake_bin, "codex")
+        _create_fake_cli(fake_bin, "npx")
+        island_dir = os.path.join(self.tmp, ".vibe-island", "bin")
+        _create_fake_cli(island_dir, "island")
+        tools = paihuo_cli.detect_local_tools(search_path=fake_bin, home=self.tmp)
+        cli_names = [item["name"] for item in tools["clis"]]
+        self.assertIn("codex", cli_names)
+        self.assertIsNotNone(tools["npx"])
+        self.assertIsNotNone(tools["island"])
+
+    def test_init_config_creates_preserves_and_refreshes(self):
+        install_dir = os.path.join(self.tmp, "app")
+        os.makedirs(os.path.join(install_dir, "examples"))
+        with open(os.path.join(install_dir, "examples", "mock_acp.py"), "w", encoding="utf-8") as fh:
+            fh.write("# mock\n")
+        fake_bin = os.path.join(self.tmp, "tools")
+        _create_fake_cli(fake_bin, "claude")
+
+        with mock.patch("paihuo_cli.build_service_path", return_value=fake_bin):
+            info = paihuo_cli.init_config(install_dir, python_bin="/usr/bin/python3", home=self.tmp)
+        self.assertTrue(info["key_created"])
+        key_path = os.path.join(install_dir, "api-key.txt")
+        self.assertEqual(os.stat(key_path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.join(install_dir, "logs")).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(install_dir, "workspace")).st_mode & 0o777, 0o700)
+
+        with open(key_path, encoding="utf-8") as fh:
+            original_key = fh.read().strip()
+        with open(os.path.join(install_dir, "acp-targets.json"), encoding="utf-8") as fh:
+            acp = json.load(fh)
+        self.assertEqual([item["name"] for item in acp], ["mock"])
+        with open(os.path.join(install_dir, "cli-targets.json"), encoding="utf-8") as fh:
+            clis = json.load(fh)
+        self.assertEqual([item["name"] for item in clis], ["claude"])
+        for empty_name in ("a2a-targets.json", "nodes.json", "plugins.json"):
+            with open(os.path.join(install_dir, empty_name), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), [])
+
+        # Customize cli-targets.json and install another CLI.
+        clis[0]["args"] = ["-p", "--custom", "{prompt}"]
+        with open(os.path.join(install_dir, "cli-targets.json"), "w", encoding="utf-8") as fh:
+            json.dump(clis, fh)
+        _create_fake_cli(fake_bin, "grok")
+
+        # Re-init without refresh leaves existing files untouched.
+        with mock.patch("paihuo_cli.build_service_path", return_value=fake_bin):
+            info2 = paihuo_cli.init_config(install_dir, python_bin="/usr/bin/python3", refresh=False, home=self.tmp)
+        self.assertFalse(info2["key_created"])
+        with open(key_path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), original_key)
+        with open(os.path.join(install_dir, "cli-targets.json"), encoding="utf-8") as fh:
+            self.assertEqual([item["name"] for item in json.load(fh)], ["claude"])
+
+        # Refresh appends newly detected CLI without overwriting existing entry.
+        with mock.patch("paihuo_cli.build_service_path", return_value=fake_bin):
+            info3 = paihuo_cli.init_config(install_dir, python_bin="/usr/bin/python3", refresh=True, home=self.tmp)
+        self.assertEqual(info3["added_clis"], ["grok"])
+        with open(os.path.join(install_dir, "cli-targets.json"), encoding="utf-8") as fh:
+            refreshed = json.load(fh)
+        self.assertEqual([item["name"] for item in refreshed], ["claude", "grok"])
+        self.assertEqual(refreshed[0]["args"], ["-p", "--custom", "{prompt}"])
+
+    def test_init_config_reports_broken_json_and_empty_key(self):
+        install_dir = os.path.join(self.tmp, "bad")
+        os.makedirs(install_dir)
+        with open(os.path.join(install_dir, "api-key.txt"), "w", encoding="utf-8") as fh:
+            fh.write("   \n")
+        with self.assertRaises(paihuo_cli.CliError) as ctx:
+            paihuo_cli.init_config(install_dir, home=self.tmp)
+        self.assertIn("空", ctx.exception.message)
+
+        with open(os.path.join(install_dir, "api-key.txt"), "w", encoding="utf-8") as fh:
+            fh.write("valid-test-key\n")
+        bad_cfg = os.path.join(install_dir, "cli-targets.json")
+        with open(bad_cfg, "w", encoding="utf-8") as fh:
+            fh.write("[\n  broken\n")
+        with self.assertRaises(paihuo_cli.CliError) as ctx2:
+            paihuo_cli.init_config(install_dir, home=self.tmp)
+        self.assertIn(bad_cfg, ctx2.exception.message)
+        self.assertIn("第 2 行", ctx2.exception.message)
+
+    def test_render_launchd_and_systemd_no_secrets_and_conflict_detection(self):
+        install_a = os.path.join(self.tmp, "a")
+        install_b = os.path.join(self.tmp, "b")
+        os.makedirs(install_a)
+        os.makedirs(install_b)
+        fake_key = "SUPER_SECRET_DO_NOT_LEAK"
+
+        plist_bytes = paihuo_cli.render_launchd_plist(
+            "com.igloo.test", install_a, "/usr/bin/python3", 9123, "/usr/bin:/bin", self.tmp
+        )
+        parsed = plistlib.loads(plist_bytes)
+        self.assertEqual(parsed["Label"], "com.igloo.test")
+        self.assertEqual(parsed["WorkingDirectory"], install_a)
+        self.assertEqual(parsed["EnvironmentVariables"]["PAIHUO_PORT"], "9123")
+        self.assertNotIn(fake_key, plist_bytes.decode("utf-8"))
+        self.assertNotIn("API_KEY", plist_bytes.decode("utf-8"))
+
+        plist_file = os.path.join(self.tmp, "com.igloo.test.plist")
+        with open(plist_file, "wb") as fh:
+            fh.write(plist_bytes)
+        paihuo_cli.check_launchd_conflict(plist_file, install_a)
+        with self.assertRaises(paihuo_cli.CliError):
+            paihuo_cli.check_launchd_conflict(plist_file, install_b)
+
+        unit_dir = os.path.join(self.tmp, "dir%with space")
+        unit_text = paihuo_cli.render_systemd_unit(
+            "paihuo-test", unit_dir, "/usr/bin/python3", 9124, "/usr/bin:/bin"
+        )
+        self.assertIn("KillMode=mixed", unit_text)
+        self.assertIn("Restart=always", unit_text)
+        self.assertIn("PAIHUO_PORT=9124", unit_text)
+        self.assertIn("dir%%with space", unit_text)
+        self.assertNotIn(fake_key, unit_text)
+
+        unit_file = os.path.join(self.tmp, "paihuo-test.service")
+        with open(unit_file, "w", encoding="utf-8") as fh:
+            fh.write(unit_text)
+        paihuo_cli.check_systemd_conflict(unit_file, unit_dir)
+        with self.assertRaises(paihuo_cli.CliError):
+            paihuo_cli.check_systemd_conflict(unit_file, install_b)
+
+    def test_shell_rc_add_idempotent_and_remove(self):
+        rc_path = os.path.join(self.tmp, ".zshrc")
+        with open(rc_path, "w", encoding="utf-8") as fh:
+            fh.write("export FOO=bar\n")
+        bin_dir = os.path.join(self.tmp, ".local", "bin")
+
+        res1 = paihuo_cli.ensure_bin_in_shell_rc(
+            bin_dir, home=self.tmp, current_path="/usr/bin:/bin", shell_env="/bin/zsh"
+        )
+        self.assertTrue(res1["updated"])
+        res2 = paihuo_cli.ensure_bin_in_shell_rc(
+            bin_dir, home=self.tmp, current_path="/usr/bin:/bin", shell_env="/bin/zsh"
+        )
+        self.assertFalse(res2["updated"])
+        with open(rc_path, encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertEqual(content.count(paihuo_cli.PATH_BLOCK_START), 1)
+        self.assertIn("export FOO=bar", content)
+
+        cleaned = paihuo_cli.remove_shell_rc_block(home=self.tmp)
+        self.assertEqual(cleaned, [rc_path])
+        with open(rc_path, encoding="utf-8") as fh:
+            after = fh.read()
+        self.assertNotIn(paihuo_cli.PATH_BLOCK_START, after)
+        self.assertIn("export FOO=bar", after)
+
+    def test_diagnose_stderr_translations(self):
+        cases = (
+            ("cannot listen on 127.0.0.1:8977: Address already in use", "已被其他程序占用"),
+            ("another paihuo is already running in /tmp/x", "已经有一个 paihuo"),
+            ("PAIHUO_FOLDERS must list existing folders", "PAIHUO_FOLDERS"),
+            ("PAIHUO_KEEP_DAYS must be a whole number", "PAIHUO_KEEP_DAYS"),
+            ("PAIHUO_PORT must be a number from 1 to 65535", "PAIHUO_PORT"),
+            ("api-key.txt is empty", "为空"),
+        )
+        for line, expected in cases:
+            msg, hints, tail = paihuo_cli.diagnose_stderr(self.tmp, 9001, extra_lines=[line])
+            self.assertIn(expected, msg, line)
+            self.assertTrue(hints)
+            self.assertEqual(tail, [line])
+
+    def test_http_get_json_ignores_unreachable_proxy(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+            def log_message(self, format, *args):
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        bad_proxy = {
+            "http_proxy": "http://127.0.0.1:1",
+            "HTTP_PROXY": "http://127.0.0.1:1",
+            "ALL_PROXY": "http://127.0.0.1:1",
+        }
+        with mock.patch.dict(os.environ, bad_proxy):
+            status, data = paihuo_cli.http_get_json(port, "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(data, {"status": "ok"})
+
+
+class MockedServiceManagersTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-cli-svc-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.install_dir = os.path.join(self.tmp, "paihuo")
+        os.makedirs(self.install_dir)
+        with open(os.path.join(self.install_dir, "paihuo.py"), "w", encoding="utf-8") as fh:
+            fh.write("# stub\n")
+
+    def test_launchd_start_rollback_on_health_failure(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("launchd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_run), \
+             mock.patch("paihuo_cli.wait_until_healthy", side_effect=paihuo_cli.CliError("health failed")):
+            with self.assertRaises(paihuo_cli.CliError):
+                paihuo_cli._start_and_verify(
+                    self.install_dir, 9125, "com.igloo.test", sys.executable, None, no_service=False
+                )
+
+        verbs = [c[1] for c in calls if c[0] == "launchctl"]
+        self.assertIn("bootstrap", verbs)
+        self.assertGreaterEqual(verbs.count("bootout"), 2)  # pre-unload + rollback
+        plist_path = paihuo_cli.launchd_plist_path("com.igloo.test", home=self.tmp)
+        self.assertFalse(os.path.exists(plist_path))
+        self.assertFalse(os.path.exists(paihuo_cli.service_meta_path(self.install_dir)))
+
+    def test_systemd_start_rollback_on_health_failure_and_uninstall(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("systemd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_run), \
+             mock.patch("paihuo_cli.wait_until_healthy", side_effect=paihuo_cli.CliError("health failed")):
+            with self.assertRaises(paihuo_cli.CliError):
+                paihuo_cli._start_and_verify(
+                    self.install_dir, 9126, "paihuo-test", sys.executable, None, no_service=False
+                )
+
+        self.assertTrue(any(c[:4] == ["systemctl", "--user", "enable", "--now"] for c in calls))
+        self.assertTrue(any(c[:4] == ["systemctl", "--user", "disable", "--now"] for c in calls))
+        unit_path = paihuo_cli.systemd_unit_path("paihuo-test", home=self.tmp)
+        self.assertFalse(os.path.exists(unit_path))
+
+        # Test remove_systemd removes existing unit file owned by this install_dir.
+        os.makedirs(os.path.dirname(unit_path), exist_ok=True)
+        with open(unit_path, "w", encoding="utf-8") as fh:
+            fh.write("[Service]\nWorkingDirectory=%s\n" % self.install_dir)
+        with mock.patch("paihuo_cli.subprocess.run", side_effect=fake_run):
+            self.assertTrue(paihuo_cli.remove_systemd(self.install_dir, "paihuo-test", home=self.tmp))
+        self.assertFalse(os.path.exists(unit_path))
+
+    def test_stop_and_remove_refuse_service_owned_by_other_dir(self):
+        other_dir = os.path.join(self.tmp, "other-install")
+        os.makedirs(other_dir)
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        # Foreign launchd plist must not be stopped or deleted.
+        plist_path = paihuo_cli.launchd_plist_path("com.igloo.other", home=self.tmp)
+        os.makedirs(os.path.dirname(plist_path), exist_ok=True)
+        with open(plist_path, "wb") as fh:
+            fh.write(
+                paihuo_cli.render_launchd_plist(
+                    "com.igloo.other", other_dir, sys.executable, 9127, "/usr/bin:/bin", self.tmp
+                )
+            )
+        with mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.platform.system", return_value="Darwin"), \
+             mock.patch("paihuo_cli.shutil.which", return_value="/bin/launchctl"), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_run):
+            self.assertFalse(paihuo_cli.stop_launchd(self.install_dir, "com.igloo.other", home=self.tmp))
+            self.assertFalse(paihuo_cli.remove_launchd(self.install_dir, "com.igloo.other", home=self.tmp))
+            self.assertEqual(paihuo_cli._stop_current(self.install_dir, explicit_label="com.igloo.other"), [])
+        self.assertTrue(os.path.isfile(plist_path))
+        self.assertEqual(calls, [])
+
+        # Foreign systemd unit must not be stopped or deleted.
+        unit_path = paihuo_cli.systemd_unit_path("paihuo-other", home=self.tmp)
+        os.makedirs(os.path.dirname(unit_path), exist_ok=True)
+        with open(unit_path, "w", encoding="utf-8") as fh:
+            fh.write(paihuo_cli.render_systemd_unit("paihuo-other", other_dir, sys.executable, 9128, "/usr/bin:/bin"))
+        with mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.platform.system", return_value="Linux"), \
+             mock.patch("paihuo_cli.shutil.which", return_value="/usr/bin/systemctl"), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_run):
+            self.assertFalse(paihuo_cli.stop_systemd(self.install_dir, "paihuo-other", home=self.tmp))
+            self.assertFalse(paihuo_cli.remove_systemd(self.install_dir, "paihuo-other", home=self.tmp))
+            self.assertEqual(paihuo_cli._stop_current(self.install_dir, explicit_label="paihuo-other"), [])
+        self.assertTrue(os.path.isfile(unit_path))
+        self.assertEqual(calls, [])
+
+    def test_rollback_restores_existing_plist_and_unit_and_kills_unlocked_proc(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        # Existing launchd plist is restored & re-bootstrapped on failed health check.
+        plist_path = paihuo_cli.launchd_plist_path("com.igloo.upgrade", home=self.tmp)
+        os.makedirs(os.path.dirname(plist_path), exist_ok=True)
+        old_plist = paihuo_cli.render_launchd_plist(
+            "com.igloo.upgrade", self.install_dir, sys.executable, 9130, "/usr/bin:/bin", self.tmp
+        )
+        with open(plist_path, "wb") as fh:
+            fh.write(old_plist)
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("launchd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_run), \
+             mock.patch("paihuo_cli.wait_until_healthy", side_effect=paihuo_cli.CliError("health failed")):
+            with self.assertRaises(paihuo_cli.CliError):
+                paihuo_cli._start_and_verify(
+                    self.install_dir, 9131, "com.igloo.upgrade", sys.executable, None, no_service=False
+                )
+        with open(plist_path, "rb") as fh:
+            self.assertEqual(fh.read(), old_plist)
+        self.assertGreaterEqual(sum(1 for c in calls if c[:2] == ["launchctl", "bootstrap"]), 2)
+
+        # Existing systemd unit is restored & re-enabled on failed health check.
+        calls.clear()
+        unit_path = paihuo_cli.systemd_unit_path("paihuo-upgrade", home=self.tmp)
+        os.makedirs(os.path.dirname(unit_path), exist_ok=True)
+        old_unit = paihuo_cli.render_systemd_unit(
+            "paihuo-upgrade", self.install_dir, sys.executable, 9132, "/usr/bin:/bin"
+        )
+        with open(unit_path, "w", encoding="utf-8") as fh:
+            fh.write(old_unit)
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("systemd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_run), \
+             mock.patch("paihuo_cli.wait_until_healthy", side_effect=paihuo_cli.CliError("health failed")):
+            with self.assertRaises(paihuo_cli.CliError):
+                paihuo_cli._start_and_verify(
+                    self.install_dir, 9133, "paihuo-upgrade", sys.executable, None, no_service=False
+                )
+        with open(unit_path, "r", encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), old_unit)
+        self.assertGreaterEqual(sum(1 for c in calls if c[:4] == ["systemctl", "--user", "enable", "--now"]), 1)
+        self.assertTrue(any(c[:3] == ["systemctl", "--user", "restart"] for c in calls))
+
+        # Background rollback kills freshly spawned proc even before paihuo.lock exists.
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        paihuo_cli.stop_background(self.install_dir, timeout=2.0, proc=proc)
+        self.assertIsNotNone(proc.poll())
+
+    def test_concurrent_is_lock_held_and_purge_and_wrapper_guards(self):
+        import fcntl
+
+        lock_path = os.path.join(self.install_dir, "paihuo.lock")
+        with open(lock_path, "w", encoding="utf-8"):
+            pass
+        # Shared probe must not block another shared probe on an unlocked file.
+        fd = os.open(lock_path, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            self.assertFalse(paihuo_cli.is_lock_held(self.install_dir))
+        finally:
+            os.close(fd)
+
+        # Non-paihuo dir and symlink are rejected by _is_safe_to_purge.
+        non_paihuo = os.path.join(self.tmp, "random-dir")
+        os.makedirs(non_paihuo)
+        self.assertFalse(paihuo_cli._is_safe_to_purge(non_paihuo))
+        link_dir = os.path.join(self.tmp, "link-dir")
+        os.symlink(self.install_dir, link_dir)
+        self.assertFalse(paihuo_cli._is_safe_to_purge(link_dir))
+
+        # Secondary uninstall leaves primary wrapper and rc block untouched.
+        primary_dir = os.path.join(self.tmp, "primary")
+        os.makedirs(primary_dir)
+        bin_dir = os.path.join(self.tmp, "bin")
+        wrapper = paihuo_cli.install_cli_wrapper(primary_dir, bin_dir, sys.executable)
+        rc_path = os.path.join(self.tmp, ".zshrc")
+        with open(rc_path, "w", encoding="utf-8") as fh:
+            fh.write("%s\nexport PATH=\"%s:$PATH\"\n%s\n" % (paihuo_cli.PATH_BLOCK_START, bin_dir, paihuo_cli.PATH_BLOCK_END))
+        with mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.default_bin_dir", return_value=bin_dir):
+            ns = paihuo_cli.build_parser().parse_args(["uninstall", "--dir", self.install_dir])
+            self.assertEqual(paihuo_cli.cmd_uninstall(ns), 0)
+        self.assertTrue(os.path.isfile(wrapper))
+        with open(rc_path, encoding="utf-8") as fh:
+            self.assertIn(paihuo_cli.PATH_BLOCK_START, fh.read())
+
+    def test_linux_falls_back_to_background_without_systemd_user(self):
+        failed = subprocess.CompletedProcess(["systemctl"], 1, "", "Failed to connect to bus")
+        with mock.patch("paihuo_cli.shutil.which", return_value="/usr/bin/systemctl"), \
+             mock.patch("paihuo_cli.subprocess.run", return_value=failed):
+            mode, note = paihuo_cli.choose_service_mode(no_service=False, platform_name="Linux")
+        self.assertEqual(mode, "background")
+        self.assertIn("systemd", note or "")
+
+
+class InstallerEndToEndTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-cli-e2e-"))
+        self.home = os.path.join(self.tmp, "home")
+        self.install_dir = os.path.join(self.home, ".paihuo")
+        self.bin_dir = os.path.join(self.home, ".local", "bin")
+        os.makedirs(self.home)
+        self.addCleanup(self._cleanup_dirs)
+
+    def _cleanup_dirs(self):
+        wrapper = os.path.join(self.bin_dir, "paihuo")
+        if os.path.isfile(wrapper):
+            subprocess.run(
+                [wrapper, "stop", "--dir", self.install_dir],
+                env=_isolated_env(self.home),
+                capture_output=True,
+                timeout=20,
+            )
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run_wrapper(self, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+        wrapper = os.path.join(self.bin_dir, "paihuo")
+        return subprocess.run(
+            [wrapper] + list(args),
+            env=env or _isolated_env(self.home),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def test_full_local_install_lifecycle_and_idempotency(self):
+        port = free_port()
+        env = _isolated_env(self.home)
+        install_sh = os.path.join(ROOT, "install.sh")
+
+        done = subprocess.run(
+            [
+                "bash",
+                install_sh,
+                "--no-service",
+                "--dir",
+                self.install_dir,
+                "--bin-dir",
+                self.bin_dir,
+                "--port",
+                str(port),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + "\n" + done.stderr)
+        self.assertIn("paihuo 已安装并成功启动", done.stdout)
+        self.assertTrue(os.path.isfile(os.path.join(self.install_dir, "paihuo.py")))
+        self.assertTrue(os.path.isfile(os.path.join(self.install_dir, "gemini_web_images.py")))
+        self.assertEqual(os.stat(os.path.join(self.install_dir, "api-key.txt")).st_mode & 0o777, 0o600)
+
+        # Wrapper status & doctor succeed.
+        st = self._run_wrapper("status", "--dir", self.install_dir, env=env)
+        self.assertEqual(st.returncode, 0, st.stdout + st.stderr)
+        doc = self._run_wrapper("doctor", "--dir", self.install_dir, env=env)
+        self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
+
+        # Key command masks secret by default, --raw matches api-key.txt.
+        with open(os.path.join(self.install_dir, "api-key.txt"), encoding="utf-8") as fh:
+            real_key = fh.read().strip()
+        key_masked = self._run_wrapper("key", "--dir", self.install_dir, env=env)
+        self.assertEqual(key_masked.returncode, 0, key_masked.stderr)
+        self.assertNotIn(real_key, key_masked.stdout)
+        key_raw = self._run_wrapper("key", "--dir", self.install_dir, "--raw", env=env)
+        self.assertEqual(key_raw.returncode, 0, key_raw.stderr)
+        self.assertEqual(key_raw.stdout.strip(), real_key)
+
+        # Re-run install.sh without --port preserves custom port, api-key.txt,
+        # custom cli-targets.json, and restarts the running process.
+        old_pid = paihuo_cli.read_pid_file(self.install_dir)
+        self.assertIsNotNone(old_pid)
+        custom_cli = [{"name": "mycli", "cmd": "echo", "args": ["{prompt}"], "extract": "last-line"}]
+        cli_path = os.path.join(self.install_dir, "cli-targets.json")
+        with open(cli_path, "w", encoding="utf-8") as fh:
+            json.dump(custom_cli, fh)
+        done2 = subprocess.run(
+            [
+                "bash",
+                install_sh,
+                "--no-service",
+                "--dir",
+                self.install_dir,
+                "--bin-dir",
+                self.bin_dir,
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(done2.returncode, 0, done2.stdout + "\n" + done2.stderr)
+        self.assertIn("http://127.0.0.1:%d" % port, done2.stdout)
+        self.assertIn("正在重启", done2.stdout)
+        new_pid = paihuo_cli.read_pid_file(self.install_dir)
+        self.assertIsNotNone(new_pid)
+        self.assertNotEqual(new_pid, old_pid)
+        with open(os.path.join(self.install_dir, "api-key.txt"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read().strip(), real_key)
+        with open(cli_path, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), custom_cli)
+
+        # Restart and stop.
+        rst = self._run_wrapper("restart", "--dir", self.install_dir, "--no-service", env=env)
+        self.assertEqual(rst.returncode, 0, rst.stdout + rst.stderr)
+        stp = self._run_wrapper("stop", "--dir", self.install_dir, env=env)
+        self.assertEqual(stp.returncode, 0, stp.stdout + stp.stderr)
+        self.assertFalse(paihuo_cli.is_lock_held(self.install_dir))
+        self.assertFalse(paihuo_cli.port_listening(port))
+
+        # Uninstall without --purge keeps data directory and cleans rc block.
+        un = self._run_wrapper("uninstall", "--dir", self.install_dir, "--bin-dir", self.bin_dir, env=env)
+        self.assertEqual(un.returncode, 0, un.stdout + un.stderr)
+        self.assertTrue(os.path.isdir(self.install_dir))
+        self.assertFalse(os.path.exists(os.path.join(self.bin_dir, "paihuo")))
+        zshrc = os.path.join(self.home, ".zshrc")
+        if os.path.exists(zshrc):
+            with open(zshrc, encoding="utf-8") as fh:
+                self.assertNotIn(paihuo_cli.PATH_BLOCK_START, fh.read())
+
+        # Re-run setup --no-start then uninstall --purge removes data dir.
+        subprocess.run(
+            [
+                sys.executable,
+                os.path.join(self.install_dir, "paihuo_cli.py"),
+                "setup",
+                "--dir",
+                self.install_dir,
+                "--bin-dir",
+                self.bin_dir,
+                "--no-start",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+        )
+        purged = self._run_wrapper(
+            "uninstall", "--dir", self.install_dir, "--bin-dir", self.bin_dir, "--purge", env=env
+        )
+        self.assertEqual(purged.returncode, 0, purged.stdout + purged.stderr)
+        self.assertFalse(os.path.exists(self.install_dir))
+
+    def test_simulated_curl_pipe_bash_tarball_install(self):
+        serve_dir = os.path.join(self.tmp, "serve")
+        os.makedirs(serve_dir)
+        tar_path = os.path.join(serve_dir, "paihuo.tar.gz")
+        with tarfile.open(tar_path, "w:gz") as tf:
+            for name in os.listdir(ROOT):
+                if name.endswith(".py") or name.endswith(".example.json") or name in (
+                    "install.sh",
+                    "README.md",
+                    "LICENSE",
+                    "examples",
+                    "skills",
+                ):
+                    tf.add(os.path.join(ROOT, name), arcname="paihuo-main/" + name)
+
+        class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+        handler = functools.partial(QuietHandler, directory=serve_dir)
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        http_port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        port = free_port()
+        with open(os.path.join(ROOT, "install.sh"), "rb") as fh:
+            script_bytes = fh.read()
+
+        env = _isolated_env(
+            self.home,
+            {
+                "PAIHUO_TARBALL_URL": "http://127.0.0.1:%d/paihuo.tar.gz" % http_port,
+                "PAIHUO_HOME": self.install_dir,
+                "PAIHUO_BIN_DIR": self.bin_dir,
+                "PAIHUO_PORT": str(port),
+            },
+        )
+        done = subprocess.run(
+            ["bash", "-s", "--", "--no-service", "--no-path-edit"],
+            input=script_bytes,
+            env=env,
+            capture_output=True,
+            timeout=45,
+        )
+        out = done.stdout.decode("utf-8", "replace")
+        err = done.stderr.decode("utf-8", "replace")
+        self.assertEqual(done.returncode, 0, out + "\n" + err)
+        self.assertIn("paihuo 已安装并成功启动", out)
+        self.assertEqual(self._run_wrapper("status", "--dir", self.install_dir, env=env).returncode, 0)
+        self.assertEqual(self._run_wrapper("stop", "--dir", self.install_dir, env=env).returncode, 0)
+
+    def test_port_conflict_against_another_real_paihuo(self):
+        port = free_port()
+        dir_a = os.path.join(self.tmp, "dir-a")
+        dir_b = os.path.join(self.tmp, "dir-b")
+        env = _isolated_env(self.home)
+        install_sh = os.path.join(ROOT, "install.sh")
+
+        ok_a = subprocess.run(
+            ["bash", install_sh, "--no-service", "--no-path-edit", "--dir", dir_a, "--bin-dir", self.bin_dir, "--port", str(port)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(ok_a.returncode, 0, ok_a.stdout + ok_a.stderr)
+        self.addCleanup(
+            lambda: subprocess.run(
+                [sys.executable, os.path.join(dir_a, "paihuo_cli.py"), "stop", "--dir", dir_a],
+                env=env,
+                capture_output=True,
+                timeout=20,
+            )
+        )
+
+        bad_b = subprocess.run(
+            ["bash", install_sh, "--no-service", "--no-path-edit", "--dir", dir_b, "--bin-dir", self.bin_dir, "--port", str(port)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertNotEqual(bad_b.returncode, 0)
+        self.assertIn("--port", bad_b.stderr)
+        self.assertIn("另一个目录", bad_b.stderr)
+        # First instance remains healthy.
+        status_a = subprocess.run(
+            [sys.executable, os.path.join(dir_a, "paihuo_cli.py"), "status", "--dir", dir_a],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(status_a.returncode, 0, status_a.stdout + status_a.stderr)
+
+        # Plain non-paihuo TCP listener is also detected and left untouched.
+        raw_sock = socket.socket()
+        raw_sock.bind(("127.0.0.1", 0))
+        raw_sock.listen(16)
+        raw_port = raw_sock.getsockname()[1]
+
+        def _accept_and_close():
+            while True:
+                try:
+                    conn, _ = raw_sock.accept()
+                except OSError:
+                    break
+                conn.close()
+
+        acceptor = threading.Thread(target=_accept_and_close, daemon=True)
+        acceptor.start()
+        self.addCleanup(raw_sock.close)
+        dir_c = os.path.join(self.tmp, "dir-c")
+        bad_c = subprocess.run(
+            ["bash", install_sh, "--no-service", "--no-path-edit", "--dir", dir_c, "--bin-dir", self.bin_dir, "--port", str(raw_port)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertNotEqual(bad_c.returncode, 0)
+        self.assertIn("已被其他程序占用", bad_c.stderr)
+        self.assertIn("--port", bad_c.stderr)
+
+        # doctor reports the raw listening socket as port occupied, not "not running".
+        doc_c = subprocess.run(
+            [sys.executable, os.path.join(dir_c, "paihuo_cli.py"), "doctor", "--dir", dir_c, "--port", str(raw_port)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertNotEqual(doc_c.returncode, 0)
+        self.assertIn("已被其他程序占用", doc_c.stdout)
+        self.assertNotIn("服务当前未运行", doc_c.stdout)
+
+    def test_install_sh_error_paths(self):
+        install_sh = os.path.join(ROOT, "install.sh")
+        env = _isolated_env(self.home)
+
+        # Invalid port.
+        r1 = subprocess.run(
+            ["bash", install_sh, "--port", "99999", "--dir", self.install_dir],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertNotEqual(r1.returncode, 0)
+        self.assertIn("超出范围", r1.stderr)
+
+        # Fake old Python (< 3.9).
+        old_py = os.path.join(self.tmp, "old-python")
+        with open(old_py, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then\n  case \"$2\" in *SystemExit*) exit 1;; *) echo 3.8.10;; esac\nfi\n")
+        os.chmod(old_py, 0o755)
+        r2 = subprocess.run(
+            ["bash", install_sh, "--dir", self.install_dir],
+            env=_isolated_env(self.home, {"PAIHUO_PYTHON": old_py}),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("3.9", r2.stderr)
+
+        # Symlinked --dir pointing to the same physical checkout must not delete examples/skills/docs.
+        src_copy = os.path.join(self.tmp, "src-checkout")
+        os.makedirs(os.path.join(src_copy, "examples"))
+        with open(os.path.join(src_copy, "paihuo.py"), "w", encoding="utf-8") as fh:
+            fh.write("# stub\n")
+        with open(os.path.join(src_copy, "paihuo_cli.py"), "w", encoding="utf-8") as fh:
+            fh.write("raise SystemExit(0)\n")
+        with open(os.path.join(src_copy, "examples", "keep.txt"), "w", encoding="utf-8") as fh:
+            fh.write("keep\n")
+        src_link = os.path.join(self.tmp, "src-link")
+        os.symlink(src_copy, src_link)
+        r4 = subprocess.run(
+            ["bash", install_sh, "--from", src_copy, "--dir", src_link, "--no-start", "--no-path-edit"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(r4.returncode, 0, r4.stdout + r4.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(src_copy, "examples", "keep.txt")))
+
+        # Unreachable tarball URL.
+        dead_port = free_port()
+        r3 = subprocess.run(
+            ["bash", install_sh, "--dir", self.install_dir],
+            env=_isolated_env(self.home, {"PAIHUO_TARBALL_URL": "http://127.0.0.1:%d/missing.tar.gz" % dead_port}),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn("下载安装包失败", r3.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.install_dir, "paihuo.py")))
+
+
+if __name__ == "__main__":
+    unittest.main()
