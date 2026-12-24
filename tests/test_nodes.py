@@ -21,7 +21,7 @@ from collections import namedtuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, quote, urlsplit
 
-from tests.harness import ROOT, STUB, STUB_CLI, free_port
+from tests.harness import ROOT, STUB, STUB_CLI, STUB_PLUGIN, free_port
 
 LIMIT = 90  # Seconds. Only a test that fails ever waits this long.
 NODE_KEY_ENV = "PAIHUO_TEST_NODE_KEY"
@@ -639,6 +639,26 @@ class SessionTest(NodeCase):
             sid = self.start("tokyo/cli:cwd", folder=given)
             self.wait(sid)
             self.assertEqual(self.result(sid), folder)
+
+    def test_the_files_of_a_plugin_are_paths_on_the_node(self):
+        os.makedirs(self.tokyo.path("plugins", "echo"))
+        manifest = {"api": 1, "name": "echo", "version": "1", "targets": ["files"]}
+        manifest.update(cmd=sys.executable, files=True)
+        manifest["args"] = [STUB_PLUGIN, self.tokyo.path("heard.txt")]
+        self.tokyo.write("plugins/echo/plugin.json", json.dumps(manifest))
+        self.tokyo.write("plugins.json", '[{"name": "echo", "permission": "work"}]')
+        self.addCleanup(self.tokyo.write, "plugins.json", "[]")
+        orders = {"make": ["a b.png"], "hand": ["file://$F/a%20b.png"]}
+        sid = self.start("tokyo/echo:files", json.dumps(orders))
+        self.assertEqual(self.wait(sid), "waiting_for_input")
+        there = self.tokyo.path("logs", "files", sid.partition("/")[2], "a b.png")
+        self.assertTrue(os.path.isfile(there))
+        shown = json.loads(self.mac.call("GET", "/show?sid=" + sid)[1]["stdout"])
+        result = self.mac.call("GET", "/show?extract=result&sid=" + sid)[1]
+        tool = self.tool("show", sid=sid)[1]
+        for answer in (shown, result, tool):
+            self.assertEqual(answer.get("files"), [there])
+        self.assertFalse(os.path.exists(self.mac.path("logs", "files")))
 
     def test_the_options_are_checked_on_the_node(self):
         for fields in (

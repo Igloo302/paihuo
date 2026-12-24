@@ -37,7 +37,8 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
   "accepts": ["folder", "model", "effort"],
   "multi_turn": true,
   "concurrent": 1,
-  "env": ["ECHO_TOKEN"]
+  "env": ["ECHO_TOKEN"],
+  "files": true
 }
 ```
 
@@ -54,6 +55,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 | `multi_turn` | 否 | 默认 `true`：一轮结束后还能用 `/send` 接着说。写 `false` 时，第一轮结束会话就结束，也不能再打开 |
 | `concurrent` | 否 | 这个插件最多同时有几个会话，从 1 起。多出来的 `/start` 返回 429。等着 `/send` 的空闲会话也算，能重新打开的除外：它会让出名额。不写就只受总数限制：ACP 和插件的会话加起来最多 4 个 |
 | `env` | 否 | 你需要的环境变量的名字，见下文「环境」 |
+| `files` | 否 | 写 `true` 时，你可以返回文件，见下文「返回文件」 |
 
 - `cmd` 和 `args` 里，含 `/`、以 `.` 或 `~` 开头，或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值算路径，相对于插件的文件夹；`~` 是用户目录。以 `@` 开头的值不算路径，例如 `@scope/pkg`。`--config=./x.json` 含 `/`，会被当成一个路径，请拆成两个参数。网址也一样，所以请写在程序里。其他值原样传给程序，例如 `python3`、`-u`，只去掉前后的空格。
 - 可选字段写 `null` 等于没写。不认识的字段会被忽略。
@@ -118,6 +120,23 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 
 `/start` 带 `"report": true` 时，paihuo 会在任务文字末尾加一句话，要求对方用这样一行收尾。你把任务转给一个能听懂的 agent 时，它自己会写；你的程序自己产生回答时，由程序来写。没有这一行也不算错，只是 `found` 为 `false`，用户要看全文。
 
+### 返回文件（可选）
+
+回答里有文件时，例如下载的图片，在清单里写 `"files": true`。这样每个会话都有自己的文件夹，`session/new` 和 `session/resume` 的 `_meta.paihuo.files` 是它的绝对路径。把文件写进去，写完再发一条 `agent_message_chunk`，内容是 `resource_link`：
+
+```json
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "echo-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "resource_link", "name": "my cat.png", "uri": "file:///Users/me/paihuo/logs/files/acp-1/my%20cat.png"}}}}
+```
+
+用户在 `/show` 的 `files` 里看到这一轮所有文件的绝对路径，`extract=result` 和 MCP 的 `show` 也一样。
+
+- `uri` 以 `file://` 开头，后面是绝对路径，按 UTF-8 写成百分号编码：除了空格和非 ASCII 字符，`%`、`#` 和 `?` 也要编码，否则文件不收，或者认成另一个。在 Python 里用 `pathlib.Path(path).as_uri()`。文件名里不能有换行等控制字符。`name` 必须有，paihuo 目前不用它。
+- 只收这个文件夹里已经存在的普通文件，子文件夹里的也可以。别处的文件、指向别处的链接都不收：不会出现在 `files` 里，paihuo 在自己的 stderr 里写一行，这一轮照常进行。
+- 一轮最多 20 个；所有路径写成 JSON，一共最多 5000 个字符。下一轮从空的开始，以前的文件留在原处。
+- 要在回答 `session/prompt` 之前发。也发一点文字，用户才知道文件是什么。
+- 文件夹和会话的日志一起删除。paihuo 只在你返回文件时看它在不在这个文件夹里，不打开、不检查内容、也不复制；在别的机器上做的任务，路径是那台机器上的。
+- 文件夹里也可以放你自己的数据，例如接着说所需要的。
+
 ### 等待、超时和取消
 
 - **沉默。** 一轮中 stdout 120 秒没有任何输出（stderr 不算），paihuo 就认为它卡住了：这一轮失败，会话结束。要等很久时，先报告一个工具调用，做完再报告完成；中间不受这条限制。用户目前看不到 `title`：
@@ -180,7 +199,7 @@ paihuo 马上回答，不会去问用户。`work` 选 `allow_once` 或 `allow_al
 python3 paihuo.py --check-plugin <文件夹> --target <目标> --prompt "一句话"
 ```
 
-不用启用，不用启动 paihuo，也不会留下记录。它检查清单，把问题一次列全，然后在临时文件夹里启动插件，做 `initialize` 和 `session/new`，打印收到的回答。带 `--prompt` 时再做一轮：打印文字、`RESULT:` 行、怎么结束的。最后告诉插件停下，看进程有没有退出。`--target` 只写目标名，例如 `plain`，不是 `echo:plain`；不写就用第一个目标。
+不用启用，不用启动 paihuo，也不会留下记录。它检查清单，把问题一次列全，然后在临时文件夹里启动插件，做 `initialize` 和 `session/new`，打印收到的回答。带 `--prompt` 时再做一轮：打印文字、`RESULT:` 行、怎么结束的。返回的文件会列成 `ok    file: …`，不收的是 `FAIL`。最后告诉插件停下，看进程有没有退出。`--target` 只写目标名，例如 `plain`，不是 `echo:plain`；不写就用第一个目标。
 
 - `ok` 正常，`note` 供参考，`FAIL` 要改。有 `FAIL` 时退出码是 1，否则是 0。
 - 用的是 paihuo 自己的代码，超时和沉默的规则也一样。权限请求按 `readonly` 回答。
@@ -255,7 +274,8 @@ This one shows every field; the example uses only some of them:
   "accepts": ["folder", "model", "effort"],
   "multi_turn": true,
   "concurrent": 1,
-  "env": ["ECHO_TOKEN"]
+  "env": ["ECHO_TOKEN"],
+  "files": true
 }
 ```
 
@@ -272,6 +292,7 @@ This one shows every field; the example uses only some of them:
 | `multi_turn` | no | `true` by default: after a turn, `/send` can continue. With `false`, the session ends with its first turn and cannot be opened again |
 | `concurrent` | no | How many sessions of this plugin there may be at a time, from 1. One more `/start` is a 429. An idle session that waits for `/send` counts too, unless it can be opened again: then it gives way. Without it only the general limit holds: 4 sessions of ACP targets and plugins together |
 | `env` | no | The names of the environment variables you need, see "Environment" below |
+| `files` | no | With `true` you can hand back files, see "Handing back files" below |
 
 - In `cmd` and `args`, a value that contains `/`, begins with `.` or `~`, or ends in `.py` `.js` `.mjs` `.cjs` `.sh` is a path, relative to the folder of the plugin. `~` is the home directory. A value that begins with `@`, such as `@scope/pkg`, is no path. `--config=./x.json` contains `/` and would be taken for one path, so write two arguments. The same goes for a URL, so keep it in your program. Anything else is passed on as it is, such as `python3` or `-u`, but without spaces around it.
 - An optional field that is `null` counts as left out. Unknown fields are ignored.
@@ -336,6 +357,23 @@ After `/wait`, users mostly read only the result: the last line of the answer th
 
 If `/start` has `"report": true`, paihuo adds a sentence to the end of the task that asks for such a line. If you pass the task on to an agent that understands it, the agent writes the line; if your program makes the answer itself, the program has to. An answer without the line is not an error, but then `found` is `false`, and the user has to read the whole text.
 
+### Handing back files (optional)
+
+If your answer has files, such as pictures that you have downloaded, write `"files": true` in the manifest. Every session then has a folder of its own; `_meta.paihuo.files` in `session/new` and `session/resume` is its absolute path. Write the file there, and when it is complete, send an `agent_message_chunk` with a `resource_link`:
+
+```json
+{"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "echo-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "resource_link", "name": "my cat.png", "uri": "file:///Users/me/paihuo/logs/files/acp-1/my%20cat.png"}}}}
+```
+
+The user finds the absolute paths of all files of the turn in `files` of `/show`, also with `extract=result` and in `show` of MCP.
+
+- `uri` begins with `file://`, followed by the absolute path, percent-encoded as UTF-8: not only spaces and characters outside ASCII, but also `%`, `#` and `?`. Otherwise the file is not taken, or is mistaken for another one. In Python, use `pathlib.Path(path).as_uri()`. The name of the file has no line break or other control character. `name` is required, but paihuo does not use it yet.
+- Only regular files that exist in this folder are taken, those in subfolders included. A file elsewhere, or a link that leads elsewhere, is not: it is missing in `files`, paihuo writes one line to its own stderr, and the turn goes on.
+- At most 20 in a turn; all paths together, written as JSON, at most 5000 characters. The next turn begins with none; the earlier files stay where they are.
+- Send it before you answer `session/prompt`. Send some text as well, so that the user knows what the file is.
+- The folder is deleted together with the logs of the session. paihuo looks only once, when you hand the file back, whether it is in this folder; it does not open it, check what is in it or copy it. For a task on another machine, the path is one of that machine.
+- You may also keep data of your own in the folder, such as what you need to go on with a conversation.
+
 ### Waiting, time limits and cancelling
 
 - **Silence.** If a turn has no output on stdout for 120 seconds (stderr does not count), paihuo takes it for stuck: the turn fails and the session ends. If something takes long, report a tool call first, and its end afterwards. In between, this rule does not hold. The user does not see the `title` at present:
@@ -398,7 +436,7 @@ This is not a sandbox. Your program runs as the user and can read and change the
 python3 paihuo.py --check-plugin <folder> --target <target> --prompt "a sentence"
 ```
 
-The plugin does not have to be enabled, paihuo does not have to run, and nothing is left behind. The command checks the manifest and lists all problems at once. Then it starts the plugin in a temporary folder, does `initialize` and `session/new` and prints the answers. With `--prompt` it also does one turn and prints the text, the `RESULT:` line and how the turn ended. Finally it tells the plugin to stop and looks whether the process is gone. `--target` takes the bare name, such as `plain`, not `echo:plain`; without it, the first target is used.
+The plugin does not have to be enabled, paihuo does not have to run, and nothing is left behind. The command checks the manifest and lists all problems at once. Then it starts the plugin in a temporary folder, does `initialize` and `session/new` and prints the answers. With `--prompt` it also does one turn and prints the text, the `RESULT:` line and how the turn ended. Files that you hand back are listed as `ok    file: …`; one that is not taken is a `FAIL`. Finally it tells the plugin to stop and looks whether the process is gone. `--target` takes the bare name, such as `plain`, not `echo:plain`; without it, the first target is used.
 
 - `ok` is fine, `note` is for your information, `FAIL` has to be fixed. The exit code is 1 with a `FAIL`, else 0.
 - It runs the code of paihuo itself, with the same rules for time limits and silence. Requests for a permission are answered as for `readonly`.

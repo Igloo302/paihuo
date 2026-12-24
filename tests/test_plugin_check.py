@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import pathlib
 import re
 import shutil
 import signal
@@ -318,6 +319,31 @@ class CheckTest(PluginCase):
         self.assertIn("note  it asks for a permission; the check gives none", text)
         self.assertIn("RESULT: reject_once", text)
 
+    def test_files_that_are_handed_back(self):
+        name = "a " + "b" * 80 + ".png"
+        good = "file://$F/" + name.replace(" ", "%20")
+        orders = {"make": [name], "hand": [good, "file://$F/none.png", None]}
+        with contextlib.redirect_stderr(io.StringIO()):
+            text = self.fails(
+                "2 to fix", prompt=json.dumps(orders), targets=["files"], files=True
+            )
+        self.assertRegex(
+            text, "(?m)^ok    file: file:///.*/logs/files/acp-check/a%20b{80}.png$"
+        )
+        why = (
+            'plugin.json needs "files": true, and the file has to be in '
+            "_meta.paihuo.files; for the address and the limits see "
+            '"Handing back files" in docs/plugins.md'
+        )
+        for uri in ("file:///.*/logs/files/acp-check/none.png", ""):
+            self.assertRegex(text, "(?m)^FAIL  %s: %s$" % (uri, re.escape(why)))
+        code, text = self.check(prompt=json.dumps(dict(orders, hand=[good])))
+        self.assertEqual(code, 0, text)
+
+    def test_a_file_without_the_field_in_the_manifest(self):
+        prompt = json.dumps({"hand": ["file://" + DOCS]})
+        self.fails("FAIL  file://.*/plugins.md: .* needs", prompt=prompt, targets=["files"])
+
     def test_the_installation_is_left_alone(self):
         sid = self.start("acp:ok")
         self.wait(sid)
@@ -519,6 +545,36 @@ class DocsTest(PluginCase):
             given.append(proc.stdout.readline().decode("utf-8").rstrip("\n"))
             self.assertTrue(given[-1])
         self.assertEqual(given[1:], said)
+
+    def test_a_file_is_handed_back_as_shown(self):
+        [line] = re.findall(r'(?m)^\{.*"resource_link".*$', self.english)
+        target = {"permission": "work", "files": True}
+        client = self.mod.AcpClient("acp-1", target, "/")
+        path = os.path.join(self.dir, "logs", "files", "acp-1", "my cat.png")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w"):
+            pass
+        client._dispatch(json.loads(line.replace("/Users/me/paihuo", self.dir)))
+        self.assertEqual(client.files, [path])
+
+    def test_the_limits_of_files_are_those_of_the_code(self):
+        limits = self.mod.FILES_MAX, self.mod.FILES_CHARS_MAX
+        words = "一轮最多 %d 个；所有路径写成 JSON，一共最多 %d 个字符"
+        self.assertIn(words % limits, self.chinese)
+        words = "At most %d in a turn; all paths together, written as JSON, at most %d characters"
+        self.assertIn(words % limits, self.english)
+
+    def test_the_address_of_any_file_is_made_as_the_page_says(self):
+        [ways] = {tuple(re.findall(r"`(pathlib\..*?)`", half)) for half in self.halves}
+        self.assertEqual(ways, ("pathlib.Path(path).as_uri()",))
+        folder = os.path.join(self.dir, "a #1? 100%25")
+        os.mkdir(folder)
+        for sign in map(chr, set(range(32, 127)) - {ord("/")}):
+            path = os.path.join(folder, "\u732b%s20.png" % sign)
+            with open(path, "w"):
+                pass
+            uri = pathlib.Path(path).as_uri()
+            self.assertEqual(self.mod.handed_file({"uri": uri}, folder), path)
 
     def test_the_request_for_a_permission_is_answered_as_shown(self):
         lines = re.findall(r'(?m)^\{"jsonrpc": "2.0", "id": "ask-1".*$', self.english)

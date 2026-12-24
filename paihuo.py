@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import select
+import shutil
 import signal
 import socket
 import socketserver
@@ -1327,6 +1328,48 @@ def chunk_text(update):
     return ""
 
 
+FILES_MAX = 20  # In one turn.
+FILES_CHARS_MAX = 5000  # Of the list as JSON: /show has MAX_CHARS for everything.
+# What would break a line of a log, or cannot be written to registry.json. Not
+# isprintable(): that refuses names of real files, such as those of screenshots.
+BAD_IN_PATH = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
+
+
+def files_folder(sid):
+    """Where a session with a plugin has the files that the plugin hands back."""
+    return os.path.join(LOGS_DIR, "files", sid)
+
+
+def handed_file(content, folder):
+    """The path of a file that a plugin hands back, or None if it may not.
+
+    Only a file that is in the folder of its session now. What the plugin does
+    to it later, nobody checks.
+    """
+    try:
+        uri = urlsplit(str(content.get("uri")))
+        if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
+            return None
+        path = unquote(uri.path, errors="strict")
+        if uri.query or uri.fragment or BAD_IN_PATH.search(path):
+            return None
+        # One that long is never listed, and realpath() may take minutes for it.
+        if not os.path.isabs(path) or len(path) > FILES_CHARS_MAX:
+            return None
+        path, root = os.path.realpath(path), os.path.realpath(folder)
+    except (OSError, ValueError):  # A link it may not read, or a bad address.
+        return None
+    # A newer Python keeps such a link in the path, but the system still follows it.
+    if has_link(path) or os.path.islink(folder) or not os.path.isfile(path):
+        return None
+    names = names_below(root, path)
+    if not names:
+        return None
+    # macOS has more than one way to the same folder, so not as it was given.
+    path = os.path.join(root, *names)
+    return None if BAD_IN_PATH.search(path) else path
+
+
 def kill_process_group(proc):
     """SIGTERM the process group, then SIGKILL whatever is left of it.
 
@@ -1428,9 +1471,12 @@ class AcpClient(object):
         self.err_reader = None
         self.stderr_fh = None
         self.stderr_tail = b""
+        self.files = []  # What a plugin has handed back in this turn.
 
     def start_process(self):
         ensure_logs_dir()
+        if self.target.get("files"):
+            os.makedirs(files_folder(self.sid), 0o700, exist_ok=True)
         fd = os.open(
             acp_stderr_path(self.sid), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
         )
@@ -1577,10 +1623,29 @@ class AcpClient(object):
             self._track_tool(update)
         if kind != "agent_message_chunk":
             return
+        content = update.get("content")
+        if isinstance(content, dict) and content.get("type") == "resource_link":
+            self._take_file(content)
         text = chunk_text(update)
         if not text:
             return
         self._append_turn_text(text, update.get("messageId"))
+
+    def _take_file(self, content):
+        """Put a file on the list of this turn. False if it does not get there."""
+        if not self.target.get("files"):
+            return False  # Any agent may send links; that hands nothing back.
+        path = handed_file(content, files_folder(self.sid))
+        with self.lock:
+            if path and path not in self.files:
+                files = self.files + [path]
+                size = len(json.dumps(files, ensure_ascii=False))
+                if len(files) <= FILES_MAX and size <= FILES_CHARS_MAX:
+                    self.files = files
+            listed = path in self.files
+        if not listed:
+            sys.stderr.write("%s: a file of the plugin is not listed\n" % self.sid)
+        return listed
 
     def _track_tool(self, update):
         if update.get("sessionUpdate") == "tool_call":
@@ -1755,7 +1820,10 @@ class AcpClient(object):
             self.ways = acp_ways(info)
         params = {"cwd": self.cwd, "mcpServers": []}
         if "meta" in self.target:
-            params["_meta"] = self.target["meta"]
+            told = self.target["meta"]["paihuo"]
+            if self.target["files"]:
+                told = dict(told, files=files_folder(self.sid))
+            params["_meta"] = {"paihuo": told}
         return params
 
     def initialize_and_new(self):
@@ -1827,6 +1895,7 @@ class AcpClient(object):
             self.message_id = None
             self.tool_since_text = False
             self.open_tools.clear()
+            self.files = []
         try:
             record_ends()  # The end of the last turn needs the log it left.
             if self.yields:
@@ -1842,6 +1911,7 @@ class AcpClient(object):
                     settled=False,
                     duration_sec=None,
                     process_exit_code=None,
+                    files=[],
                 ),
             )
         except OSError:
@@ -1914,6 +1984,7 @@ class AcpClient(object):
             result = conclusion(self.sid, fields)
             self.result = fields["result"] = result and clean_text(result)
             fields["settled"] = True
+            fields["files"] = self.files
         return fields
 
     def _end_turn(self):
@@ -2306,8 +2377,30 @@ def last_activity(sid, entry):
     return max(times)
 
 
+def remove_folder(folder):
+    """Delete a folder with all that is in it. False if something is still there."""
+    try:
+        try:
+            shutil.rmtree(folder)
+        except PermissionError:
+            # Folders may be read-only, such as those of an unpacked archive.
+            os.chmod(folder, 0o700)
+            for path, names, _files in os.walk(folder):
+                for name in names:
+                    if not os.path.islink(os.path.join(path, name)):
+                        os.chmod(os.path.join(path, name), 0o700)
+            shutil.rmtree(folder)
+    except FileNotFoundError:
+        pass
+    # Python 3.9 gives up on a thousand folders in each other.
+    except (OSError, RecursionError) as exc:
+        sys.stderr.write("cannot remove old files: %s\n" % exc)
+        return False
+    return True
+
+
 def remove_logs(sid, entry):
-    """Delete all logs of a session. False if one of them is still there."""
+    """Delete all logs and files of a session. False if one is still there."""
     earlier = [acp_log_path(name) for name in a2a_log_names(sid, entry)]
     gone = True
     for path in earlier + [acp_log_path(sid), acp_stderr_path(sid)]:
@@ -2318,24 +2411,11 @@ def remove_logs(sid, entry):
         except OSError as exc:
             gone = False
             sys.stderr.write("cannot remove old log: %s\n" % exc)
-    images_root = os.path.join(LOGS_DIR, "images")
-    if (
-        isinstance(sid, str)
-        and sid not in ("", ".", "..")
-        and os.path.basename(sid) == sid
-        and not os.path.islink(images_root)
-    ):
-        img_dir = os.path.join(images_root, sid)
-        if os.path.isdir(img_dir) and not os.path.islink(img_dir):
-            try:
-                for name in os.listdir(img_dir):
-                    child = os.path.join(img_dir, name)
-                    if not os.path.isdir(child) or os.path.islink(child):
-                        os.unlink(child)
-                os.rmdir(img_dir)
-            except OSError as exc:
-                gone = False
-                sys.stderr.write("cannot remove old image dir: %s\n" % exc)
+    # images: what gemini:web has downloaded.
+    for folder in (files_folder(sid), os.path.join(LOGS_DIR, "images", sid)):
+        if os.path.islink(folder) or os.path.islink(os.path.dirname(folder)):
+            continue  # The user keeps them elsewhere, and there they stay.
+        gone = remove_folder(folder) and gone
     return gone
 
 
@@ -2652,6 +2732,8 @@ def open_acp_session(target_id, target, text, run, folder, extra):
         try:
             reason = client.describe(exc)
             client.kill()
+            # Nobody has this sid, so no clean-up would ever find the folder.
+            remove_folder(files_folder(sid))
         finally:
             drop_live_acp(client)  # Not earlier: the next one may need the same app.
         return agent_failed("acp start failed", reason)
@@ -7120,6 +7202,7 @@ PLUGIN_FIELDS = (
     "multi_turn",
     "concurrent",
     "env",
+    "files",
 )
 PLUGINS_PROBLEM = None  # What stderr was last told about plugins.json.
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -7225,6 +7308,10 @@ def manifest_problems(data, called=None):
             is_list_of(data.get("env"), matches(ENV_NAME)),
             "env must be a list of names of environment variables",
         ),
+        (
+            isinstance(data.get("files"), (bool, type(None))),
+            "files must be true or false",
+        ),
     )
     return [words for ok, words in checks if not ok]
 
@@ -7270,6 +7357,7 @@ def plugin_config(data, folder, permission, timeout):
         "multi_turn": not once,
         "concurrent": data.get("concurrent"),
         "env": data.get("env") or [],
+        "files": data.get("files") is True,
         "permission": permission,
         "timeout": timeout,
     }
@@ -7423,6 +7511,20 @@ class PluginCheck(AcpClient):
         else:
             self.say("note", "it asks for %s, which paihuo does not offer" % method)
         AcpClient._handle_agent_request(self, msg)
+
+    def _take_file(self, content):
+        listed = AcpClient._take_file(self, content)
+        uri = one_line(content.get("uri"))
+        if listed:
+            self.say("ok", "file: " + uri)
+        else:
+            why = (
+                'plugin.json needs "files": true, and the file has to be in '
+                "_meta.paihuo.files; for the address and the limits see "
+                '"Handing back files" in docs/plugins.md'
+            )
+            self.say("FAIL", "%s: %s" % (uri, why))
+        return listed
 
     def _turn_fields(self, result):
         if isinstance(result, dict):
