@@ -1,37 +1,29 @@
 # paihuo
 
-纯命令行、无头（Headless）、Agent 友好的本机多 Agent 派活路由器与极简协议层。通过统一入口（本机 HTTP API 与原生 MCP Streamable HTTP）把任务派发给异构 Agent，查状态、等结果，默认只回结论行（`RESULT:`），保持主会话上下文干净。开源底座严格保持确定性路由与规则提取，不内置 UI，也不在内核里隐式消耗大模型 Token。
+**English** | [简体中文](README_zh.md)
 
-A pure-CLI, headless, agent-friendly local multi-agent dispatch router and minimal protocol layer. It routes tasks to heterogeneous agents through one entry (local HTTP API and native MCP Streamable HTTP), checks status, waits for completion, and returns conclusion-only (`RESULT:`) lines to keep the primary agent's context clean. The core stays strictly deterministic: no built-in UI and no implicit LLM token consumption inside the kernel.
+One local dispatch entry for the AI agents on your machine. Your primary agent sends a task over HTTP or MCP to Codex, Claude Code, Grok, OpenCode, or another machine, waits for it to finish, and gets back one `RESULT:` line while full logs stay on disk in `logs/`.
 
 ---
 
-## 是什么 / What it is
+## Quick Start
 
-**中文。** `paihuo` 监听本机 `127.0.0.1:8977`（默认端口），用最小协议原语（核心 4 个 MCP 工具 `targets` / `start` / `wait` / `show`，完整端点共暴露 17 个与 HTTP 一一对应的工具）解决异构 Agent 的统一派活问题：
-
-- **解决什么痛点**：把不同 CLI、ACP 进程、A2A 服务、标准桥接和可选的实验性桌面/网页桥接收敛到一套 Bearer 鉴权接口。
-- **为什么只回结论行**：运行过程与全文写入 `logs/<sid>.md`，`registry.json` 与默认返回面聚焦 `RESULT:` 结论行，避免把长日志塞进主力 Agent 上下文、减少主会话 Token 消耗。
-- **最小接入方式**：一键安装后调用 `paihuo status --json`，或直接连接 `http://127.0.0.1:8977/mcp`（Bearer 密钥位于 `api-key.txt`）。除 `GET /health` 和 A2A Agent Card 外，所有请求均需 `Authorization: Bearer <key>`。
-
-**English.** `paihuo` listens on `127.0.0.1:8977` (default port) and uses minimal protocol primitives (4 core MCP dispatch tools: `targets` / `start` / `wait` / `show`; the endpoint exposes 17 tools mapped 1:1 to HTTP routes) to route tasks across heterogeneous agents:
-
-- **Problem solved**: Consolidates local CLIs, ACP processes, A2A services, standard bridges, and optional experimental desktop/web bridges behind one Bearer-authenticated interface.
-- **Why conclusion-only**: Full output is written to `logs/<sid>.md`, while `registry.json` and the default read path emphasize the `RESULT:` conclusion line so long logs do not pollute the primary agent's context or burn main-session tokens.
-- **Minimal setup**: Run the installer and check `paihuo status --json`, or connect directly to `http://127.0.0.1:8977/mcp` using the Bearer key in `api-key.txt`. Every route except `GET /health` and A2A Agent Cards requires `Authorization: Bearer <key>`.
-
-依赖 / Requirements: macOS 或同类 Unix、Python 3.9+（仅用标准库 / standard library only）；可选 Vibe Island CLI、Node/`npx`（Claude / Codex ACP）、headless CLI（`claude`、`codex`、`grok`、`opencode`）。
-
-### 最小接入 / Quickest Start
+Requires macOS or similar Unix and Python 3.9+ (standard library only). Listens on `127.0.0.1:8977` with both an HTTP API and native MCP Streamable HTTP (`/mcp`).
 
 ```bash
-# 安装并启动（默认 ~/.paihuo，端口 8977）
+# 1. Install and start (defaults to ~/.paihuo, port 8977)
 curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash
 
-# Agent 自检（单行 JSON，不输出明文密钥）
-paihuo status --json || ~/.local/bin/paihuo status --json
+# 2. See which agents on this machine are ready to use
+paihuo scan
 
-# 列出可用目标 / List targets (MCP Streamable HTTP)
+# 3. Print an MCP config snippet for Claude Code / Cursor
+paihuo mcp-config --client claude-code
+```
+
+The core loop takes four calls: `targets` → `start` → `wait` → `show(extract="result")`. The MCP endpoint exposes 17 tools total, matching the HTTP routes 1:1. Every route except `GET /health` and A2A Agent Cards expects `Authorization: Bearer <api-key.txt>`.
+
+```bash
 KEY=$(cat ~/.paihuo/api-key.txt)
 curl -sS -X POST http://127.0.0.1:8977/mcp \
   -H "Authorization: Bearer $KEY" \
@@ -39,25 +31,13 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"targets","arguments":{}}}'
 ```
 
----
-
-## 非目标 / Non-Goals
-
-- **不做内置 GUI / Web 看板**：开源底座永久保持纯 CLI 与机器可读接口，不引入前端构建与界面维护负担。
-- **不做重型编程 IDE / 工作区管理器**：不涉足 Git Worktree 管理、终端分屏、代码 Diff 审阅等重型开发工作流。
-- **不做纯聊天聚合器，不做云端托管执行**：只做本机与跨机 Agent 能力的轻量调度管道，内核不隐式调用大模型。
-
-- **No built-in GUI / Web dashboard**: The open-source base remains permanently pure CLI and machine-readable interfaces, with no frontend build chain or UI overhead.
-- **No heavy coding IDE / workspace manager**: No Git worktree management, terminal splits, code diff review, or heavy development workflows.
-- **No pure chat aggregator or cloud-hosted execution**: Strictly a lightweight local and cross-machine agent dispatch pipe; the kernel never makes implicit LLM calls.
+**Where it fits:** Delegate test runs, code reviews, or research tasks from your main agent to other CLI, ACP, or A2A agents—or to another machine (e.g. `tokyo/cli:codex`)—and bring back a one-line conclusion. Full details are below in both English and Chinese; for a concise Chinese overview, see [README_zh.md](README_zh.md).
 
 ---
 
-## 架构与目标分层 / Architecture & Target Tiers
+## Architecture & Target Tiers
 
-为避免拉高错误预期，当前已接入的目标分为两层：
-
-To set accurate expectations, targets are grouped into two tiers:
+Standard targets speak local CLIs or open protocols; experimental targets talk to third-party desktop/web UIs over local CDP and are optional.
 
 | 层级 / Tier | 目标 / Target | 协议与机制 / Transport | 说明 / Notes |
 | --- | --- | --- | --- |
@@ -70,6 +50,10 @@ To set accurate expectations, targets are grouped into two tiers:
 | 实验性目标 (Experimental) | `grokbot:desktop` | 本机回环 CDP (`9333`) | 依赖 Grok Bot 桌面端界面与调试端口，最多 1 路并发 |
 | 实验性目标 (Experimental) | `gemini:web` | 本机 Chrome CDP (`9222`) | 依赖网页版界面与登录态，最多 1 路并发（含 `gemini_web_images.py`） |
 | 实验性目标 (Experimental) | `doubao:desktop` | 本机回环 CDP (`9334`) | 依赖豆包工作/桌面端界面与调试端口，单轮一问一答，不保证长期维护 |
+
+`/targets` 的每一行都带 `tier` 字段（`standard` 或 `experimental`），本机标准目标始终排在实验性目标之前。可通过环境变量 `PAIHUO_EXPERIMENTAL` 启停实验性目标（默认全部启用；设 `0`/`false`/`off`/`none` 全部关闭，或填逗号分隔的子集如 `gemini`）。单个实验性桥接在加载失败、探测抛错或探测超时（1.0s 上限，并行探测）时会被隔离，不影响服务启动、`/health` 或其他目标；故障信息仅在鉴权 `/targets` 的 `experimental` 字段与服务端 `stderr` 中输出，不从 `/health` 泄露。
+
+Every row in `/targets` carries `"tier": "standard"` or `"tier": "experimental"`, with local standard targets always listed before local experimental targets. Control experimental adapters with `PAIHUO_EXPERIMENTAL` (default enabled; set `0`/`false`/`off`/`none` to disable all, or a comma-separated subset such as `gemini`). If an experimental bridge fails to load, crashes, or hangs during probing (1.0s shared parallel timeout), only that adapter is isolated—startup, `/health`, and all other targets continue normally, and fault reasons appear only in authenticated `/targets` (`"experimental"`) and server `stderr` (never in `/health`).
 
 ```
 Client: HTTP API | MCP (POST /mcp) | A2A (/a2a/<target>/)
@@ -131,7 +115,9 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | --- | --- |
 | `paihuo setup` | 安装/初始化目录、配置、命令入口与本机服务（支持 `--no-start` / `--no-service` / `--no-path-edit` / `--refresh-targets`） / install or initialize directory, configs, wrapper, and service |
 | `paihuo status` | 查看运行状态与已就绪目标 / show running status and ready targets |
-| `paihuo doctor` | 逐项检查环境、配置、权限和服务健康 / check environment, configs, permissions, and health |
+| `paihuo doctor` | 逐项检查环境、配置、权限、服务健康并扫描全机目标状态 / check environment, configs, permissions, health, and target readiness |
+| `paihuo scan` | 一键扫描全机可用目标（可用 / 缺登录 / 未安装等）与修复提示，支持 `--tier` / `--status` 筛选 / scan machine targets and readiness with fix hints |
+| `paihuo mcp-config` | 按宿主（`claude-code` / `cursor` / `generic` / `all`）输出 MCP 配置片段（终端默认带本机 Bearer Token，`--mask` 脱敏；`--json` 默认占位符，`--include-token` 包含真实密钥） / print ready-to-use MCP config snippets |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） / show recent logs |
@@ -150,9 +136,15 @@ AI Agents can pass `--json` (or set `PAIHUO_JSON=1`) to get single-line, machine
 paihuo status --json || ~/.local/bin/paihuo status --json
 curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash -s -- --json
 paihuo doctor --json
+paihuo scan --json
+paihuo mcp-config --client claude-code --json
 ```
 
-关键字段 / Key fields：`ok`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`service_mode`、`service_fallback`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
+所有 CLI 子命令（含 `check-plugin`、`serve`）均支持 `--json` / `PAIHUO_JSON=1`，输出单行 JSON（含 `ok`、`command`、`exit_code`）。退出码约定：`0` 成功，`1` 运行或检查失败，`2` 参数无效，`130` 用户中断。
+
+All CLI subcommands (including `check-plugin` and `serve`) support `--json` / `PAIHUO_JSON=1` and emit single-line JSON with `ok`, `command`, and `exit_code`. Exit codes: `0` success, `1` operational/check error, `2` invalid arguments, `130` interrupted.
+
+关键字段 / Key fields：`ok`、`exit_code`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`targets_by_tier`（`status` / `doctor`）、`service_mode`、`service_fallback`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
 
 ### 手动安装 / Manual Install
 
@@ -345,7 +337,7 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。`run` 可以同时包含本机和各节点的会话。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. A `run` may have sessions of this machine and of nodes. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web` + `doubao:desktop`（后三个只在本机能用时列出，见「实验性桥接目标」）+ `<plugin>:<target>`（见「插件」），之后是各节点的 `<node>/<target>` / the last three before the plugins only if this computer can run them, see "Experimental bridge targets"; for `<plugin>:<target>`, see "Plugins"; then `<node>/<target>` of each node |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `<plugin>:<target>`（见「插件」），之后是实验性目标 `grokbot:desktop` / `gemini:web` / `doubao:desktop`（只在本机能用且未禁用时列出，见「实验性桥接目标」），最后是各节点的 `<node>/<target>`；每行带 `"tier": "standard" \| "experimental"`，实验性适配器异常时附带 `experimental` 字段 / standard local targets first (`island`, `acp`, `cli`, `a2a`, plugins), then available experimental bridges, then `<node>/<target>` of each node; each row includes `"tier": "standard" \| "experimental"`, and experimental adapter faults appear under `experimental` |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP、CLI 和 A2A 会话只含最近一轮。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；能接着说、又输出 JSON 的 CLI 目标只给其中的文字，见「CLI 配置」；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP, CLI and A2A sessions hold only the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For a CLI target that can go on and writes JSON, only the words in it are shown, see "CLI config". A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
@@ -1314,19 +1306,19 @@ python3 tests/smoke.py
 
 ## 路线图 / Roadmap
 
-开源底座演进保持克制，聚焦以下 4 个方向：
+接下来重点做这几件事：
 
-1. **协议标准化**：沉淀极薄、与语言无关的线协议规范（`SPEC.md`）与极简的 Agent 自助接入体验。
-2. **插件化适配器契约**：固化极薄的单文件 Adapter 规范，降低开发者与 Coding Agent 贡献新目标的成本。
-3. **轻量并行调度**：在现有原语上增强并发派发（fan-out）与等齐收敛（wait-all）。
-4. **无状态多机串联**：在现有 `nodes.json` 单跳转发基础上演进极简 `peers` 机制（如 `node:target` / `node/job_id` 风格寻址、防环与短超时降级），通过单个 MCP 入口调度多台设备，而非重型分布式框架。
+1. **线协议规范**：持续完善 [SPEC.md](SPEC.md)，方便其他语言实现客户端和适配器。
+2. **更轻的外部插件契约**：简化适配器规范与自动化契约测试（[#65](https://github.com/Igloo302/paihuo/issues/65)、[#69](https://github.com/Igloo302/paihuo/issues/69)）。
+3. **并行派活与收敛**：支持一次派发多个任务并等齐汇总结论（[#63](https://github.com/Igloo302/paihuo/issues/63)）。
+4. **观测与跨平台**：补齐只读事件流（[#67](https://github.com/Igloo302/paihuo/issues/67)）、运行统计（[#66](https://github.com/Igloo302/paihuo/issues/66)）以及 Linux / Windows 支持和三端 CI（[#70](https://github.com/Igloo302/paihuo/issues/70)）。
 
-The open-source base stays focused on four directions:
+Next up:
 
-1. **Protocol standardization**: Distill a thin, language-agnostic wire protocol specification (`SPEC.md`) and a minimal agent self-onboarding experience.
-2. **Pluggable adapter contract**: Formalize a thin single-file adapter specification so developers and coding agents can add new targets with minimal boilerplate.
-3. **Lightweight parallel dispatch**: Build concurrent fan-out and wait-all convergence directly on top of the existing primitives.
-4. **Stateless multi-machine chaining**: Evolve the existing single-hop `nodes.json` forwarding into a minimal `peers` mechanism (e.g., `node:target` / `node/job_id` style addressing, loop prevention, and short-timeout fallback) so one MCP endpoint can dispatch across machines without becoming a heavy distributed framework.
+1. **Wire protocol spec**: Keep [SPEC.md](SPEC.md) tight and easy to implement in any language.
+2. **Simpler plugin contract**: Streamline external adapters and automated contract tests ([#65](https://github.com/Igloo302/paihuo/issues/65), [#69](https://github.com/Igloo302/paihuo/issues/69)).
+3. **Parallel dispatch**: Dispatch multiple tasks at once and collect their conclusions together ([#63](https://github.com/Igloo302/paihuo/issues/63)).
+4. **Observability & cross-platform**: Add read-only event stream ([#67](https://github.com/Igloo302/paihuo/issues/67)), run stats ([#66](https://github.com/Igloo302/paihuo/issues/66)), and Linux / Windows support with 3-OS CI ([#70](https://github.com/Igloo302/paihuo/issues/70)).
 
 ---
 
