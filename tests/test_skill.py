@@ -82,7 +82,7 @@ class SkillTest(ServerCase):
         with open(os.path.join(ROOT, "paihuo.py"), encoding="utf-8") as fh:
             code = fh.read()
         messages = re.findall(r"^\| \d+ `([^`]+)`", table, re.M)
-        self.assertEqual(len(messages), 7)
+        self.assertEqual(len(messages), 8)
         for message in messages:
             for part in message.split("…"):
                 self.assertIn(part.strip(), code)

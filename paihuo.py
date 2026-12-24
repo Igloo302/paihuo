@@ -2079,14 +2079,20 @@ def drop_live_acp(sid):
         ACP_LIVE.pop(sid, None)
 
 
-def settle_entry(sid, **fields):
-    """Mark a finished session as expired; a failed one stays failed."""
-    record_ends()
-    entry = registry_session(sid) or {}
-    fields["expired"] = True
-    if entry.get("activity") != "failed":
-        fields["activity"] = "done"
-    update_registry_session(sid, fields)
+def settle_entry(sid, if_idle=False, **fields):
+    """Mark a finished session as expired; a failed one stays failed.
+
+    With `if_idle`, it stays as it is if its next turn has begun meanwhile.
+    """
+
+    def mutate(data):
+        if if_idle and live_state(sid) is not None:
+            return
+        entry = data["sessions"].get(sid) or {}
+        ended = {} if entry.get("activity") == "failed" else {"activity": "done"}
+        change_entry(data, sid, dict(fields, expired=True, **ended))
+
+    with_registry(mutate)
 
 
 def reap_acp_idle():
@@ -2253,8 +2259,8 @@ def claim_conversations(sids, oldest):
         claimed = set()
         for sid in sids:
             entry = data["sessions"].get(sid)
-            live = live_remote(sid) or sid in GROKBOT_LIVE or sid in GEMINI_LIVE
-            if entry and not live and last_activity(sid, entry) < oldest:
+            idle = live_state(sid) is None
+            if entry and idle and last_activity(sid, entry) < oldest:
                 entry["expired"] = entry["removed"] = True
                 claimed.add(sid)
         return claimed
@@ -2280,8 +2286,8 @@ def remove_old_sessions(keep_days):
         for sid, entry in sessions.items()
         if is_over(sid, entry) and last_activity(sid, entry) < oldest
     }
-    # An ACP or CLI session that is over takes no messages, but these still do.
-    kinds = ("a2a", "grokbot", "gemini")
+    # An ACP session that is over takes no messages, but these still may.
+    kinds = ("a2a", "cli", "grokbot", "gemini")
     idle = {sid for sid, entry in old.items() if local_kind(entry) in kinds}
     ready = set(old) - idle | claim_conversations(idle, oldest)
     gone = {sid for sid in ready if remove_logs(sid, old[sid])}
@@ -2531,11 +2537,25 @@ def open_acp_session(target_id, target, text, run, folder, extra):
     return started(sid, run)
 
 
+def shown_text(sid, entry):
+    """What /show gives of a session: its log, or the words in it.
+
+    An agent that can go on may write JSON lines, and nobody wants to read those.
+    """
+    kind, path = parse_cli_extract(entry.get("extract"))
+    if "session" not in entry or kind != "json-field":
+        return read_acp_log(sid)
+    running = live_state(sid) is not None  # Asked first: it may end in between.
+    log = read_acp_log(sid)
+    return json_field_words(log, path) or ("" if running else log)
+
+
 def local_show_stdout(sid, limit, offset):
     real = resolve_local_sid(sid)
     if not real:
         return None
-    text = read_acp_log(real)
+    entry = registry_session(real) or {}
+    text = shown_text(real, entry)
     items = []
     if text:
         for line in text.splitlines():
@@ -2544,7 +2564,6 @@ def local_show_stdout(sid, limit, offset):
             items.append({"text": text})
     items = slice_items(items, limit, offset)
     data = {"sid": real, "markdown": text, "items": items}
-    entry = registry_session(real) or {}
     files = entry.get("files")
     if isinstance(files, list) and files:
         data["files"] = [p for p in files if isinstance(p, str) and p]
@@ -2604,13 +2623,16 @@ def archive_local(sid):
     client, _real = get_live_acp(real)
     if client is not None:
         client.stop()
-    stop_cli_job(real)
+    ended = stop_cli_job(real)
     stop_grokbot_job(real)
     stop_gemini_job(real)
     stop_doubao_job(real)
     remote_stop(real)
-    update_registry_session(real, {"archived": True, "expired": True})
-    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+    entry = update_registry_session(real, {"archived": True, "expired": True})
+    payload = {"exit_code": 0, "stdout": "", "stderr": ""}
+    if not ended and cli_runs_on(real, entry):
+        payload["note"] = CLI_RUNS_ON
+    return 200, payload
 
 
 CLI_TURN_HARD_SEC = 600
@@ -2619,6 +2641,14 @@ CLI_CHILD_WAIT_SEC = 1
 CLI_STOP_WAIT_SEC = 3
 CLI_RESULT_MAX = 300
 CLI_NO_EXTRACT = "FAIL extract"
+CLI_INTERRUPT_SEC = 3
+CLI_SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:-]{0,199}")
+CLI_STAYS = "the conversation stays: send continues it"
+CLI_RUNS_ON = (
+    "the command still runs since before paihuo restarted; it cannot be stopped here"
+)
+# Permission rules such as Bash(./test.sh) or mcp__*,Edit(src/**), also after --name=.
+CLI_RULE = re.compile(r"(--[\w-]+=)?([\w*:-]+[, ]+)*\w+\(")
 CLI_LIVE = {}
 CLI_LIVE_LOCK = threading.Lock()
 
@@ -2688,6 +2718,8 @@ def resolve_cli_exec_path(value):
         or (os.altsep and os.altsep in raw)
         or raw.endswith((".py", ".js", ".mjs", ".cjs", ".sh"))
     )
+    if CLI_RULE.match(raw):
+        looks_like_path = False
     if looks_like_path and not raw.startswith("@") and "{prompt}" not in raw:
         return os.path.abspath(os.path.join(BASE_DIR, expanded))
     return raw
@@ -2701,6 +2733,39 @@ def parse_cli_extract(value):
         if path:
             return "json-field", path
     return None, None
+
+
+def parse_cli_session(item):
+    """How a target goes on with a conversation; {} if it cannot, None if it is bad.
+
+    "{session}" in args is the place of `new` in the first turn and of `resume` in
+    every later one. All other arguments are written once, so a later turn has the
+    rights of the first. The id is ours if `new` has "{id}"; otherwise `session_id`
+    says where in the output it is.
+    """
+    if "resume" not in item:
+        return {}
+    new, resume = item.get("new", []), item["resume"]
+    for args in (new, resume):
+        if not isinstance(args, list) or any(not isinstance(a, str) for a in args):
+            return None
+    paths = {}
+    for name in ("session_id", "error"):
+        kind, paths[name] = parse_cli_extract(item.get(name))
+        if name in item and kind != "json-field":
+            return None
+    args = item.get("args") or []
+    if "{session}" not in args or sum(a.count("{session}") for a in args) != 1:
+        return None
+    ours = any("{id}" in a for a in new)
+    if ours == ("session_id" in item) or not any("{id}" in a for a in resume):
+        return None
+    return {
+        "new": [resolve_cli_exec_path(a) for a in new],
+        "resume": [resolve_cli_exec_path(a) for a in resume],
+        "session_path": paths["session_id"],
+        "error_path": paths["error"],
+    }
 
 
 def load_cli_targets():
@@ -2734,6 +2799,9 @@ def load_cli_targets():
         timeout = parse_target_timeout(item.get("timeout"), CLI_TURN_HARD_SEC)
         if timeout is None:
             continue
+        session = parse_cli_session(item)
+        if session is None:
+            continue
         out.append(
             {
                 "name": name.strip(),
@@ -2743,6 +2811,7 @@ def load_cli_targets():
                 "extract_kind": kind,
                 "extract_path": path,
                 "timeout": timeout,
+                **session,
             }
         )
     return out
@@ -2753,6 +2822,17 @@ def find_cli_target(name):
         if item["name"] == name:
             return item
     return None
+
+
+def cli_turn_args(target, session, part):
+    """The arguments of a turn, but for the prompt. `part` is "new" or "resume"."""
+    args = target["args"]
+    if "resume" not in target:
+        return args
+    at = args.index("{session}")
+    # The id has no braces. The prompt, which comes after it, may have any.
+    own = [a.replace("{id}", session or "") for a in target[part]]
+    return args[:at] + own + args[at + 1 :]
 
 
 def fill_prompt_args(args, prompt):
@@ -2793,6 +2873,39 @@ def json_field_value(data, path):
     return json.dumps(cur, ensure_ascii=False)
 
 
+def json_field_values(text, path, newest_first=False):
+    """The values of a field in an output that is JSON, or that has JSON lines."""
+    lines = [text.strip()]
+    try:
+        json.loads(lines[0])
+    except (ValueError, RecursionError):
+        # Not splitlines(): a JSON string may hold U+2028 as it is.
+        lines = re.split(r"[\r\n]+", lines[0])
+    for line in lines[::-1] if newest_first else lines:
+        try:
+            value = json_field_value(json.loads(line.strip()), path)
+        except (ValueError, RecursionError):
+            continue
+        if value is not None:
+            yield value
+
+
+def json_field_words(text, path):
+    """The values of a field, one below the other."""
+    values = [value.rstrip() for value in json_field_values(text, path)]
+    return "\n".join(filter(None, values))
+
+
+def cli_session_id(stdout, path):
+    """The id that an agent gave its conversation, or None.
+
+    It becomes an argument of the next command, so it must not look like an
+    option, a path or anything else but an id.
+    """
+    ids = filter(CLI_SESSION_ID.fullmatch, json_field_values(stdout, path))
+    return next(ids, None)
+
+
 def extract_cli_conclusion(stdout, target):
     text = stdout or ""
     kind = target.get("extract_kind")
@@ -2803,26 +2916,9 @@ def extract_cli_conclusion(stdout, target):
                 found = line.strip()
         return found
     if kind == "json-field":
-        payload = None
-        stripped = text.strip()
-        try:
-            payload = json.loads(stripped)
-        except (ValueError, json.JSONDecodeError, TypeError):
-            for line in reversed(stripped.splitlines()):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    payload = json.loads(line)
-                    break
-                except (ValueError, json.JSONDecodeError, TypeError):
-                    payload = None
-        if payload is None:
-            return None
-        value = json_field_value(payload, target.get("extract_path") or "")
-        if isinstance(value, str):
-            value = value.strip()
-        return value or None
+        # The last line that has the field: usage, for example, may come after it.
+        values = json_field_values(text, target.get("extract_path") or "", True)
+        return next(values, "").strip() or None
     return None
 
 
@@ -2861,18 +2957,20 @@ def cli_job_state(job):
     }
 
 
-def run_cli_job(sid, target, prompt, cwd):
+def run_cli_job(sid, target, args, prompt, cwd):
     with CLI_LIVE_LOCK:
         job = CLI_LIVE[sid]
     try:
         try:
-            code, timed_out = run_cli_process(sid, job, target, prompt, cwd)
+            code, timed_out = run_cli_process(sid, job, target, args, prompt, cwd)
             stdout, stderr = read_acp_log(sid), read_cli_stderr(sid)
             fields = cli_outcome(job, target, code, stdout, stderr, timed_out)
             fields["result"] = conclusion(sid, dict(fields, kind="cli"))
         except OSError as exc:
             fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
         proc = job["proc"]
+        if proc is None and job["first"]:
+            fields["session"] = ""  # No agent has ever heard of this id.
         fields["duration_sec"] = job["duration"]
         fields["process_exit_code"] = proc.returncode if proc is not None else None
         record_end(sid, dict(fields, expired=True, settled=True))
@@ -2884,16 +2982,51 @@ def run_cli_job(sid, target, prompt, cwd):
         job["done"].set()
 
 
-def run_cli_process(sid, job, target, prompt, cwd):
+def end_cli_process(proc, target):
+    """End the command. One that can go on is asked first, as with Ctrl-C.
+
+    Then it can save the conversation and end the commands that it runs itself,
+    which may be in groups of their own.
+    """
+    if "resume" in target:
+        deadline = time.monotonic() + CLI_INTERRUPT_SEC
+        try:
+            os.killpg(proc.pid, signal.SIGINT)
+            # Wait for all: the command may be a wrapper that ends before the agent.
+            while time.monotonic() < deadline:
+                proc.poll()
+                os.killpg(proc.pid, 0)
+                time.sleep(0.02)
+        except OSError:
+            pass  # They have ended.
+    kill_process_group(proc)
+
+
+def cli_still_runs(sid):
+    """Whether a command that an earlier paihuo started has not ended yet."""
+    try:
+        with open(acp_log_path(sid), "rb") as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass
+    except BlockingIOError:
+        return True
+    return False
+
+
+def run_cli_process(sid, job, target, args, prompt, cwd):
     """Run the command to its end, writing to the logs. Returns (code, timed_out).
 
     The code is None, with the system error in the stderr log, if it cannot start.
     """
-    argv = [target["cmd"]] + fill_prompt_args(target["args"], prompt)
+    argv = [target["cmd"]] + fill_prompt_args(args, prompt)
     ensure_logs_dir()
     with open_private(acp_log_path(sid), os.O_APPEND) as out, open_private(
         acp_stderr_path(sid), os.O_APPEND
     ) as err:
+        # The command inherits the lock, and keeps it if paihuo dies before it.
+        # Only cli_still_runs() may have it now, and only for a moment.
+        fcntl.flock(out, fcntl.LOCK_EX)
         try:
             with CLI_LIVE_LOCK:
                 if job["stopped"]:
@@ -2913,13 +3046,14 @@ def run_cli_process(sid, job, target, prompt, cwd):
         except (OSError, ValueError) as exc:
             err.write(clean_text(str(exc)))
             return None, False
-    # Wait for the command only: a child it leaves behind may keep the logs open.
-    timed_out = False
-    try:
-        proc.wait(timeout=target["timeout"])
-    except subprocess.TimeoutExpired:
-        kill_process_group(proc)
-        timed_out = True
+        # Wait for the command only: a child it leaves behind may keep the logs open.
+        timed_out = False
+        try:
+            proc.wait(timeout=target["timeout"])
+        except subprocess.TimeoutExpired:
+            end_cli_process(proc, target)
+            timed_out = True
+        fcntl.flock(out, fcntl.LOCK_UN)
     job["duration"] = time_spent(began)
     if not timed_out:
         wait_for_group(job, proc)
@@ -2955,21 +3089,52 @@ def cli_outcome(job, target, code, stdout, stderr, timed_out):
             "activity": "failed",
             "result": "FAIL timeout after %ss" % target["timeout"],
         }
-    try:
-        conclusion = extract_cli_conclusion(stdout, target)
-    except RecursionError:
-        conclusion = None
+    conclusion = extract_cli_conclusion(stdout, target)
+    preview = ""
+    if "resume" in target and target["extract_kind"] == "json-field":
+        preview = json_field_words(stdout, target["extract_path"])
+    preview = preview or stdout
     if code != 0:
+        if target.get("error_path"):
+            reasons = json_field_values(stdout, target["error_path"], True)
+            conclusion = next(reasons, "").strip() or conclusion
         return {
             "activity": "failed",
             "result": cli_failure(code, stdout, conclusion, stderr),
-            "preview": (stdout or stderr)[:80],
+            "preview": (preview or stderr)[:80],
         }
     return {
         "activity": "failed" if conclusion is None else "done",
         "result": CLI_NO_EXTRACT if conclusion is None else conclusion,
-        "preview": stdout[:80],
+        "preview": preview[:80],
     }
+
+
+def new_cli_job(target, first=False):
+    """`first`: with this turn begins a conversation that can go on."""
+    return {
+        "target": target,
+        "first": first,
+        "proc": None,
+        "activity": "processing",
+        "began": None,
+        "duration": None,
+        "stopped": False,
+        "reason": "",
+        "done": threading.Event(),
+    }
+
+
+def run_cli_turn(sid, target, args, prompt, cwd):
+    """Start the turn of a session that has its job in CLI_LIVE already."""
+    turn = (sid, target, args, prompt, cwd)
+    try:
+        threading.Thread(target=run_cli_job, args=turn, daemon=True).start()
+    except RuntimeError as exc:  # Too many threads.
+        with CLI_LIVE_LOCK:
+            CLI_LIVE[sid].update(stopped=True, reason="cannot start: %s" % exc)
+        run_cli_job(*turn)  # It starts nothing now, but records this and frees the slot.
+        raise
 
 
 def start_cli_session(name, text, run, folder, inbound=None):
@@ -2980,19 +3145,14 @@ def start_cli_session(name, text, run, folder, inbound=None):
     if refusal:
         return refusal
     sid = "cli-" + str(uuid.uuid4())
-    job = {
-        "proc": None,
-        "activity": "processing",
-        "began": None,
-        "duration": None,
-        "stopped": False,
-        "reason": "",
-        "done": threading.Event(),
-    }
+    # The agent's id of the conversation. Empty until the output says it.
+    session = ""
+    if "resume" in target and not target["session_path"]:
+        session = str(uuid.uuid4())
     with CLI_LIVE_LOCK:
         if STOPPING.is_set() or len(CLI_LIVE) >= CLI_MAX_CONCURRENT:
             return no_slot("cli")
-        CLI_LIVE[sid] = job
+        CLI_LIVE[sid] = new_cli_job(target, first="resume" in target)
     extra = {
         "kind": "cli",
         "folder": cwd,
@@ -3001,6 +3161,7 @@ def start_cli_session(name, text, run, folder, inbound=None):
         "preview": text[:80],
         "expired": False,
         "extract": target["extract"],
+        **({"session": session} if "resume" in target else {}),
         **({"inbound": inbound} if inbound else {}),
     }
     try:
@@ -3009,36 +3170,115 @@ def start_cli_session(name, text, run, folder, inbound=None):
         with CLI_LIVE_LOCK:
             CLI_LIVE.pop(sid, None)
         raise
-    worker = threading.Thread(
-        target=run_cli_job, args=(sid, target, text, cwd), daemon=True
-    )
-    worker.start()
+    run_cli_turn(sid, target, cli_turn_args(target, session, "new"), text, cwd)
     return started(sid, run)
 
 
-def cli_send(sid, text):
+def cli_target_of(entry):
+    """The target of a session as it is in the config now; {} if it is gone.
+
+    Not as it was at the start: rights that were taken away since stay away.
+    """
+    return find_cli_target(str(entry.get("target"))[4:]) or {}
+
+
+def cli_runs_on(sid, entry):
+    """Whether /stop and /archive have to say that they did not end the command.
+
+    Without `resume` they answer as they always did.
+    """
+    known = is_cli_entry(entry) and "resume" in cli_target_of(entry)
+    return known and cli_still_runs(sid)
+
+
+def cli_conversation(sid, entry, target):
+    """The id with which a session goes on, or None if it cannot."""
+    if "resume" not in target or entry.get("archived"):
+        return None
+    found = None
+    if target["session_path"]:
+        # From the log, so also after a turn that was cut off. The latest turn
+        # counts: an agent may go on under another id.
+        found = cli_session_id(read_acp_log(sid), target["session_path"])
+    return found or entry.get("session") or None
+
+
+def cli_next_turn(sid, text):
+    """Returns (status, payload, number of the turn), or None if it is not CLI."""
     real = resolve_cli_sid(sid)
     entry = registry_session(real) if real else None
-    live = None
-    if real:
-        with CLI_LIVE_LOCK:
-            live = CLI_LIVE.get(real)
-    if not is_cli_entry(entry) and live is None:
+    if not is_cli_entry(entry):
         return None
-    return 400, {"error": "cli session cannot send"}
+    target = cli_target_of(entry)
+    if "resume" not in target:
+        return 400, {"error": "cli session cannot send"}, 0
+    job = new_cli_job(target)
+    with CLI_LIVE_LOCK:
+        if real in CLI_LIVE:
+            return 409, {"error": "cli turn in progress"}, 0
+        if STOPPING.is_set() or len(CLI_LIVE) >= CLI_MAX_CONCURRENT:
+            return no_slot("cli") + (0,)
+        CLI_LIVE[real] = job
+    entry = None
+    try:
+        cwd, session, refusal = cli_next_place(real, target)
+        if not refusal:
+            args = cli_turn_args(target, session, "resume")
+            # First: if the disk is full, the old log has to stay.
+            update_registry_session(real, {"session": session})
+            fields = {"extract": target["extract"], "preview": text[:80]}
+            entry, refusal = begin_bridge_turn(
+                real, "cli", CLI_LIVE, CLI_LIVE_LOCK, **fields
+            )
+    finally:
+        if entry is None:
+            with CLI_LIVE_LOCK:
+                if CLI_LIVE.get(real) is job:
+                    del CLI_LIVE[real]
+            job["done"].set()
+    if refusal:
+        return refusal + (0,)
+    run_cli_turn(real, target, args, text, cwd)
+    payload = {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+    return 200, payload, len(a2a_turns(entry)) or 1
 
 
-def stop_cli_job(sid, reason=""):
-    """End a running job and wait until its outcome is recorded."""
+def cli_next_place(sid, target):
+    """(folder, id of the conversation, None) for the next turn, or the refusal last."""
+    if cli_still_runs(sid):
+        return None, None, (409, {"error": "cli turn in progress"})
+    record_ends()
+    # Only now: until it had the slot, another turn could change the entry.
+    entry = registry_session(sid) or {}
+    session = cli_conversation(sid, entry, target)
+    if session is None:
+        return None, None, (410, {"error": "cli session expired"})
+    folder = entry.get("folder")
+    if folder == os.path.realpath(WORKSPACE_DIR):
+        folder = None  # It is allowed, but not as a folder that somebody asks for.
+    cwd, refusal = agent_folder(folder)
+    return cwd, session, refusal
+
+
+def cli_send(sid, text):
+    turn = cli_next_turn(sid, text)
+    return turn and turn[:2]
+
+
+def stop_cli_job(sid, reason="", only=None):
+    """End a running job and wait until its outcome is recorded.
+
+    With `only`, the job of one turn, it does nothing if another one runs.
+    """
     with CLI_LIVE_LOCK:
         job = CLI_LIVE.get(sid)
-        if job is None:
+        if job is None or (only and only is not job):
             return False
         job["stopped"] = True
         job["reason"] = reason
         proc = job["proc"]
     if proc is not None:
-        kill_process_group(proc)
+        end_cli_process(proc, job["target"])
     job["done"].wait(CLI_STOP_WAIT_SEC)
     return True
 
@@ -3047,9 +3287,17 @@ def cli_stop(sid):
     real = resolve_cli_sid(sid)
     if real is None:
         return None
-    if not stop_cli_job(real):
-        settle_entry(real)
-    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+    ended = stop_cli_job(real)
+    if not ended:
+        settle_entry(real, if_idle=True)
+        ended = stop_cli_job(real)  # A /send may have been faster than that.
+    entry = registry_session(real) or {}
+    if not ended and cli_runs_on(real, entry):
+        return 409, {"error": CLI_RUNS_ON}
+    payload = {"exit_code": 0, "stdout": "", "stderr": ""}
+    if cli_conversation(real, entry, cli_target_of(entry)):
+        payload["note"] = CLI_STAYS
+    return 200, payload
 
 
 def task_run(body):
@@ -3158,10 +3406,11 @@ def doubao_target_rows():
     ]
 
 
-def begin_bridge_turn(sid, kind, live, lock):
+def begin_bridge_turn(sid, kind, live, lock, **more):
     """Record the next turn of a session, which has its job in `live` already.
 
-    Returns (its entry, None), or (None, refusal) without the job.
+    `more` are further fields of its entry. Returns (the entry, None), or
+    (None, refusal) without the job.
     """
 
     def mutate(data):
@@ -3171,6 +3420,12 @@ def begin_bridge_turn(sid, kind, live, lock):
         if entry.get("archived"):
             return None, (410, {"error": kind + " session expired"})
         ensure_logs_dir()
+        if entry.get("inbound"):
+            keep_a2a_log(sid)
+        for path in (acp_log_path(sid), acp_stderr_path(sid)):
+            # Not emptied: a child that a command left behind still writes to it.
+            if os.path.exists(path):
+                os.unlink(path)
         with open_private(acp_log_path(sid), os.O_TRUNC):
             pass
         fields = {
@@ -3179,7 +3434,9 @@ def begin_bridge_turn(sid, kind, live, lock):
             "result": "",
             "settled": False,
             "duration_sec": None,
+            "process_exit_code": None,
             "files": [],
+            **more,
         }
         return change_entry(data, sid, fields), None
 
@@ -3777,6 +4034,8 @@ MCP_TOOLS = [
         "description": (
             "Wait until a session (sid) or all sessions in a run finish "
             "(waiting_for_input, done, or failed) or until timeout. "
+            "done only means that the turn is over: a CLI target may lack the right "
+            "to change things, and only its answer says so. "
             "If timed_out is true, call wait again: the task is still running. "
             "Keep timeout below the limit of your client for one tool call. "
             "If attention is input-required, the agent asks something: "
@@ -3812,7 +4071,7 @@ MCP_TOOLS = [
         "name": "show",
         "description": (
             "Read output/transcript of a session, or extract its final RESULT: conclusion line. "
-            "ACP, A2A and plugin sessions have only their latest turn. "
+            "ACP, CLI, A2A and plugin sessions have only their latest turn. "
             "At most %d characters come at once: if truncated or markdown_truncated is "
             "true, read what comes before with offset." % MAX_CHARS
         ),
@@ -3852,7 +4111,8 @@ MCP_TOOLS = [
             "Send another message to a session: continue the conversation after its turn, "
             "or answer the question of an A2A agent. Then call wait again. "
             "Read the last answer with show first: the new turn may replace it. "
-            "CLI sessions, and those of some plugins, take no further messages."
+            "Sessions of some CLI targets and of some plugins take no further "
+            "messages."
         ),
         "annotations": MCP_ACTS,
         "inputSchema": {
@@ -3878,8 +4138,9 @@ MCP_TOOLS = [
     {
         "name": "stop",
         "description": (
-            "Stop what a session is doing and end it. ACP, CLI and A2A sessions "
-            "cannot be continued afterwards."
+            "Stop what a session is doing and end it. ACP and A2A sessions cannot be "
+            "continued afterwards, and CLI sessions only if note in the result says "
+            "that the conversation stays. To end one for good, use archive."
         ),
         "annotations": MCP_ACTS,
         "inputSchema": MCP_SID_INPUT,
@@ -4987,7 +5248,7 @@ def a2a_card(target, origin):
     """
     url = "%s/a2a/%s/" % (origin, quote(target, safe=":"))
     memory = "Use the same contextId to continue the conversation."
-    if target.startswith("cli:"):
+    if target.startswith("cli:") and "resume" not in cli_target_of({"target": target}):
         memory = "Every message starts a new run without memory of earlier ones."
     return {
         "name": "paihuo " + target,
@@ -5060,7 +5321,9 @@ def a2a_text(sid, number, entry):
     text = read_acp_log(sid, size) if number == len(turns) else ""
     if os.path.exists(acp_log_path(kept)):
         text = read_acp_log(kept, size)
-    kind, path = parse_cli_extract(entry.get("extract"))
+    # As it was then: the entry has that of the latest turn.
+    extract = turns[number - 1].get("extract", entry.get("extract"))
+    kind, path = parse_cli_extract(extract)
     if kind == "json-field":
         try:
             target = {"extract_kind": kind, "extract_path": path}
@@ -5084,7 +5347,8 @@ def a2a_state(sid, entry):
     if cli and result.startswith("FAIL"):
         # A command may well succeed and still end with a line like "FAIL: 0".
         try:
-            result = extract_result_from_text(a2a_text(sid, 1, entry)) or ""
+            text = a2a_text(sid, len(a2a_turns(entry)), entry)
+            result = extract_result_from_text(text) or ""
         except OSError:
             result = ""
     return "failed" if result.startswith("FAIL") else "completed"
@@ -5108,7 +5372,7 @@ def track_a2a_turn(sid, entry):
     if turn["state"] == "working":
         turns.append(turn)
     elif turns[-1]["state"] == "working":
-        turns[-1] = dict(turn, size=log_size(sid))
+        turns[-1] = dict(turn, size=log_size(sid), extract=entry.get("extract"))
 
 
 def a2a_sessions(target):
@@ -5249,7 +5513,11 @@ def a2a_continue(sid, entry, text):
     if a2a_turns(entry)[-1]["state"] != "working":
         # The end of a turn is on record a moment before the next one may begin.
         a2a_wait(sid, A2A_SETTLE_SEC)
-        status, _payload, number = acp_next_turn(sid, text) or (410, None, 0)
+        turn = acp_next_turn(sid, text) or cli_next_turn(sid, text)
+        status, payload, number = turn or (410, None, 0)
+    if status in (429, 503):
+        # In a new session instead, the agent would have forgotten everything.
+        raise A2aError("INTERNAL_ERROR", payload["error"])
     if status == 409:
         # A native /send may have started another turn since `entry` was read.
         running = a2a_task_id(sid, len(a2a_turns(registry_session(sid))))
@@ -5321,16 +5589,20 @@ def a2a_get_task(target, params, old):
 
 def a2a_cancel(target, params, old):
     task_id = a2a_get(params, "id", str, needed=True)
+    # Before the look at the task: later it could be the turn after this one.
     with ACP_LIVE_LOCK:
         client = ACP_LIVE.get(task_id.partition(".")[0])
-    # Before the look at the task: later it could be the turn after this one.
     turn = client and client.turn_done
+    with CLI_LIVE_LOCK:
+        job = CLI_LIVE.get(task_id.partition(".")[0])
     sid, number, entry = find_a2a_task(target, task_id)
     running = a2a_turns(entry)[number - 1]["state"] == "working"
     if running:
         if client:
             if not client.stop(turn=turn):
                 turn.wait()  # It is over, and its outcome is being recorded.
+        elif job:
+            stop_cli_job(sid, only=job)
         else:
             (acp_stop if target.startswith("acp:") else cli_stop)(sid)
         record_ends()
@@ -8001,6 +8273,9 @@ def main():
     signals = end_signals()
     for signum in signals:
         signal.signal(signum, httpd.end)
+    if signal.SIGINT not in signals:
+        # Still ignored here, but not by the agents: paihuo asks them to stop with it.
+        signal.signal(signal.SIGINT, lambda _signum, _frame: None)
     sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, port))
     try:
         httpd.serve_forever()

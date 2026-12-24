@@ -48,6 +48,24 @@ class ExampleConfigTest(ServerCase):
         for name in names:
             self.assertIn("| `cli:%s` |" % name, readme)
 
+    def test_the_cli_entries_of_the_readme_can_go_on(self):
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        for title, names in (
+            ("## CLI 配置", ["claude", "codex"]),
+            ("## 不用 Vibe Island", ["hermes", "antigravity"]),
+        ):
+            section = readme.split("\n" + title)[1].split("\n## ")[0]
+            [config] = re.findall(r"```json\n(.*?)```", section, re.S)
+            with open(self.mod.CLI_TARGETS_PATH, "w", encoding="utf-8") as fh:
+                fh.write(config)
+            targets = self.mod.load_cli_targets()
+            self.assertEqual([target["name"] for target in targets], names)
+            self.assertTrue(all("resume" in target for target in targets))
+            if "claude" in names:
+                with open(os.path.join(ROOT, "cli-targets.example.json")) as fh:
+                    self.assertEqual(json.loads(config), json.load(fh)[:2])
+
 
 class OtherMachine(ServerCase):
     def runTest(self):
