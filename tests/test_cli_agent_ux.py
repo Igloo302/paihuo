@@ -86,7 +86,7 @@ class CliAgentUxBase(unittest.TestCase):
         os.makedirs(self.bin_dir)
         shutil.copy(os.path.join(ROOT, "paihuo.py"), self.install_dir)
         shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.install_dir)
-        for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py"):
+        for bridge in ("gemini_web.py", "gemini_web_images.py"):
             src = os.path.join(ROOT, bridge)
             if os.path.isfile(src):
                 shutil.copy(src, self.install_dir)
@@ -252,13 +252,8 @@ class ScanAndDoctorTest(CliAgentUxBase):
         island_bin = os.path.join(self.home, ".vibe-island", "bin")
         _make_exec(island_bin, "island")
 
-        # Fake Chrome & Doubao app paths exist, no profiles -> needs_login
+        # Fake Chrome path exists, no profile -> needs_login
         fake_chrome = _make_exec(self.tmp, "fake-chrome")
-        fake_doubao = os.path.join(self.tmp, "DoubaoWork.app")
-        os.makedirs(fake_doubao)
-        # Grok Bot app exists -> ready
-        fake_grokbot = os.path.join(self.tmp, "GrokBot.app")
-        os.makedirs(fake_grokbot)
 
         # Config files
         with open(os.path.join(self.install_dir, "cli-targets.json"), "w", encoding="utf-8") as fh:
@@ -270,7 +265,10 @@ class ScanAndDoctorTest(CliAgentUxBase):
         with open(os.path.join(self.install_dir, "nodes.json"), "w", encoding="utf-8") as fh:
             json.dump([{"name": "tokyo", "url": "https://tokyo.example.ts.net/", "token_file": "missing.key"}], fh)
         with open(os.path.join(self.install_dir, "plugins.json"), "w", encoding="utf-8") as fh:
-            json.dump([{"name": "broken", "permission": "readonly"}], fh)
+            json.dump([{"name": n, "permission": "work"} for n in ("broken", "grokbot")], fh)
+        shutil.copytree(
+            os.path.join(ROOT, "experimental", "grokbot"), os.path.join(self.install_dir, "plugins", "grokbot")
+        )
         broken_plugin_dir = os.path.join(self.install_dir, "plugins", "broken")
         os.makedirs(broken_plugin_dir)
         with open(os.path.join(broken_plugin_dir, "plugin.json"), "w", encoding="utf-8") as fh:
@@ -280,8 +278,6 @@ class ScanAndDoctorTest(CliAgentUxBase):
             "PATH": fake_bin + os.pathsep + "/usr/bin:/bin",
             "XAI_API_KEY": dummy_secret,
             "GEMINI_CHROME_BIN": fake_chrome,
-            "DOUBAO_APP": fake_doubao,
-            "GROKBOT_APP": fake_grokbot,
         }
         with mock.patch.dict(os.environ, _clean_env(self.home, env_extra), clear=True), mock.patch.object(
             paihuo_cli, "_is_vibe_island_app_running", return_value=False
@@ -308,7 +304,8 @@ class ScanAndDoctorTest(CliAgentUxBase):
         self.assertEqual(by_id["plugin:broken"]["status"], "error")
         self.assertEqual(by_id["grokbot:desktop"]["status"], "ready")
         self.assertEqual(by_id["gemini:web"]["status"], "needs_login")
-        self.assertEqual(by_id["doubao:desktop"]["status"], "needs_login")
+        self.assertEqual(by_id["doubao:desktop"]["status"], "not_installed")
+        self.assertIn("/tree/main/experimental", by_id["doubao:desktop"]["fix"])
 
         rendered = json.dumps(res, ensure_ascii=False)
         self.assertNotIn(dummy_secret, rendered)
@@ -372,6 +369,140 @@ class ScanAndDoctorTest(CliAgentUxBase):
         self.assertIn("scanned_targets", doc_data)
         self.assertIn("scan_summary", doc_data)
         self.assertNotIn(self.key_secret, doc_res.stdout)
+
+
+class PluginScanTest(CliAgentUxBase):
+    """grokbot:desktop and doubao:desktop are plugins, and scan always shows them."""
+
+    IDS = {"grokbot": "grokbot:desktop", "doubao": "doubao:desktop"}
+    NOT_INSTALLED = ("not_installed", False, "现在是插件，不随 paihuo 安装")
+    READY = ("ready", True, "插件已启用；应用是否安装、是否登录，派任务时才检查", "")
+    DISABLED = ("disabled", True, "已通过 PAIHUO_EXPERIMENTAL 禁用")
+
+    def copy(self, name):
+        source = os.path.join(ROOT, "experimental", name)
+        folder = os.path.join(self.install_dir, "plugins", name)
+        shutil.rmtree(folder, True)
+        shutil.copytree(source, folder)
+        return os.path.join(folder, "plugin.json")
+
+    def enable(self, *names):
+        with open(os.path.join(self.install_dir, "plugins.json"), "w", encoding="utf-8") as fh:
+            json.dump([{"name": name, "permission": "work"} for name in names], fh)
+
+    def scan(self, env=None, **service):
+        """id -> row. `service` has what the running service says about the plugins."""
+        probe = {"owned": True, "health": {"status": "ok"}, "targets": {"plugins": service}}
+        with mock.patch.dict(os.environ, _clean_env(self.home, env), clear=True):
+            found = paihuo_cli.scan_all_targets(
+                self.install_dir, 1, probe=probe if service else None, home=self.home
+            )
+        rows = [row for row in found["targets"] if row["id"] in self.IDS.values()]
+        self.assertEqual(len(rows), len({row["id"] for row in rows}))
+        for row in rows:
+            self.assertEqual((row["tier"], row["kind"]), ("experimental", "plugin"))
+        return {row["id"]: row for row in found["targets"]}
+
+    def state(self, name, env=None, **service):
+        row = self.scan(env, **service)[self.IDS[name]]
+        return row["status"], row["configured"], row["detail"], row["fix"]
+
+    def test_neither_folder_nor_entry(self):
+        for name in self.IDS:
+            for service in ({}, {"echo": "ok"}):
+                state = self.state(name, **service)
+                self.assertEqual(state[:3], self.NOT_INSTALLED)
+                self.assertIn("https://github.com/Igloo302/paihuo/tree/main/experimental", state[3])
+
+    def test_a_folder_that_plugins_json_does_not_list(self):
+        for name in self.IDS:
+            self.copy(name)
+            entry = json.dumps({"name": name, "permission": "work"})
+            detail = "plugins/%s 已有，但 plugins.json 里没有它" % name
+            fix = "在 plugins.json 里加上 %s，不用重启。" % entry
+            self.assertEqual(self.state(name), ("needs_config", False, detail, fix))
+
+    def test_a_plugin_that_is_enabled(self):
+        """Also if its app is missing: only a task finds that out."""
+        self.enable(*self.IDS)
+        for name in self.IDS:
+            self.copy(name)
+            self.assertEqual(self.state(name), self.READY)
+            self.assertEqual(self.state(name, **{name: "ok"}), self.READY)
+
+    def test_a_plugin_that_is_listed_and_cannot_be_used(self):
+        self.enable("grokbot")
+        status, configured, detail, fix = self.state("grokbot")
+        self.assertEqual((status, configured), ("not_installed", True))
+        self.assertIn("plugins/grokbot/plugin.json", detail)
+        self.assertIn("plugins/grokbot", fix)
+        reason = "there is no plugins/grokbot/plugin.json"
+        self.assertEqual(self.state("grokbot", grokbot=reason)[:3], ("error", True, reason))
+        with open(self.copy("grokbot"), "w", encoding="utf-8") as fh:
+            fh.write("{")
+        self.assertEqual(self.state("grokbot")[:2], ("error", True))
+        self.assertEqual(self.state("grokbot", grokbot="bad")[:3], ("error", True, "bad"))
+
+    def test_switched_off(self):
+        off = {"PAIHUO_EXPERIMENTAL": "gemini"}
+        for name in self.IDS:
+            state = self.state(name, off)
+            self.assertEqual(state[:3], ("disabled", False, self.DISABLED[2]))
+            self.assertIn("PAIHUO_EXPERIMENTAL", state[3])
+        self.enable(*self.IDS)
+        for name in self.IDS:
+            self.copy(name)
+            self.assertEqual(self.state(name, off)[:3], self.DISABLED)
+            self.assertEqual(self.state(name, {"PAIHUO_EXPERIMENTAL": name}), self.READY)
+
+    def test_the_service_knows_better_than_the_terminal(self):
+        """The variable may be set for only one of the two."""
+        self.copy("grokbot")
+        self.enable("grokbot")
+        off = {"PAIHUO_EXPERIMENTAL": "0"}
+        self.assertEqual(self.state("grokbot", off, grokbot="ok"), self.READY)
+        said = "disabled by PAIHUO_EXPERIMENTAL"
+        self.assertEqual(self.state("grokbot", grokbot=said)[:3], self.DISABLED)
+
+    def test_a_list_that_cannot_be_read(self):
+        """Nobody knows then whether they are installed, so nobody is told to do it."""
+        with open(os.path.join(self.install_dir, "plugins.json"), "w", encoding="utf-8") as fh:
+            fh.write("[{")
+        rows = self.scan()
+        self.assertEqual(rows["config:plugins.json"]["status"], "error")
+        self.assertEqual(set(self.IDS.values()) & set(rows), set())
+
+    def test_a_manifest_that_is_no_object_hides_no_other_target(self):
+        self.enable("lab", "grokbot")
+        self.copy("grokbot")
+        folder = os.path.join(self.install_dir, "plugins", "lab")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "plugin.json"), "w", encoding="utf-8") as fh:
+            fh.write("[]")
+        rows = self.scan()
+        self.assertEqual(rows["plugin:lab"]["status"], "error")
+        self.assertIn("cmd", rows["plugin:lab"]["detail"])
+        self.assertEqual(rows["grokbot:desktop"]["status"], "ready")
+
+    def test_a_plugin_of_somebody_else_says_its_tier_too(self):
+        self.enable("lab", "echo")
+        for name, tier in (("lab", "experimental"), ("echo", "standard")):
+            with open(self.copy("grokbot"), encoding="utf-8") as fh:
+                manifest = dict(json.load(fh), name=name, tier=tier)
+            folder = os.path.join(self.install_dir, "plugins", name)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "plugin.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+        for tier, ids in (("experimental", ["plugin:lab"]), ("standard", ["plugin:echo"])):
+            done = self._run_cli("scan", "--dir", self.install_dir, "--tier", tier, "--json")
+            rows = self._parse_single_json(done.stdout, "scan " + tier)["targets"]
+            found = [row["id"] for row in rows if row["id"].startswith("plugin:")]
+            self.assertEqual(found, ids)
+            [row] = [row for row in rows if row["id"] in ids]
+            self.assertEqual((row["status"], row["tier"]), ("ready", tier))
+        off = self.scan({"PAIHUO_EXPERIMENTAL": "0"})
+        self.assertEqual(off["plugin:lab"]["status"], "disabled")
+        self.assertEqual(off["plugin:echo"]["status"], "ready")
 
 
 class McpConfigTest(CliAgentUxBase):

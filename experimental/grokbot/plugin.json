@@ -1,0 +1,22 @@
+{
+  "api": 1,
+  "name": "grokbot",
+  "version": "1.0.0",
+  "about": "Experimental: gives a task to a bot in the Grok Bot desktop app",
+  "cmd": "python3",
+  "args": [
+    "plugin.py"
+  ],
+  "targets": [
+    "desktop"
+  ],
+  "accepts": [
+    "model"
+  ],
+  "concurrent": 1,
+  "env": [
+    "GROKBOT_APP",
+    "GROKBOT_CDP_PORT"
+  ],
+  "tier": "experimental"
+}

@@ -67,13 +67,10 @@ CLI_INSTALL_HINTS = {
 }
 EXPERIMENTAL_ENV_DISABLED = ("0", "false", "no", "off", "none")
 EXPERIMENTAL_ENV_ENABLED = ("1", "true", "yes", "on", "all")
-EXPERIMENTAL_KINDS = ("grokbot", "gemini", "doubao")
-DEFAULT_DOUBAO_APPS = (
-    "/Applications/DoubaoWork.app",
-    "~/Applications/DoubaoWork.app",
-    "/Applications/Doubao.app",
-    "~/Applications/Doubao.app",
-)
+EXPERIMENTAL_OFF = "disabled by PAIHUO_EXPERIMENTAL"  # As paihuo.py says it.
+# Targets that were a part of paihuo and are plugins now: scan shows them by their id.
+MOVED_PLUGINS = {"grokbot": "grokbot:desktop", "doubao": "doubao:desktop"}
+EXPERIMENTAL_URL = "https://github.com/Igloo302/paihuo/tree/main/experimental"
 
 WRAPPER_MARKER = "# paihuo-cli-wrapper"
 
@@ -722,39 +719,66 @@ def scan_all_targets(
             continue
         add_target("a2a:" + name, "standard", "a2a", "ready", True, url.strip(), "")
 
-    # 5. Configured Plugins (standard)
+    # 5. Plugins (each says itself which tier it is)
     plugins_raw, plugins_cfg_err = _load_optional_json_list(os.path.join(install_dir, "plugins.json"))
     if plugins_cfg_err:
         add_target("config:plugins.json", "standard", "config", "error", True, plugins_cfg_err, "修正 plugins.json 的 JSON 格式后重试。")
     live_plugins = live_targets_resp.get("plugins") if isinstance(live_targets_resp.get("plugins"), dict) else {}
+    off_detail, off_fix = "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。"
+    listed = set()
     for entry in plugins_raw:
         if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
             continue
         name = entry["name"].strip()
-        live_state = live_plugins.get(name) if isinstance(live_plugins, dict) else None
-        if isinstance(live_state, str) and live_state != "ok":
-            add_target("plugin:" + name, "standard", "plugin", "error", True, live_state, "运行 paihuo check-plugin plugins/%s 排查清单与程序。" % name)
-            continue
-        manifest_path = os.path.join(install_dir, "plugins", name, "plugin.json")
-        if not os.path.isfile(manifest_path):
-            add_target("plugin:" + name, "standard", "plugin", "not_installed", True, "缺少 %s" % manifest_path, "将插件目录放到 plugins/%s 并确保包含 plugin.json。" % name)
-            continue
+        listed.add(name)
+        row_id = MOVED_PLUGINS.get(name, "plugin:" + name)
+        plugin_dir = os.path.join(install_dir, "plugins", name)
+        manifest_path = os.path.join(plugin_dir, "plugin.json")
+        manifest: Dict[str, object] = {}
+        manifest_err = ""
         try:
             with open(manifest_path, "r", encoding="utf-8") as fh:
-                manifest = json.load(fh)
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                manifest = loaded
         except (OSError, ValueError) as exc:
-            add_target("plugin:" + name, "standard", "plugin", "error", True, "plugin.json 无效：%s" % exc, "修正 plugins/%s/plugin.json 后重试。" % name)
+            manifest_err = str(exc)
+        experimental = name in MOVED_PLUGINS or manifest.get("tier") == "experimental"
+        tier = "experimental" if experimental else "standard"
+        live_state = live_plugins.get(name) if isinstance(live_plugins, dict) else None
+        if live_state == EXPERIMENTAL_OFF or (live_state is None and experimental and not _experimental_env_enabled(name)):
+            add_target(row_id, tier, "plugin", "disabled", True, off_detail, off_fix)
             continue
-        cmd = manifest.get("cmd") if isinstance(manifest, dict) else None
+        if isinstance(live_state, str) and live_state != "ok":
+            add_target(row_id, tier, "plugin", "error", True, live_state, "运行 paihuo check-plugin plugins/%s 排查清单与程序。" % name)
+            continue
+        if not os.path.isfile(manifest_path):
+            add_target(row_id, tier, "plugin", "not_installed", True, "缺少 %s" % manifest_path, "将插件目录放到 plugins/%s 并确保包含 plugin.json。" % name)
+            continue
+        if manifest_err:
+            add_target(row_id, tier, "plugin", "error", True, "plugin.json 无效：%s" % manifest_err, "修正 plugins/%s/plugin.json 后重试。" % name)
+            continue
+        cmd = manifest.get("cmd")
         if not isinstance(cmd, str) or not cmd.strip():
-            add_target("plugin:" + name, "standard", "plugin", "error", True, "plugin.json 缺少 cmd 字段", "运行 paihuo check-plugin plugins/%s 查看详情。" % name)
+            add_target(row_id, tier, "plugin", "error", True, "plugin.json 缺少 cmd 字段", "运行 paihuo check-plugin plugins/%s 查看详情。" % name)
             continue
-        plugin_dir = os.path.join(install_dir, "plugins", name)
         bin_path = _resolve_cmd_path(cmd, plugin_dir, path_value)
         if not bin_path:
-            add_target("plugin:" + name, "standard", "plugin", "not_installed", True, "未找到插件命令 %s" % cmd.strip(), "安装该命令或修正 plugins/%s/plugin.json 中的 cmd。" % name)
+            add_target(row_id, tier, "plugin", "not_installed", True, "未找到插件命令 %s" % cmd.strip(), "安装该命令或修正 plugins/%s/plugin.json 中的 cmd。" % name)
             continue
-        add_target("plugin:" + name, "standard", "plugin", "ready", True, bin_path, "")
+        detail = "插件已启用；应用是否安装、是否登录，派任务时才检查" if name in MOVED_PLUGINS else bin_path
+        add_target(row_id, tier, "plugin", "ready", True, detail, "")
+    for name, row_id in MOVED_PLUGINS.items():
+        if name in listed or plugins_cfg_err:
+            continue
+        if not _experimental_env_enabled(name):
+            add_target(row_id, "experimental", "plugin", "disabled", False, off_detail, off_fix)
+        elif os.path.isfile(os.path.join(install_dir, "plugins", name, "plugin.json")):
+            fix = '在 plugins.json 里加上 {"name": "%s", "permission": "work"}，不用重启。' % name
+            add_target(row_id, "experimental", "plugin", "needs_config", False, "plugins/%s 已有，但 plugins.json 里没有它" % name, fix)
+        else:
+            fix = "可选：以前用过、或想用它，照 %s 安装一次（不影响其他目标）。" % EXPERIMENTAL_URL
+            add_target(row_id, "experimental", "plugin", "not_installed", False, "现在是插件，不随 paihuo 安装", fix)
 
     # 6. Configured Peer Nodes (standard)
     nodes_raw, nodes_cfg_err = _load_optional_json_list(os.path.join(install_dir, "nodes.json"))
@@ -779,24 +803,7 @@ def scan_all_targets(
             continue
         add_target("node:" + name, "standard", "node", "ready", True, url.strip(), "")
 
-    # 7. Experimental bridges (loopback CDP / web login state)
-    # grokbot:desktop
-    if not _experimental_env_enabled("grokbot"):
-        add_target("grokbot:desktop", "experimental", "grokbot", "disabled", False, "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。")
-    elif "grokbot" in live_exp_errors:
-        add_target("grokbot:desktop", "experimental", "grokbot", "error", False, live_exp_errors["grokbot"], "查看 paihuo logs 或检查 grokbot_desktop.py（不影响标准目标）。")
-    else:
-        gb_mod = os.path.join(install_dir, "grokbot_desktop.py")
-        gb_app = os.environ.get("GROKBOT_APP") or "/Applications/Grok Bot.app"
-        if not os.path.isfile(gb_mod) or not os.path.exists(gb_app):
-            add_target("grokbot:desktop", "experimental", "grokbot", "not_installed", False, "未安装 Grok Bot 应用或桥接模块（%s）" % gb_app, "可选：安装 Grok Bot 桌面应用后启用（不影响标准目标）。")
-        else:
-            gb_port = _safe_cdp_port("GROKBOT_CDP_PORT", 9333)
-            if gb_port is not None and port_listening(gb_port, timeout=0.15):
-                add_target("grokbot:desktop", "experimental", "grokbot", "ready", True, "本地 CDP 调试端口 %d 已就绪" % gb_port, "")
-            else:
-                add_target("grokbot:desktop", "experimental", "grokbot", "ready", True, "已安装（调用时自动以本地调试端口启动，请确保应用已登录）", "")
-
+    # 7. Experimental bridge (loopback CDP / web login state)
     # gemini:web
     if not _experimental_env_enabled("gemini"):
         add_target("gemini:web", "experimental", "gemini", "disabled", False, "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。")
@@ -827,42 +834,6 @@ def scan_all_targets(
                     False,
                     "未检测到已初始化的 Chrome 登录目录（%s）" % gw_profile,
                     "运行 python3 %s launch 打开专用 Chrome 并登录 gemini.google.com。" % gw_mod,
-                )
-
-    # doubao:desktop
-    if not _experimental_env_enabled("doubao"):
-        add_target("doubao:desktop", "experimental", "doubao", "disabled", False, "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。")
-    elif "doubao" in live_exp_errors:
-        add_target("doubao:desktop", "experimental", "doubao", "error", False, live_exp_errors["doubao"], "查看 paihuo logs 或检查 doubao_desktop.py（不影响标准目标）。")
-    else:
-        db_mod = os.path.join(install_dir, "doubao_desktop.py")
-        env_db_app = os.environ.get("DOUBAO_APP")
-        if env_db_app:
-            db_app_found = env_db_app if os.path.exists(env_db_app) else ""
-        else:
-            db_app_found = ""
-            for candidate in DEFAULT_DOUBAO_APPS:
-                expanded = os.path.expanduser(candidate)
-                if os.path.exists(expanded):
-                    db_app_found = expanded
-                    break
-        if not os.path.isfile(db_mod) or not db_app_found:
-            add_target("doubao:desktop", "experimental", "doubao", "not_installed", False, "未安装豆包桌面应用或 doubao_desktop.py", "可选：安装豆包工作/桌面端后启用（实验性目标，不保证长期维护）。")
-        else:
-            db_port = _safe_cdp_port("DOUBAO_CDP_PORT", 9334)
-            db_profile = os.environ.get("DOUBAO_PROFILE") or os.path.join(install_dir, "doubao-profile")
-            db_ready = (db_port is not None and port_listening(db_port, timeout=0.15)) or _nonempty_dir(db_profile)
-            if db_ready:
-                add_target("doubao:desktop", "experimental", "doubao", "ready", True, "已检测到调试端口或配置目录", "")
-            else:
-                add_target(
-                    "doubao:desktop",
-                    "experimental",
-                    "doubao",
-                    "needs_login",
-                    False,
-                    "未检测到豆包桌面端登录配置目录（%s）" % db_profile,
-                    "首次使用请先打开豆包桌面端并登录账号（实验性目标，不保证长期维护）。",
                 )
 
     return {"targets": items, "summary": _build_scan_summary(items)}
@@ -2347,9 +2318,7 @@ def _format_target_summary(health: Dict[str, object]) -> str:
         ("cli", "CLI"),
         ("a2a", "A2A"),
         ("plugins", "插件"),
-        ("grokbot", "GrokBot(实验)"),
         ("gemini", "GeminiWeb(实验)"),
-        ("doubao", "Doubao(实验)"),
         ("nodes", "远端节点"),
     )
     for key, label in labels:

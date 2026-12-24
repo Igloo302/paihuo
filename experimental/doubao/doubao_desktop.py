@@ -21,7 +21,9 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# The folder of paihuo, seen from plugins/doubao. An update replaces the folder of the
+# plugin, and the sign-in has to last.
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
 def _port(name, default):
@@ -59,7 +61,7 @@ POLL_SEC = 1
 POLL_TRIES = 5  # so many failed polls in a row end the turn
 SEND_CHECK_SEC = 15
 LOCAL_SETTLE_SEC = 5
-STOP_TRY_SEC = 4  # less than paihuo waits for the end of a turn
+STOP_TRY_SEC = 4  # less than the 5 seconds until paihuo kills the plugin
 STOP_AGAIN_SEC = 0.3
 CHAT_URL_RE = re.compile(
     r"^(?:doubao|doubaowork|chrome)://(?:doubao|doubaowork)-chat/chat",
@@ -112,11 +114,6 @@ def _pause(stop_event, seconds=0):
         time.sleep(seconds)
     elif stop_event.wait(seconds):
         raise Stopped("stopped")
-
-
-def child_env():
-    """The environment for the app. paihuo puts its own function here."""
-    return dict(os.environ)
 
 
 def missing():
@@ -281,7 +278,11 @@ def _start_app(port=None, profile_dir=None):
     else:
         args = [binary] + cdp_args
     subprocess.Popen(
-        args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env()
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,  # It stays open when the session ends.
     )
 
 
@@ -332,7 +333,7 @@ def _validate_loopback_ws(url):
 
 
 class _WS(object):
-    def __init__(self, url, timeout=8):
+    def __init__(self, url, timeout=8, stop_event=None):
         parsed = _validate_loopback_ws(url)
         host = parsed.hostname
         port = parsed.port or 80
@@ -353,12 +354,15 @@ class _WS(object):
                 "\r\n" % (path, host, port, key)
             )
             self.sock.sendall(req.encode("ascii"))
+            deadline = time.time() + timeout
             buf = b""
             while b"\r\n\r\n" not in buf:
-                chunk = self.sock.recv(4096)
-                if not chunk:
-                    raise DoubaoError("CDP websocket handshake closed")
-                buf += chunk
+                _pause(stop_event)  # An app that hangs takes the connection and is silent.
+                if time.time() >= deadline:
+                    raise DoubaoError("CDP websocket handshake timed out")
+                self._rx = b""
+                if self.wait(0.2):
+                    buf += self._rx
             header, rest = buf.split(b"\r\n\r\n", 1)
             if b"101" not in header.split(b"\r\n", 1)[0]:
                 raise DoubaoError("CDP websocket handshake failed")
@@ -535,7 +539,7 @@ def connect(port=None, profile_dir=None, stop_event=None, timeout=None):
             break
         ws_url = page["webSocketDebuggerUrl"]
         try:
-            cdp = CDP(_WS(ws_url, timeout=min(8, left)), stop_event=stop_event)
+            cdp = CDP(_WS(ws_url, timeout=min(8, left), stop_event=stop_event), stop_event=stop_event)
             return cdp, active_port
         except Stopped:
             raise
@@ -829,7 +833,8 @@ def _wait_ready(cdp, timeout=None):
         if isinstance(st, dict):
             if st.get("loggedOut"):
                 raise DoubaoError(
-                    "Doubao Work is not signed in. Run: python3 doubao_desktop.py launch and sign in."
+                    "Doubao Work is not signed in. Run: python3 %s launch and sign in."
+                    % os.path.abspath(__file__)
                 )
             if st.get("signedIn") and (st.get("input") or st.get("hasNewTask")):
                 return st
