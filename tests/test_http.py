@@ -81,6 +81,14 @@ class HttpTest(ServerCase):
             payload = self.call("POST", path, raw=raw)[1]
             self.assertEqual(payload["error"]["code"], -32700, path)
 
+    def test_deep_nesting_is_invalid_json(self):
+        deep = b"[" * 490000 + b"]" * 490000
+        raw = b'{"target": "acp:mock", "text": "x", "n": ' + deep + b"}"
+        for path in ("/start", "/send", "/stop", "/nothing"):
+            status, payload = self.call("POST", path, raw=raw)
+            self.assertEqual((status, payload), (400, {"error": "invalid json"}), path)
+        self.assertEqual(self.call("GET", "/targets")[0], 200)
+
     def test_silent_connections_are_dropped(self):
         self.assertEqual(self.mod.Handler.timeout, self.mod.SOCKET_TIMEOUT_SEC)
         self.mod.Handler.timeout = 0.3
