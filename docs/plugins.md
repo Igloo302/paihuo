@@ -8,7 +8,7 @@ Chinese first, then [English](#english), with the same content. How to install a
 
 ## 中文
 
-插件让 paihuo 多一类能派活的对象，不用改 `paihuo.py`。它是一个文件夹，里面有一份清单 `plugin.json` 和一个程序。程序用什么语言写都行：paihuo 启动它，往它的 stdin 写一行行 JSON，从它的 stdout 读一行行 JSON。这套消息就是 ACP（[Agent Client Protocol](https://agentclientprotocol.com)）第 1 版的一小部分，这里都写全了，不用另外查。
+插件让 paihuo 在无头协议层上扩展新的目标适配器，不用改 `paihuo.py`。它是一个文件夹，里面有一份清单 `plugin.json` 和一个程序。程序用什么语言写都行：paihuo 启动它，往它的 stdin 写一行行 JSON，从它的 stdout 读一行行 JSON。这套消息就是 ACP（[Agent Client Protocol](https://agentclientprotocol.com)）第 1 版的一小部分，这里都写全了，不用另外查。
 
 装好之后，目标叫 `<插件名>:<目标>`，例如 `echo:plain`。`/start`、`/wait`、`/show`、`/send`、`/stop`、`/archive`、MCP 和多台机器都能用它。
 
@@ -210,7 +210,7 @@ python3 paihuo.py --check-plugin <文件夹> --target <目标> --prompt "一句�
 
 ## English
 
-A plugin gives paihuo another kind of target without a change to `paihuo.py`. It is a folder with a manifest, `plugin.json`, and a program. Any language will do: paihuo starts the program, writes lines of JSON to its stdin and reads lines of JSON from its stdout. The messages are a small part of version 1 of ACP, the [Agent Client Protocol](https://agentclientprotocol.com). All you need of it is on this page.
+A plugin extends paihuo's headless protocol layer with a new target adapter without modifying `paihuo.py`. It is a folder with a manifest, `plugin.json`, and a program. Any language will do: paihuo starts the program, writes lines of JSON to its stdin and reads lines of JSON from its stdout. The messages are a small part of version 1 of ACP, the [Agent Client Protocol](https://agentclientprotocol.com). All you need of it is on this page.
 
 Once installed, a target is called `<plugin>:<target>`, such as `echo:plain`. `/start`, `/wait`, `/show`, `/send`, `/stop`, `/archive`, MCP and several machines all work with it.
 

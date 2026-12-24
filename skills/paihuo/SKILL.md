@@ -5,7 +5,7 @@ description: 通过本机的 paihuo 给其他 agent 派活（Claude Code、Codex
 
 # 用 paihuo 派活
 
-paihuo 是本机的 HTTP 服务，把任务交给其他 agent 去做。它们大多在这台电脑上，`a2a:` 开头的可能在别的机器上，带机器名的（例如 `tokyo/cli:codex`）在那台机器上。你负责派活、等待、把结论告诉用户。
+paihuo 是纯命令行、无头（Headless）的本机多 Agent 派活路由器与极简协议层。目标大多在这台电脑上，`a2a:` 开头的可能在别的机器上，带机器名的（例如 `tokyo/cli:codex`）在那台机器上。你负责派活、等待，并默认只取结论行（`RESULT:`）返回给用户，保持主会话上下文干净。
 
 ## 准备
 

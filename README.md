@@ -1,51 +1,95 @@
 # paihuo
 
-本机 HTTP 桥：把 headless CLI、ACP agent、A2A agent、可选的 Vibe Island CLI，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`、`doubao:desktop`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
+纯命令行、无头（Headless）、Agent 友好的本机多 Agent 派活路由器与极简协议层。通过统一入口（本机 HTTP API 与原生 MCP Streamable HTTP）把任务派发给异构 Agent，查状态、等结果，默认只回结论行（`RESULT:`），保持主会话上下文干净。开源底座严格保持确定性路由与规则提取，不内置 UI，也不在内核里隐式消耗大模型 Token。
 
-A local HTTP bridge that exposes headless CLIs, ACP agents, A2A agents, the optional Vibe Island CLI, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
+A pure-CLI, headless, agent-friendly local multi-agent dispatch router and minimal protocol layer. It routes tasks to heterogeneous agents through one entry (local HTTP API and native MCP Streamable HTTP), checks status, waits for completion, and returns conclusion-only (`RESULT:`) lines to keep the primary agent's context clean. The core stays strictly deterministic: no built-in UI and no implicit LLM token consumption inside the kernel.
 
 ---
 
 ## 是什么 / What it is
 
-**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。`cli:` 目标每一轮启动一次本机 CLI，prompt 填进 argv，其中一部分能接着上一轮说，见下文「CLI 配置」；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；Island 目标走 `~/.vibe-island/bin/island`，不是必需的，见下文「不用 Vibe Island」；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。别的机器上的 paihuo 也可以接进来，它们的目标写成 `<机器名>/<目标>`，例如 `tokyo/cli:codex`，见下文「多台机器」。别人写的插件可以再加新的目标，写成 `<插件名>:<目标>`，见下文「插件」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
+**中文。** `paihuo` 监听本机 `127.0.0.1:8977`（默认端口），用最小协议原语（核心 4 个 MCP 工具 `targets` / `start` / `wait` / `show`，完整端点共暴露 17 个与 HTTP 一一对应的工具）解决异构 Agent 的统一派活问题：
 
-**English.** paihuo listens on `127.0.0.1:8977`. Targets named `cli:<name>` run a local CLI once for every turn, with the prompt inserted into argv; some of them can go on where the last turn ended, see "CLI config" below. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Island targets go through `~/.vibe-island/bin/island`; Island is not needed, see "Without Vibe Island" below. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. The paihuo of another machine can be connected too: its targets are named `<machine>/<target>`, such as `tokyo/cli:codex`; see "Several machines" below. Plugins that others write can add more targets, named `<plugin>:<target>`; see "Plugins" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
+- **解决什么痛点**：把不同 CLI、ACP 进程、A2A 服务、标准桥接和可选的实验性桌面/网页桥接收敛到一套 Bearer 鉴权接口。
+- **为什么只回结论行**：运行过程与全文写入 `logs/<sid>.md`，`registry.json` 与默认返回面聚焦 `RESULT:` 结论行，避免把长日志塞进主力 Agent 上下文、减少主会话 Token 消耗。
+- **最小接入方式**：一键安装后调用 `paihuo status --json`，或直接连接 `http://127.0.0.1:8977/mcp`（Bearer 密钥位于 `api-key.txt`）。除 `GET /health` 和 A2A Agent Card 外，所有请求均需 `Authorization: Bearer <key>`。
 
-依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`、`opencode`）。
+**English.** `paihuo` listens on `127.0.0.1:8977` (default port) and uses minimal protocol primitives (4 core MCP dispatch tools: `targets` / `start` / `wait` / `show`; the endpoint exposes 17 tools mapped 1:1 to HTTP routes) to route tasks across heterogeneous agents:
+
+- **Problem solved**: Consolidates local CLIs, ACP processes, A2A services, standard bridges, and optional experimental desktop/web bridges behind one Bearer-authenticated interface.
+- **Why conclusion-only**: Full output is written to `logs/<sid>.md`, while `registry.json` and the default read path emphasize the `RESULT:` conclusion line so long logs do not pollute the primary agent's context or burn main-session tokens.
+- **Minimal setup**: Run the installer and check `paihuo status --json`, or connect directly to `http://127.0.0.1:8977/mcp` using the Bearer key in `api-key.txt`. Every route except `GET /health` and A2A Agent Cards requires `Authorization: Bearer <key>`.
+
+依赖 / Requirements: macOS 或同类 Unix、Python 3.9+（仅用标准库 / standard library only）；可选 Vibe Island CLI、Node/`npx`（Claude / Codex ACP）、headless CLI（`claude`、`codex`、`grok`、`opencode`）。
+
+### 最小接入 / Quickest Start
+
+```bash
+# 安装并启动（默认 ~/.paihuo，端口 8977）
+curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash
+
+# Agent 自检（单行 JSON，不输出明文密钥）
+paihuo status --json || ~/.local/bin/paihuo status --json
+
+# 列出可用目标 / List targets (MCP Streamable HTTP)
+KEY=$(cat ~/.paihuo/api-key.txt)
+curl -sS -X POST http://127.0.0.1:8977/mcp \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"targets","arguments":{}}}'
+```
 
 ---
 
-## 架构 / Architecture
+## 非目标 / Non-Goals
+
+- **不做内置 GUI / Web 看板**：开源底座永久保持纯 CLI 与机器可读接口，不引入前端构建与界面维护负担。
+- **不做重型编程 IDE / 工作区管理器**：不涉足 Git Worktree 管理、终端分屏、代码 Diff 审阅等重型开发工作流。
+- **不做纯聊天聚合器，不做云端托管执行**：只做本机与跨机 Agent 能力的轻量调度管道，内核不隐式调用大模型。
+
+- **No built-in GUI / Web dashboard**: The open-source base remains permanently pure CLI and machine-readable interfaces, with no frontend build chain or UI overhead.
+- **No heavy coding IDE / workspace manager**: No Git worktree management, terminal splits, code diff review, or heavy development workflows.
+- **No pure chat aggregator or cloud-hosted execution**: Strictly a lightweight local and cross-machine agent dispatch pipe; the kernel never makes implicit LLM calls.
+
+---
+
+## 架构与目标分层 / Architecture & Target Tiers
+
+为避免拉高错误预期，当前已接入的目标分为两层：
+
+To set accurate expectations, targets are grouped into two tiers:
+
+| 层级 / Tier | 目标 / Target | 协议与机制 / Transport | 说明 / Notes |
+| --- | --- | --- | --- |
+| 核心 / 标准协议层 (Stable / Standard) | `cli:<name>` | 每轮 argv 启动（无 shell） | `cli-targets.json`；默认超时 600s，最多 4 路并发，部分目标支持 `resume` 续话（如 `claude`、`codex`） |
+| 核心 / 标准协议层 (Stable / Standard) | `acp:<name>` | stdio JSON-RPC (ACP v1) | `acp-targets.json`；多轮会话，最多 4 路并发，空闲 15 分钟回收 |
+| 核心 / 标准协议层 (Stable / Standard) | `a2a:<name>` | HTTP(S) JSON-RPC (A2A 1.0 / 0.3) | `a2a-targets.json`；同时支持作为 A2A 服务端（`/a2a/<target>/`）暴露 ACP/CLI 目标 |
+| 核心 / 标准协议层 (Stable / Standard) | `<plugin>:<target>` | stdio JSON-RPC (ACP v1 子集) | `plugins.json` + `plugins/<name>/`；免改内核接入新目标 |
+| 核心 / 标准协议层 (Stable / Standard) | `<node>/<target>` | HTTP(S) 单跳转发 | `nodes.json`；跨机调用其他 paihuo 实例，禁止二跳防环 |
+| 核心 / 标准协议层 (Stable / Standard) | Island 目标 | `~/.vibe-island/bin/island --json` | Vibe Island 标准桥接；未安装或未打开时不影响其他目标 |
+| 实验性目标 (Experimental) | `grokbot:desktop` | 本机回环 CDP (`9333`) | 依赖 Grok Bot 桌面端界面与调试端口，最多 1 路并发 |
+| 实验性目标 (Experimental) | `gemini:web` | 本机 Chrome CDP (`9222`) | 依赖网页版界面与登录态，最多 1 路并发（含 `gemini_web_images.py`） |
+| 实验性目标 (Experimental) | `doubao:desktop` | 本机回环 CDP (`9334`) | 依赖豆包工作/桌面端界面与调试端口，单轮一问一答，不保证长期维护 |
 
 ```
-Client: HTTP API, or A2A under /a2a/<target>/
+Client: HTTP API | MCP (POST /mcp) | A2A (/a2a/<target>/)
   |  Authorization: Bearer <api-key>
   v
 paihuo  (127.0.0.1:8977)
-  |-- Island CLI     ~/.vibe-island/bin/island --json ...
-  |-- ACP agents     acp-targets.json  ->  stdio JSON-RPC
-  |                    examples/mock_acp.py | claude-agent-acp | codex-acp
-  |-- headless CLI   cli-targets.json  ->  argv, no shell, 600s by default
-  |                    claude -p | codex exec | grok -p | opencode run
-  |-- A2A agents     a2a-targets.json  ->  JSON-RPC over HTTP(S)
-  |                    any A2A server, on this machine or another one
-  |-- other machines   nodes.json        ->  HTTP(S) API of their paihuo
-  |                    <node>/<target>, <node>/<sid>
-  |-- plugins        plugins.json, plugins/<name>/  ->  stdio JSON-RPC (ACP)
-  |                    <plugin>:<target>
-  |-- grokbot:desktop  grokbot_desktop.py -> local CDP (experimental, 1 concurrent)
-  |-- gemini:web       gemini_web.py      -> local Chrome CDP (experimental, 1 concurrent)
-  |-- doubao:desktop   doubao_desktop.py  -> local CDP (experimental, unmaintained, 1 concurrent)
-  |-- MCP endpoint     POST /mcp (Streamable HTTP, JSON-RPC 2.0)
-  +-- local state    api-key.txt
-                     registry.json
-                     logs/<sid>.md
-                     logs/<sid>.<n>.md       (A2A: earlier turns)
-                     logs/<sid>.stderr.log
-                     workspace/
-                     chrome-profile/ (optional, Gemini Web dedicated profile)
-                     doubao-profile/ (optional, Doubao Work dedicated profile)
+  [Stable / Standard]
+  |-- CLI targets      cli-targets.json   -> argv, no shell, 600s default
+  |-- ACP targets      acp-targets.json   -> stdio JSON-RPC (mock_acp | claude-agent-acp | codex-acp)
+  |-- A2A targets      a2a-targets.json   -> JSON-RPC over HTTP(S) (1.0 / 0.3)
+  |-- Plugins          plugins.json       -> plugins/<name>/ stdio JSON-RPC (ACP subset)
+  |-- Nodes (1-hop)    nodes.json         -> HTTP(S) API of peer paihuo (<node>/<target>, <node>/<sid>)
+  |-- Island bridge    ~/.vibe-island/bin/island --json ...
+  [Experimental — depends on upstream UI / debug port / login state]
+  |-- grokbot:desktop  grokbot_desktop.py -> local CDP (1 concurrent)
+  |-- gemini:web       gemini_web.py      -> local Chrome CDP (1 concurrent)
+  |-- doubao:desktop   doubao_desktop.py  -> local CDP (unmaintained, 1 concurrent)
+  [Local state]
+  +-- api-key.txt | registry.json | logs/<sid>.md | logs/<sid>.<n>.md | logs/<sid>.stderr.log | workspace/
+      chrome-profile/ (optional) | doubao-profile/ (optional)
 ```
 
 `/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标每一轮是一个单独的进程，同时最多 4 个；输出边运行边写入 `logs/<sid>.md`，registry 只保留结论。A2A 目标最多同时运行 4 轮，空闲的会话不占名额，也不会被回收。
@@ -62,9 +106,9 @@ An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails a
 
 ### 一键安装 / Quick Install
 
-普通用户只需一条命令，自动安装到 `~/.paihuo`、生成密钥和配置、启动本机服务并验证健康（默认端口 `8977`；重复运行不会覆盖已有密钥和配置）：
+一条命令即可安装到 `~/.paihuo`、生成密钥和配置、启动本机服务并验证健康（默认端口 `8977`；重复运行不会覆盖已有密钥和配置）：
 
-For most users, one command installs paihuo into `~/.paihuo`, creates the key and configs, starts the local service, and verifies health (default port `8977`; re-running preserves existing keys and configs):
+One command installs paihuo into `~/.paihuo`, creates the key and configs, starts the local service, and verifies health (default port `8977`; re-running preserves existing keys and configs):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash
@@ -389,9 +433,9 @@ The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere i
 
 ## MCP 入口 / MCP endpoint (Streamable HTTP)
 
-**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。提供 17 个工具，和上表的接口一一对应，名称、参数和作用都相同：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）、`send`、`stop`、`archive`、`resume`、`restart`、`sessions`、`pending`、`usage`、`earlier`、`find`、`tasks`、`inbox`、`health`。节点的目标和 `sid` 用法相同，`targets`、`sessions`、`pending` 的结果里也有 `nodes`。
+**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。日常派活只需 4 个核心工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）。为与 HTTP 路由一一对应，端点同时暴露其余 13 个工具（共 17 个）：`send`、`stop`、`archive`、`resume`、`restart`、`sessions`、`pending`、`usage`、`earlier`、`find`、`tasks`、`inbox`、`health`。节点的目标和 `sid` 用法相同，`targets`、`sessions`、`pending` 的结果里也有 `nodes`。
 
-**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic, exposing 17 tools, one for each route in the table above, with the same name, arguments and effect: `targets`, `start`, `wait`, `show` (including `limit: 0` and `extract: "result"`), `send`, `stop`, `archive`, `resume`, `restart`, `sessions`, `pending`, `usage`, `earlier`, `find`, `tasks`, `inbox`, and `health`. Targets and `sid`s of nodes work in the same way, and the results of `targets`, `sessions` and `pending` have `nodes` too.
+**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic. The core dispatch loop uses 4 tools: `targets`, `start`, `wait`, and `show` (including `limit: 0` and `extract: "result"`). For 1:1 parity with HTTP routes, the endpoint also exposes 13 additional tools (17 total): `send`, `stop`, `archive`, `resume`, `restart`, `sessions`, `pending`, `usage`, `earlier`, `find`, `tasks`, `inbox`, and `health`. Targets and `sid`s of nodes work in the same way, and the results of `targets`, `sessions` and `pending` have `nodes` too.
 
 使用时要知道：
 
@@ -1241,6 +1285,24 @@ The smoke test starts two real copies of `paihuo.py` and sends four tasks to `ex
 ```bash
 python3 tests/smoke.py
 ```
+
+---
+
+## 路线图 / Roadmap
+
+开源底座演进保持克制，聚焦以下 4 个方向：
+
+1. **协议标准化**：沉淀极薄、与语言无关的线协议规范（`SPEC.md`）与极简的 Agent 自助接入体验。
+2. **插件化适配器契约**：固化极薄的单文件 Adapter 规范，降低开发者与 Coding Agent 贡献新目标的成本。
+3. **轻量并行调度**：在现有原语上增强并发派发（fan-out）与等齐收敛（wait-all）。
+4. **无状态多机串联**：在现有 `nodes.json` 单跳转发基础上演进极简 `peers` 机制（如 `node:target` / `node/job_id` 风格寻址、防环与短超时降级），通过单个 MCP 入口调度多台设备，而非重型分布式框架。
+
+The open-source base stays focused on four directions:
+
+1. **Protocol standardization**: Distill a thin, language-agnostic wire protocol specification (`SPEC.md`) and a minimal agent self-onboarding experience.
+2. **Pluggable adapter contract**: Formalize a thin single-file adapter specification so developers and coding agents can add new targets with minimal boilerplate.
+3. **Lightweight parallel dispatch**: Build concurrent fan-out and wait-all convergence directly on top of the existing primitives.
+4. **Stateless multi-machine chaining**: Evolve the existing single-hop `nodes.json` forwarding into a minimal `peers` mechanism (e.g., `node:target` / `node/job_id` style addressing, loop prevention, and short-timeout fallback) so one MCP endpoint can dispatch across machines without becoming a heavy distributed framework.
 
 ---
 
