@@ -19,6 +19,16 @@
     "error": "json-field:error.message"
   },
   {
+    "name": "dsh",
+    "cmd": "dsh",
+    "args": ["headless", "--json", "--permission-mode", "read-only",
+             "--approval-policy", "never", "{session}", "{prompt}"],
+    "resume": ["--session-id", "{id}"],
+    "session_id": "json-field:sessionId",
+    "extract": "json-field:text",
+    "error": "json-field:reason.error.message"
+  },
+  {
     "name": "grok",
     "cmd": "grok",
     "args": ["-p", "{prompt}"],
