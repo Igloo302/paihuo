@@ -7,9 +7,12 @@ Core MCP dispatch loop: `targets`, `start`, `wait`, `show` (17 tools total for 1
 
 ## Docs
 
-- [README.md](README.md): Overview, Non-Goals, target tiers (Stable / Standard vs Experimental), HTTP API, MCP endpoint, security boundary, and roadmap (Chinese & English).
+- [README.md](README.md): Full bilingual reference — overview, Non-Goals, target tiers (Stable / Standard vs Experimental), HTTP API, MCP endpoint, security boundary, and roadmap.
+- [README_zh.md](README_zh.md): Concise standalone Chinese guide.
 - [SPEC.md](SPEC.md): Language-agnostic minimal wire protocol specification (`targets` / `start` / `wait` / `show`, `RESULT:` extraction, degradation, single-hop forwarding, error codes).
 - [AGENTS.md](AGENTS.md): Non-interactive installation, upgrade, and health-check guide for AI agents (`--json` / `PAIHUO_JSON=1`).
+- [CLAUDE.md](CLAUDE.md): Repository guidance for coding agents working on `paihuo`.
+- [CONTRIBUTING.md](CONTRIBUTING.md): Contribution guidelines, adapter layering, and test commands.
 - [skills/paihuo/SKILL.md](skills/paihuo/SKILL.md): Concise dispatch workflow and error-handling guide for agents that use shell/HTTP instead of MCP.
 - [docs/plugins.md](docs/plugins.md): Out-of-process adapter/plugin specification (ACP v1 subset over stdio JSON-RPC).
 

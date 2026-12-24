@@ -1,0 +1,39 @@
+# Contributing to paihuo
+
+Thank you for contributing to `paihuo`. The project stays intentionally small, deterministic, and dependency-free.
+
+## Core Principles
+
+1. **Pure stdlib, headless core:** `paihuo.py` and `paihuo_cli.py` use Python 3.9+ standard library only. Do not add third-party runtime dependencies, built-in GUIs, or implicit LLM calls inside the kernel.
+2. **Conclusion-only by default:** New adapters and routes should preserve full logs on disk (`logs/<sid>.md`) while keeping default responses focused on the `RESULT:` conclusion line.
+3. **Loopback-first security:** Services listen on `127.0.0.1` only. Never read browser/app credential vaults, never store raw tokens inline in config files, and never log secrets.
+4. **Docs match code:** Any change to routes, CLI flags, config fields, or MCP tools should update the relevant docs (`README.md`, `README_zh.md`, `SPEC.md`, `docs/plugins.md`, `skills/paihuo/SKILL.md`).
+
+## Adding a New Target
+
+Prefer the lightest layer that fits:
+
+- **One-shot or resumable CLI:** Add an entry to `cli-targets.example.json` and document it in `README.md` (`tests/test_examples.py` verifies this).
+- **New custom adapter:** Write an out-of-process plugin following [docs/plugins.md](docs/plugins.md) instead of modifying `paihuo.py`. Validate it with:
+  ```bash
+  python3 paihuo.py --check-plugin <folder> --prompt "hello"
+  ```
+- **A2A service:** Point `a2a-targets.json` at the service's URL; no code change is needed.
+
+## Running Tests
+
+Tests use only the Python standard library, require no Vibe Island CLI, and do not launch real agents:
+
+```bash
+# Unit test suite
+python3 -m unittest discover -t . -s tests
+
+# Smoke test (two local paihuo instances + examples/mock_acp.py)
+python3 tests/smoke.py
+```
+
+## Pull Requests
+
+- Keep each PR focused on a single change or issue.
+- Explain what changed, why, and which tests were run.
+- Do not commit `api-key.txt`, `registry.json`, `logs/`, `chrome-profile/`, `doubao-profile/`, or personal config files.

@@ -142,9 +142,9 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 
 ### 给 AI Agent / For AI Agents
 
-AI Agent 可直接传入 `--json`（或环境变量 `PAIHUO_JSON=1`）获得单行、可解析、不含明文密钥的 JSON 输出。详见 [AGENTS.md](AGENTS.md)、[llms.txt](llms.txt) 和线协议规范 [SPEC.md](SPEC.md)。
+AI Agent 可直接传入 `--json`（或环境变量 `PAIHUO_JSON=1`）获得单行、可解析、不含明文密钥的 JSON 输出。相关入口：[README_zh.md](README_zh.md)、[AGENTS.md](AGENTS.md)、[CLAUDE.md](CLAUDE.md)、[CONTRIBUTING.md](CONTRIBUTING.md)、[llms.txt](llms.txt) 和线协议规范 [SPEC.md](SPEC.md)。
 
-AI Agents can pass `--json` (or set `PAIHUO_JSON=1`) to get single-line, machine-readable JSON output without printing raw secrets. See [AGENTS.md](AGENTS.md), [llms.txt](llms.txt), and the wire protocol spec [SPEC.md](SPEC.md).
+AI Agents can pass `--json` (or set `PAIHUO_JSON=1`) to get single-line, machine-readable JSON output without printing raw secrets. Related entry docs: [README_zh.md](README_zh.md), [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [CONTRIBUTING.md](CONTRIBUTING.md), [llms.txt](llms.txt), and the wire protocol spec [SPEC.md](SPEC.md).
 
 ```bash
 paihuo status --json || ~/.local/bin/paihuo status --json
