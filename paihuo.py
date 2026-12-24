@@ -69,7 +69,7 @@ UINT = re.compile(r"[0-9]{1,4000}")
 ISO_TIME = re.compile(
     r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?"
 )
-LOCAL_SID = re.compile(r"(?:acp|cli|a2a|grokbot|gemini)-[0-9a-z-]+")
+LOCAL_SID = re.compile(r"(?:acp|cli|a2a|grokbot|gemini|doubao)-[0-9a-z-]+")
 CLEANUP_EVERY_SEC = 60 * 60
 DAY_SEC = 24 * 60 * 60
 KEEP_DAYS_MAX = 999999999
@@ -888,6 +888,7 @@ def merge_local_targets_stdout(stdout):
         + target_rows("a2a", load_a2a_targets())
         + grokbot_target_rows()
         + gemini_target_rows()
+        + doubao_target_rows()
     )
     return json.dumps(data, ensure_ascii=False)
 
@@ -937,6 +938,15 @@ def is_gemini_entry(entry):
     return isinstance(target, str) and target.startswith("gemini:")
 
 
+def is_doubao_entry(entry):
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("kind") == "doubao":
+        return True
+    target = entry.get("target")
+    return isinstance(target, str) and target.startswith("doubao:")
+
+
 def is_a2a_entry(entry):
     """A session with a remote agent, not one that a remote agent began here."""
     return isinstance(entry, dict) and entry.get("kind") == "a2a"
@@ -955,6 +965,7 @@ def is_local_entry(entry):
         or is_a2a_entry(entry)
         or is_grokbot_entry(entry)
         or is_gemini_entry(entry)
+        or is_doubao_entry(entry)
     )
 
 
@@ -985,6 +996,10 @@ def resolve_gemini_sid(sid):
     return _resolve_sid(sid, is_gemini_entry)
 
 
+def resolve_doubao_sid(sid):
+    return _resolve_sid(sid, is_doubao_entry)
+
+
 def resolve_a2a_sid(sid):
     return _resolve_sid(sid, is_a2a_entry)
 
@@ -995,7 +1010,7 @@ def resolve_local_sid(sid):
 
 def local_sid_error(sid):
     """Reject a local sid that names no session, or more than one."""
-    local = ("acp-", "cli-", "a2a-", "grokbot-", "gemini-")
+    local = ("acp-", "cli-", "a2a-", "grokbot-", "gemini-", "doubao-")
     if not sid.startswith(local) or resolve_local_sid(sid):
         return None
     sessions = load_registry().get("sessions") or {}
@@ -1030,6 +1045,10 @@ def live_state(sid):
             return bridge_job_state(job)
     with GEMINI_LIVE_LOCK:
         job = GEMINI_LIVE.get(sid)
+        if job is not None:
+            return bridge_job_state(job)
+    with DOUBAO_LIVE_LOCK:
+        job = DOUBAO_LIVE.get(sid)
         return bridge_job_state(job) if job is not None else None
 
 
@@ -1042,6 +1061,8 @@ def local_kind(entry):
         return "grokbot"
     if is_gemini_entry(entry):
         return "gemini"
+    if is_doubao_entry(entry):
+        return "doubao"
     return "acp"
 
 
@@ -2183,10 +2204,13 @@ def stop_all(reason):
         grok_jobs = list(GROKBOT_LIVE)
     with GEMINI_LIVE_LOCK:
         gemini_jobs = list(GEMINI_LIVE)
+    with DOUBAO_LIVE_LOCK:
+        doubao_jobs = list(DOUBAO_LIVE)
     calls = [(client.stop, (reason,)) for client in clients]
     calls += [(stop_cli_job, (sid, reason)) for sid in jobs]
     calls += [(stop_grokbot_job, (sid, reason)) for sid in grok_jobs]
     calls += [(stop_gemini_job, (sid, reason)) for sid in gemini_jobs]
+    calls += [(stop_doubao_job, (sid, reason)) for sid in doubao_jobs]
     with REMOTE_LOCK:
         calls += [(turn.stop, (reason,)) for turn in REMOTE_LIVE.values()]
     threads = [
@@ -2257,14 +2281,16 @@ def in_folder_roots(path):
 def exposes_paihuo(path):
     """True inside BASE_DIR, except in the workspace, and in every folder above it.
 
-    The same goes for the Chrome profile of gemini:web, if it is elsewhere.
+    The same goes for the Chrome profile of gemini:web and the profile of
+    doubao:desktop, if they are elsewhere.
     """
-    profile = os.environ.get("GEMINI_CHROME_PROFILE")
-    if profile and (
-        names_below(profile, path) is not None
-        or names_below(path, os.path.realpath(profile)) is not None
-    ):
-        return True
+    for env_name in ("GEMINI_CHROME_PROFILE", "DOUBAO_PROFILE"):
+        profile = os.environ.get(env_name)
+        if profile and (
+            names_below(profile, path) is not None
+            or names_below(path, os.path.realpath(profile)) is not None
+        ):
+            return True
     if names_below(path, os.path.realpath(BASE_DIR)) is not None:
         return True
     names = names_below(BASE_DIR, path)
@@ -2296,8 +2322,8 @@ def folder_problem(path):
     if exposes_paihuo(path):
         return 403, (
             "folder is not allowed: paihuo starts nothing in its own folder, "
-            "except in workspace/, in the Chrome profile of gemini:web, or in a "
-            "folder above one of them"
+            "except in workspace/, in a bridge profile (gemini:web or "
+            "doubao:desktop), or in a folder above one of them"
         )
     # realpath() keeps a link it may not read, but the system still follows it.
     if not os.path.isdir(path) or has_link(path):
@@ -2455,6 +2481,7 @@ def archive_local(sid):
     stop_cli_job(real)
     stop_grokbot_job(real)
     stop_gemini_job(real)
+    stop_doubao_job(real)
     remote_stop(real)
     update_registry_session(real, {"archived": True, "expired": True})
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
@@ -2491,8 +2518,11 @@ def _load_bridge_module(name):
 
 grokbot_desktop = _load_bridge_module("grokbot_desktop")
 gemini_web = _load_bridge_module("gemini_web")
+doubao_desktop = _load_bridge_module("doubao_desktop")
 if grokbot_desktop is not None:
     grokbot_desktop.child_env = child_env
+if doubao_desktop is not None:
+    doubao_desktop.child_env = child_env
 
 GROKBOT_TARGET = "grokbot:desktop"
 GROKBOT_TURN_HARD_SEC = 600
@@ -2505,6 +2535,12 @@ GEMINI_TURN_HARD_SEC = 600
 GEMINI_MAX_CONCURRENT = 1
 GEMINI_LIVE = {}
 GEMINI_LIVE_LOCK = threading.Lock()
+
+DOUBAO_TARGET = "doubao:desktop"
+DOUBAO_TURN_HARD_SEC = 600
+DOUBAO_MAX_CONCURRENT = 1
+DOUBAO_LIVE = {}
+DOUBAO_LIVE_LOCK = threading.Lock()
 
 BRIDGE_STOP_WAIT_SEC = 5
 
@@ -2980,6 +3016,20 @@ def gemini_target_rows():
     ]
 
 
+def doubao_target_rows():
+    if bridge_problem(doubao_desktop, "doubao"):
+        return []
+    return [
+        {
+            "id": DOUBAO_TARGET,
+            "label": "Doubao Work desktop (experimental, unmaintained)",
+            "agent": "doubao",
+            "agentKey": "doubao",
+            "folder": None,
+        }
+    ]
+
+
 def begin_bridge_turn(sid, kind, live, lock):
     """Record the next turn of a session, which has its job in `live` already.
 
@@ -3374,6 +3424,123 @@ def gemini_stop(sid):
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
 
+def run_doubao_job(sid, prompt):
+    with DOUBAO_LIVE_LOCK:
+        job = DOUBAO_LIVE[sid]
+    began = job["began"]
+    result = None
+    error = None
+    try:
+        try:
+            result = doubao_desktop.run_turn(
+                prompt,
+                timeout=DOUBAO_TURN_HARD_SEC,
+                stop_event=job["stop_event"],
+            )
+        except Exception as exc:
+            error = exc
+        job["duration"] = time_spent(began)
+        with DOUBAO_LIVE_LOCK:
+            stopped = job["stopped"]
+            reason = job["reason"]
+        if error is not None:
+            text = ""
+            if stopped:
+                fields = {
+                    "activity": "failed" if reason else "done",
+                    "result": "FAIL " + reason if reason else FAIL_STOPPED,
+                }
+            else:
+                fields = {
+                    "activity": "failed",
+                    "result": "FAIL " + clip(" ".join(str(error).split())),
+                }
+        else:
+            text, fields = _bridge_outcome(
+                stopped, reason, result, DOUBAO_TURN_HARD_SEC, {}, prompt
+            )
+        try:
+            write_bridge_log(sid, text)
+        except OSError as exc:
+            fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
+        fields["duration_sec"] = job["duration"]
+        fields["process_exit_code"] = None
+        update_registry_session(sid, dict(fields, expired=True, settled=True))
+    except OSError as exc:
+        sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
+    finally:
+        if job["duration"] is None:
+            job["duration"] = time_spent(began)
+        with DOUBAO_LIVE_LOCK:
+            DOUBAO_LIVE.pop(sid, None)
+        job["done"].set()
+
+
+def start_doubao_session(text, run):
+    problem = bridge_problem(doubao_desktop, "doubao")
+    if problem:
+        return problem
+    sid = "doubao-" + str(uuid.uuid4())
+    job = _new_bridge_job()
+    with DOUBAO_LIVE_LOCK:
+        if STOPPING.is_set() or len(DOUBAO_LIVE) >= DOUBAO_MAX_CONCURRENT:
+            return no_slot("doubao")
+        DOUBAO_LIVE[sid] = job
+    extra = {
+        "kind": "doubao",
+        "activity": "processing",
+        "result": "",
+        "preview": text[:80],
+        "expired": False,
+    }
+    try:
+        record_dispatch(sid, DOUBAO_TARGET, run, extra=extra)
+    except Exception:
+        with DOUBAO_LIVE_LOCK:
+            DOUBAO_LIVE.pop(sid, None)
+        raise
+    worker = threading.Thread(target=run_doubao_job, args=(sid, text), daemon=True)
+    worker.start()
+    payload = {
+        "exit_code": 0,
+        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
+        "stderr": "",
+        "sid": sid,
+    }
+    if run:
+        payload["run"] = run
+    return 200, payload
+
+
+def doubao_send(sid, _text):
+    real = resolve_doubao_sid(sid)
+    if real is None:
+        return None
+    return 400, {"error": "doubao session cannot send"}
+
+
+def stop_doubao_job(sid, reason=""):
+    """End a running Doubao Work turn and wait until its outcome is recorded."""
+    with DOUBAO_LIVE_LOCK:
+        job = DOUBAO_LIVE.get(sid)
+        if job is None:
+            return False
+        job["reason"] = reason
+        job["stopped"] = True
+        job["stop_event"].set()
+    job["done"].wait(BRIDGE_STOP_WAIT_SEC)
+    return True
+
+
+def doubao_stop(sid):
+    real = resolve_doubao_sid(sid)
+    if real is None:
+        return None
+    if not stop_doubao_job(real):
+        settle_entry(real)
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
 MCP_SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MCP_DEFAULT_VERSION = MCP_SUPPORTED_VERSIONS[0]
 MCP_WAIT_DEFAULT_SEC = 45  # Many clients give up on a tool after 60.
@@ -3388,7 +3555,7 @@ MCP_TOOLS = [
         "name": "targets",
         "description": (
             "List available paihuo execution targets (Vibe Island agents, ACP targets, "
-            "CLI targets, A2A targets, grokbot:desktop, gemini:web) with supported models and reasoning efforts."
+            "CLI targets, A2A targets, grokbot:desktop, gemini:web, doubao:desktop) with supported models and reasoning efforts."
         ),
         "inputSchema": {
             "type": "object",
@@ -3407,7 +3574,7 @@ MCP_TOOLS = [
             "properties": {
                 "target": {
                     "type": "string",
-                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web).",
+                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web, doubao:desktop).",
                 },
                 "text": {
                     "type": "string",
@@ -3690,6 +3857,11 @@ def exec_start(body, hop=False):
             return 400, {"error": "unknown gemini target"}
         status, payload = start_gemini_session(text, run)
         return status, name_ignored(payload, body, ("folder", "model", "effort"))
+    if target == DOUBAO_TARGET or target.startswith("doubao:"):
+        if target != DOUBAO_TARGET:
+            return 400, {"error": "unknown doubao target"}
+        status, payload = start_doubao_session(text, run)
+        return status, name_ignored(payload, body, ("folder", "model", "effort"))
     args = ["start", target, text]
     if folder is not None:
         args.extend(["--folder", folder])
@@ -3946,7 +4118,7 @@ def exec_send(body, hop=False):
     answer = post_to_node("/send", sid, hop, fields, NODE_MAY_RUN)
     if answer:
         return answer
-    for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send):
+    for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send, doubao_send):
         reply = send(sid, text)
         if reply is not None:
             return reply
@@ -3971,7 +4143,7 @@ def exec_stop(body, hop=False):
     problem = local_sid_error(sid)
     if problem is not None:
         return problem
-    for stop in (acp_stop, cli_stop, remote_stop, grokbot_stop, gemini_stop):
+    for stop in (acp_stop, cli_stop, remote_stop, grokbot_stop, gemini_stop, doubao_stop):
         reply = stop(sid)
         if reply is not None:
             return reply
@@ -4218,6 +4390,7 @@ def health_payload():
             "a2a": count_targets(A2A_TARGETS_PATH, load_a2a_targets),
             "grokbot": len(grokbot_target_rows()),
             "gemini": len(gemini_target_rows()),
+            "doubao": len(doubao_target_rows()),
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
         "island": state,
@@ -6806,6 +6979,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             elif resolve_gemini_sid(sid):
                 self._send_json(400, {"error": "gemini session cannot resume or restart"})
+                return
+            elif resolve_doubao_sid(sid):
+                self._send_json(400, {"error": "doubao session cannot resume or restart"})
                 return
             self._island_response([path[1:], sid])
             return
