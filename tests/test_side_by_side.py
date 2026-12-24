@@ -170,7 +170,13 @@ class SideBySideTest(unittest.TestCase):
         top, command = self.folder(test_slow=SLOW)
         with mock.patch.dict(os.environ, TEST_JOBS="1"):
             proc = subprocess.Popen(
-                command, cwd=top, stderr=subprocess.DEVNULL, start_new_session=True
+                command,
+                cwd=top,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                # Tests that a script runs in the background ignore Ctrl-C, and
+                # so would this command.
+                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
             )
         self.addCleanup(proc.wait)
         limit = time.monotonic() + 10
