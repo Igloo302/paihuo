@@ -1082,6 +1082,10 @@ Standard library only. The tests need no Island CLI and start no real agent.
 python3 -m unittest discover -t . -s tests
 ```
 
+测试分成几组同时跑，最多 5 组；要改组数，设环境变量 `TEST_JOBS`，`1` 是一组一组地跑。
+
+The test classes run side by side, at most 5 at a time. Set the environment variable `TEST_JOBS` for another number; with `1` they run one after another.
+
 冒烟测试会真正启动两份 `paihuo.py`，派四个任务给 `examples/mock_acp.py`：通过 `/start`，通过 A2A 入口，通过指向它自己的 `a2a:` 目标，以及通过第一份派给第二份，像派给另一台机器那样；几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
 
 The smoke test starts two real copies of `paihuo.py` and sends four tasks to `examples/mock_acp.py`: through `/start`, through the A2A server, through an `a2a:` target that points to itself, and through the first copy to the second, as if that were another machine. It takes a few seconds. It runs in temporary folders on free ports and leaves your own paihuo alone.
