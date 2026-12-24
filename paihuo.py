@@ -3143,7 +3143,11 @@ def json_field_values(text, path, newest_first=False):
 def json_field_words(text, path):
     """The values of a field, one below the other."""
     values = [value.rstrip() for value in json_field_values(text, path)]
-    return "\n".join(filter(None, values))
+    values = list(filter(None, values))
+    # A closing line may repeat the text before it, which may have been cut off.
+    if len(values) > 1 and values[-1].startswith(values[-2]):
+        del values[-2]
+    return "\n".join(values)
 
 
 def cli_session_id(stdout, path):

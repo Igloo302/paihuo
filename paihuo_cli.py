@@ -1840,7 +1840,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if cli_names:
         say("  [OK] 检测到命令行工具：%s" % "、".join(cli_names))
     else:
-        say("  [!] 未检测到 claude/codex/grok/opencode，已配置 mock 目标用于自检")
+        say("  [!] 未检测到 claude/codex/dsh/grok/opencode，已配置 mock 目标用于自检")
 
     if args.no_start:
         planned_mode, planned_fallback = ("background", None) if args.no_service else choose_service_mode()
@@ -2341,7 +2341,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     elif tools["examples_error"]:
         warn("clis", "示例配置不可用，没有检查命令行工具：%s" % tools["examples_error"])
     else:
-        warn("clis", "未检测到 claude/codex/grok/opencode（不影响 mock 自检；安装后运行 paihuo init --refresh）")
+        warn("clis", "未检测到 claude/codex/dsh/grok/opencode（不影响 mock 自检；安装后运行 paihuo init --refresh）")
     if tools["npx"]:
         ok("npx", "检测到 npx：%s" % tools["npx"])
     else:

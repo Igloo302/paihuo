@@ -406,6 +406,19 @@ class FieldTest(SessionCase):
             got = self.mod.extract_cli_conclusion(text, target)
             self.assertEqual(got, found, text[:60])
 
+    def test_words_that_the_closing_line_repeats_are_given_once(self):
+        for texts, words in (
+            (["I try", "I try", "RESULT: ok"], "I try\nI try\nRESULT: ok"),
+            ([3, 0, 0, 7], "3\n0\n0\n7"),
+            (["I think", "one", "one\n"], "I think\none"),
+            (["I think", "cut o", "cut off"], "I think\ncut off"),
+            (["one", "", "two"], "one\ntwo"),
+            (["one"], "one"),
+            ([], ""),
+        ):
+            log = "\n".join(json.dumps({"a": text}) for text in texts)
+            self.assertEqual(self.mod.json_field_words(log, "a"), words)
+
     def test_a_permission_rule_is_not_a_path(self):
         rules = [
             "Bash(./run-tests.sh)",

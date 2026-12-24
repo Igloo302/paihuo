@@ -713,9 +713,9 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:dsh`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:dsh`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
 
 `cmd` 和 `args` 里的路径，规则同 ACP：带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.sh` 等结尾的值，相对于 `paihuo.py` 所在目录解析。带 `{prompt}` 的，和 `Bash(./test.sh)`、`Edit(src/**)` 这样的权限规则除外，它们原样传给命令。
 
@@ -739,14 +739,15 @@ If the exit code is not 0, the result always begins with `FAIL`. A conclusion th
 
 ### 支持的 CLI / Supported CLIs
 
-示例配置里有下面几个。命令取自各自的 `--help`，都要先装好；除 OpenCode 外都要先登录。
+示例配置里有下面几个。命令取自各自的 `--help`，都要先装好；除 OpenCode 外都要先登录，`dsh` 用的是 API key。
 
-These are in the example config. The commands come from each tool's `--help`. Install the tool first, and log in to it, except for OpenCode.
+These are in the example config. The commands come from each tool's `--help`. Install the tool first, and log in to it, except for OpenCode; `dsh` takes an API key.
 
 | `target` | 命令 / Command | 说明 / Notes |
 | --- | --- | --- |
 | `cli:claude` | `claude -p` | 能接着说，只读，见下文「能做什么，怎么放开」；`-p` 等同 `--print` / can go on, only reads, see "What it may do" below; `-p` is the same as `--print` |
 | `cli:codex` | `codex exec --json` | 能接着说，只读。`folder` 不在 Git 仓库里时它拒绝运行，在 `exec` 后面加 `--skip-git-repo-check` 才放行。不写 `folder` 也会这样：快速安装的 `workspace/` 不在仓库里 / can go on, only reads. It refuses to run if `folder` is not in a Git repository; `--skip-git-repo-check` after `exec` allows it. The same happens without `folder`: the `workspace/` of the quick install is not in a repository |
+| `cli:dsh` | `dsh headless --json` | DeepSeek Harness。能接着说，只读，见下文「DeepSeek Harness」 / DeepSeek Harness. Can go on, only reads, see "DeepSeek Harness" below |
 | `cli:grok` | `grok -p` | 等同 `--single` / same as `--single` |
 | `cli:opencode` | `opencode run` | 不登录时用它自带的免费模型。默认不询问就改文件、跑命令 / uses its own free model without a login. By default it edits files and runs commands without asking |
 
@@ -793,8 +794,8 @@ An entry that breaks these rules is skipped and does not appear in `/targets`. W
 - If paihuo makes the id (`claude`), it does not know whether the agent has stored the conversation. If the first turn ended very early (a wrong argument, or stopped at once), or the agent has deleted the conversation since, `/send` is still 200, but the turn fails with the agent's own words, such as `No conversation found`. Then use `/start` again. Claude Code deletes conversations after 30 days, unless `cleanupPeriodDays` in its settings says otherwise.
 - 每一轮都按现在的 `cli-targets.json` 运行，其余参数和第一轮相同。改了参数，下一轮就生效；目标删掉了或没有 `resume` 了，返回 400。目录也重新检查：不在了返回 400，不再允许返回 403。
 - Every turn runs with `cli-targets.json` as it is now, and with the same other arguments as the first turn. A change counts from the next turn on. If the target or its `resume` is gone, the answer is 400. The folder is checked again too: 400 if it is gone, 403 if it is no longer allowed.
-- `/show` 只有最近一轮。`extract` 是 `json-field:` 时，它按顺序给出每个 JSON 行里这个字段的文字；还没有时，运行中是空的，结束后给原始输出。`logs/<sid>.md` 里一直是原始的 JSON 行。
-- `/show` has only the latest turn. If `extract` is a `json-field:`, it gives the text of this field from every JSON line, in order. If no line has it, the text is empty while the command runs, and the raw output once it is over. `logs/<sid>.md` always holds the raw JSON lines.
+- `/show` 只有最近一轮。`extract` 是 `json-field:` 时，它按顺序给出每个 JSON 行里这个字段的文字；最后一段和前一段相同，或以前一段开头时，只给最后一段。还没有文字时，运行中是空的，结束后给原始输出。`logs/<sid>.md` 里一直是原始的 JSON 行。
+- `/show` has only the latest turn. If `extract` is a `json-field:`, it gives the text of this field from every JSON line, in order. If the last text is the same as the one before it, or begins with it, only the last is given. If no line has the field, the text is empty while the command runs, and the raw output once it is over. `logs/<sid>.md` always holds the raw JSON lines.
 - `/stop` 和超时先发 SIGINT，和按 Ctrl-C 一样，让 agent 存好对话、结束它自己启动的命令；3 秒后还没退出，才用 SIGTERM/SIGKILL。对话会保留，`/stop` 的回答里有 `"note": "the conversation stays: send continues it"`。要彻底结束，用 `/archive`。
 - `/stop` and a timeout send SIGINT first, as Ctrl-C does, so that the agent can save the conversation and end the commands it started itself. If it is still there after 3 seconds, SIGTERM/SIGKILL follow. The conversation stays, and the answer of `/stop` has `"note": "the conversation stays: send continues it"`. To end it for good, use `/archive`.
 - 同一个会话一次只跑一轮，还在跑时返回 409。paihuo 崩溃时，它启动的命令可能还在运行：结束之前 `/send` 也返回 409。`/stop` 停不了它，同样返回 409；`/archive` 只把会话隐藏起来，并在 `note` 里说明。要等它做完，或自己结束那个进程。
@@ -823,13 +824,13 @@ The old `codex` entry could change files in folders that Codex trusts; with `rea
 
 ### 能做什么，怎么放开 / What it may do, and how to allow more
 
-示例里的 `claude` 和 `codex` 是用来看的：能读文件、回答问题，不能改文件。`codex` 还能运行不改动文件的命令，`claude` 什么命令都不能运行。
+示例里的 `claude`、`codex` 和 `dsh` 是用来看的：能读文件、回答问题，不能改文件。`codex` 和 `dsh` 还能运行不改动文件的命令，`claude` 什么命令都不能运行。
 
 `claude` 的 `--disallowedTools` 不能省。只写 `--permission-mode` 时，你自己或项目的 Claude Code 设置里已经放行的操作（`permissions.allow`，例如 `Write` 或 `Bash(*)`），它照样会做。旧的 `claude` 条目也是这样。
 
 要让它们动手，就在 `args` 里换掉权限参数，它要在 `"{session}"` 前面：
 
-`claude` and `codex` in the example are there to look: they can read files and answer questions, but not change files. `codex` may also run commands that change nothing, `claude` no commands at all.
+`claude`, `codex` and `dsh` in the example are there to look: they can read files and answer questions, but not change files. `codex` and `dsh` may also run commands that change nothing, `claude` no commands at all.
 
 Keep `--disallowedTools` for `claude`. With `--permission-mode` alone it still does what the settings of Claude Code, yours or those of the project, already allow (`permissions.allow`, such as `Write` or `Bash(*)`). The old `claude` entry does so too.
 
@@ -839,17 +840,35 @@ To let them do more, change the arguments for the rights in `args`; they come be
 | --- | --- | --- |
 | Claude | `"--permission-mode", "default"` 和 / and `"--disallowedTools", "Edit,Write,NotebookEdit,Bash,mcp__*"` | 去掉 `--disallowedTools` 和它后面的值，再换成 `"--permission-mode", "acceptEdits"`：能改、能删 `folder` 里的文件，包括用 `rm`、`mv` 这类命令；再加 `"--allowedTools", "Bash(npm test)"`，还能运行这条命令。或者 `"--permission-mode", "auto"`：由一个分类器决定每一步。你的设置里已经放行的，也都能做 / leave out `--disallowedTools` and its value, and write `"--permission-mode", "acceptEdits"`: it may change and delete files in `folder`, also with commands such as `rm` and `mv`; with `"--allowedTools", "Bash(npm test)"` it may also run this command. Or `"--permission-mode", "auto"`: a classifier decides about each step. It may also do all that your settings already allow |
 | Codex | `"--sandbox", "read-only"` | `"--sandbox", "workspace-write"`：能改 `folder` 里的文件，也能在里面运行命令，这些命令默认不能联网 / it may change files in `folder` and run commands there, without network by default |
+| DeepSeek Harness | `"--permission-mode", "read-only"` 和 / and `"--approval-policy", "never"` | `"--permission-mode", "workspace-write"`：能改 `folder` 和临时目录里的文件，也能在里面运行命令，这些命令可以联网。`folder` 是 Git worktree、又要它提交时，再加上 `"--add-dir"` 和主仓库 `.git` 的绝对路径。`danger-full-access` 则什么都不拦。`"--approval-policy", "never"` 都留着 / it may change files in `folder` and in the temporary folders, and run commands there, with network. If `folder` is a Git worktree and it should commit, add `"--add-dir"` and the absolute path of the `.git` of the main repository. `danger-full-access` stops nothing at all. Keep `"--approval-policy", "never"` in every case |
 
 - 一轮运行时，agent 想要更多权限也问不到人：问题到不了你这里，`attention` 一直是空的，这一步直接被拒绝。结论里说缺权限时，先改 `args`，再 `/send` 让它接着做。
 - During a turn the agent cannot ask a person for a permission. The question does not reach you, `attention` stays empty, and the step is simply refused. If the result says that a permission is missing, change `args` and tell it to go on with `/send`.
 - 想让有的任务只看、有的能改，就写两项，例如 `claude` 和 `claude-work`。
 - If some tasks should only look and others may change things, write two entries, such as `claude` and `claude-work`.
-- 权限参数一定要写。不写 `--permission-mode`，Claude 就按你的设置或项目设置里的 `defaultMode` 来，那里可能允许改文件；不写 `--sandbox`，Codex 在它信任的目录里就能改文件。
-- Always write the arguments for the rights. Without `--permission-mode`, Claude follows `defaultMode` in your settings or in those of the project, which may allow changes. Without `--sandbox`, Codex may change files in a folder that it trusts.
+- 权限参数一定要写。不写 `--permission-mode`，Claude 就按你的设置或项目设置里的 `defaultMode` 来，那里可能允许改文件；不写 `--sandbox`，Codex 在它信任的目录里就能改文件。`dsh` 不写 `--permission-mode` 就能改 `folder` 里的文件。
+- Always write the arguments for the rights. Without `--permission-mode`, Claude follows `defaultMode` in your settings or in those of the project, which may allow changes. Without `--sandbox`, Codex may change files in a folder that it trusts. Without `--permission-mode`, `dsh` may change files in `folder`.
 - `--allowedTools` 和 `--disallowedTools` 后面可以跟好几个值，所以不要直接放在 `"{prompt}"` 前面，否则 prompt 也会被当成一个值。
 - `--allowedTools` and `--disallowedTools` take several values, so never put them directly before `"{prompt}"`: the prompt would become one of them.
 - `claude -p` 会运行项目里设置的 hooks，即使你从来没有信任过这个目录。只把它派到你信任的项目里。
 - `claude -p` runs the hooks that a project has set up, even in a folder you have never trusted. Send it only to projects that you trust.
+
+### DeepSeek Harness
+
+`cli:dsh` 用的是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 官方的一次性模式 `dsh headless`。它还是开发者预览版，选项可能会变。示例按 0.3.0-rc.4 写成，用桌面版自带的 0.2.2-rc.5 真的跑过：能接着说，只读时改不了文件。更早的版本可能没有这些权限参数，会报错退出。
+
+`cli:dsh` uses `dsh headless`, the official one-shot mode of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It is a developer preview, so its options may change. The example is written for 0.3.0-rc.4, and was tried with the real 0.2.2-rc.5 that comes with the desktop app: it goes on with a conversation, and cannot change files while it is read-only. Earlier versions may not have these arguments for the rights and end with an error.
+
+- 官方的 npm 包叫 `@deepseek-ai/dsh`，要 Node 24.22.3 以上的 24.x，或 26.13.1 以上；桌面版也能装上 `dsh` 命令。npm 和 PyPI 上叫 `dsh` 或 `deepseek-harness` 的包，还有 Homebrew 的 formula `dsh`（Dancer's shell），都是别的程序，不要装错；Homebrew 的 cask `deepseek-harness` 是官方桌面版。`paihuo init` 只看有没有叫 `dsh` 的命令，所以自己确认一下：`dsh --version` 只打印一个版本号，例如 `0.3.0-rc.4`。
+- The official npm package is `@deepseek-ai/dsh`. It needs Node 24.x from 24.22.3 on, or 26.13.1 and later; the desktop app can install the command `dsh` too. The packages `dsh` and `deepseek-harness` on npm and PyPI, and the formula `dsh` on Homebrew (Dancer's shell), are other programs; do not take one of those. The Homebrew cask `deepseek-harness` is the official desktop app. `paihuo init` only looks for a command named `dsh`, so check it yourself: `dsh --version` prints nothing but a version, such as `0.3.0-rc.4`.
+- 它要一个 API key：在 `~/.dsh/.env` 里写一行 `DEEPSEEK_API_KEY=…`，再 `chmod 600 ~/.dsh/.env`。在 `~/.dsh/settings.yaml` 里配了别的模型服务时，用那一家的 key，不需要这一行。在网页或桌面版里登录过、存过 key，`headless` 默认都不用。没有 key 时结果是 `FAIL exit 1`，原因里有 `no API key`。
+- It needs an API key: put a line `DEEPSEEK_API_KEY=…` into `~/.dsh/.env`, then `chmod 600 ~/.dsh/.env`. If you have set up another provider in `~/.dsh/settings.yaml`, it takes the key of that one, and this line is not needed. By default `headless` uses neither a login nor a key that you saved in its web page or desktop app. Without a key the result is `FAIL exit 1` with `no API key` in the reason.
+- `folder` 里的 `.env` 先于 `~/.dsh/.env`：里面有 `DEEPSEEK_API_KEY` 就用那一个；里面有 `DEEPSEEK_BASE_URL`、代理或 `PATH` 时，它拒绝启动。没能启动的原因在 `logs/<sid>.stderr.log`。
+- A `.env` in `folder` comes before `~/.dsh/.env`: a `DEEPSEEK_API_KEY` in it is the one that is used, and with `DEEPSEEK_BASE_URL`, a proxy or `PATH` in it, `dsh` refuses to start. Why it did not start is in `logs/<sid>.stderr.log`.
+- `read-only` 只管文件的改动：它运行的命令仍能读你能读的所有文件，也能联网。你给它加的 MCP 服务不受这个限制。
+- `read-only` is only about changes to files: the commands it runs can still read every file that you can read, and use the network. MCP servers that you add to it are not held back at all.
+- `/show` 里除了回答，还有它的思考过程。对话存在 `~/.dsh/sessions`，它自己不会删除。
+- `/show` has its reasoning as well as its answers. The conversations are in `~/.dsh/sessions`; it never deletes them itself.
 
 ---
 
