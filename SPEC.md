@@ -42,7 +42,7 @@ Returns available targets (local targets first, then configured peer nodes if an
 
 ### 2.2 `start`
 
-Request body (JSON):
+Single-task request body (JSON):
 
 - `target` *(string, required)*: Target ID from `targets` (e.g. `cli:codex`, `acp:mock`, `a2a:echo`, `<plugin>:<target>`, or `<node>/<target>`).
 - `text` *(string, required)*: Self-contained task prompt.
@@ -57,11 +57,21 @@ Response includes:
 - `sid` *(string)*: Unique session identifier (`<node>/<sid>` for peer targets).
 - `ignored` *(array of strings, optional)*: Fields supplied by the caller that the target does not support.
 
+Batch fan-out request body (mutually exclusive with top-level `target`):
+
+- `tasks` *(array of objects, required, `1..32`)*: Independent branches. Each item requires `target` and accepts optional `id` (unique, `<= 64` chars; defaults to `t1`, `t2`, ...), `text`, `folder`, `model`, `effort`, `report`, and `timeout` (`1..86400` seconds).
+- `text`, `folder`, `model`, `effort`, `report` *(optional)*: Batch-level defaults inherited by tasks that omit them.
+- `run` *(string, optional)*: Unique batch label (`409` if already used); auto-generated as `run-<hex>` when omitted.
+- `max_concurrent` *(integer, optional)*: Max branches running concurrently (`1..16`, default `4`). Branches encountering target `429` slot limits queue with backpressure until admitted, cancelled, or timed out.
+- `task_timeout` *(integer, optional)*: Default per-task timeout in seconds (`1..86400`). A branch that exceeds its timeout is stopped (`exec_stop`), marked `status: "timed_out"` with `result: "FAIL task timeout after Ns"`, and isolated so sibling branches continue.
+- `wait` *(boolean, optional)*: When `true`, blocks for convergence and returns the `wait` summary payload (default `timeout`: `120`s on HTTP, `45`s on MCP). When `false` (default), returns `{run, max_concurrent, counts, tasks}` immediately.
+
 ### 2.3 `wait`
 
 Parameters:
 
-- `sid` *(string)* or `run` *(string)* (one required). Unknown `run` returns `404`.
+- `sid` *(string)*, `sids` *(comma-separated string or repeated `sid=` on HTTP; string array `1..32` on MCP)*, or `run` *(string)*. Provide exactly one selector. Unknown `run` returns `404`.
+- `summary` *(boolean, optional)*: Include normalized `status`, `result`, `counts`, and `summary`. Defaults to `true` for `sids` and batch runs created via `start(tasks=...)`, and `false` for legacy `run` labels (preserving byte-for-byte compatibility).
 - `timeout` *(integer, optional)*: Seconds in `1..600`. Defaults: **`120`** on HTTP `GET /wait`, **`45`** on MCP `wait` (to stay inside typical client tool-call timeouts).
 
 Terminal/attention states (`activity`):
@@ -74,10 +84,18 @@ Terminal/attention states (`activity`):
 
 Key response fields:
 
-- `timed_out` *(boolean)*: If `true`, the task is still running; call `wait` again instead of re-dispatching.
+- `timed_out` *(boolean)*: If `true`, the task is still running; call `wait` again instead of re-dispatching. In multi-branch mode (`sids`, batch runs, `summary=true`), completed branches already carry their conclusions when `timed_out` is `true`.
 - `attention` *(string, optional)*: Present only when action is needed. `input-required` means an A2A agent is asking a question (read with `show`, answer with `send`). Any other value indicates a user action required in Vibe Island.
 - `duration_sec` *(number | null)*: Elapsed seconds to one decimal place.
 - `process_exit_code` *(integer | null)*: Underlying process exit code (negative for signals), or `null` when unavailable/still running.
+
+Summary mode fields (present for `sids`, batch runs, and `summary=true`):
+
+- Per-branch `status`: `"ok" | "failed" | "timed_out" | "running" | "queued"` (`RESULT: FAIL` classifies as `"failed"` even when `activity` is `"done"`).
+- Per-branch `result`: Single-line extracted conclusion (or `FAIL ...` for isolated errors/timeouts), capped at `300` chars.
+- `counts`: `{"total", "ok", "failed", "timed_out", "running", "queued"}`.
+- `summary`: Deterministic rule-based multi-line text (`<ok>/<total> ok[, ...]` header followed by `- [<status>] <label>: <note>` lines), capped at `4000` chars.
+- Isolation guarantee: start errors, non-zero exits, `RESULT: FAIL`, per-task timeouts, unknown/ambiguous local `sid`s, unreachable/gone nodes, and closed/failing Vibe Island only isolate the affected branch; healthy sibling branches still complete and return conclusions.
 
 ### 2.4 `show`
 
@@ -171,8 +189,8 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 | `401` | Missing or invalid Bearer key |
 | `403` | Disallowed `folder` or rejected `Origin` header |
 | `404` | Unknown `sid` or `run` |
-| `409` | Turn already in progress, a command or agent from before a restart still running, or a session stopped while it was being reopened |
+| `409` | Turn already in progress, a command or agent from before a restart still running, a session stopped while it was being reopened, or duplicate batch `run` label |
 | `410` | Session that is archived or cannot go on, removed target, or removed node |
-| `429` | Concurrency limit reached (default `4` for ACP/plugins, CLI, and A2A turns) |
+| `429` | Concurrency limit reached (default `4` for ACP/plugins, CLI, and A2A turns; `16` active fan-out batches) |
 | `502` | Start or reopening failed, or peer unreachable/invalid response |
 | `504` | Upstream timeout (Island 60s or peer node 90s) |

@@ -67,6 +67,20 @@ DROP_BODY_SEC = 2  # Without a byte of a body that nobody needs.
 WAIT_MISSING_SEC = 15
 WAIT_DONE = ("waiting_for_input", "done", "failed")
 RUN_DONE = WAIT_DONE + ("missing",)
+FANOUT_MAX_TASKS = 32
+FANOUT_DEFAULT_CONCURRENT = 4
+FANOUT_MAX_CONCURRENT = 16
+FANOUT_MAX_ACTIVE_BATCHES = 16
+FANOUT_HISTORY_MAX = 64
+FANOUT_SLOT_WAIT_SEC = 60
+FANOUT_NODE_ERROR_SEC = 30
+FANOUT_POLL_SEC = 0.15
+FANOUT_RESULT_MAX = 300
+FANOUT_SUMMARY_LINE_MAX = 200
+FANOUT_SUMMARY_MAX = 4000
+FANOUT_ID_MAX = 64
+BATCH_RUNS = {}
+BATCH_RUNS_LOCK = threading.Lock()
 HEALTH_ISLAND_SEC = 5
 HEALTH_CACHE_SEC = 30
 HEALTH_LOOK_SEC = 2
@@ -1115,6 +1129,28 @@ def live_state(sid):
         return bridge_job_state(job) if job is not None else None
 
 
+def live_done_event(sid):
+    """Completion event for an active local/remote turn, or None if not live."""
+    with ACP_LIVE_LOCK:
+        client = ACP_LIVE.get(sid)
+    if client is not None:
+        return client.turn_done
+    remote = live_remote(sid)
+    if remote is not None:
+        return remote.done
+    for lock, table in (
+        (CLI_LIVE_LOCK, CLI_LIVE),
+        (GROKBOT_LIVE_LOCK, GROKBOT_LIVE),
+        (GEMINI_LIVE_LOCK, GEMINI_LIVE),
+        (DOUBAO_LIVE_LOCK, DOUBAO_LIVE),
+    ):
+        with lock:
+            job = table.get(sid)
+        if job is not None:
+            return job.get("done")
+    return None
+
+
 def local_kind(entry):
     if is_cli_entry(entry):
         return "cli"
@@ -1398,6 +1434,7 @@ class AcpClient(object):
         self.activity = "processing"
         self.expired = False
         self.yields = False  # Started through A2A: see close_for_new_work().
+        self.batch_yield = False  # Started in a fan-out batch: yields when idle.
         self.leaving = False  # New work has its slot already.
         self.lost = False  # The agent has said that it cannot open the session.
         self.cancelled = False
@@ -2104,7 +2141,8 @@ class AcpClient(object):
         """
         with self.lock:
             spare = self.activity == "failed" or (
-                (self.yields or self.ways) and self.activity != "processing"
+                (self.yields or self.ways or self.batch_yield)
+                and self.activity != "processing"
             )
             if self.closed or not spare:
                 return False
@@ -2424,6 +2462,7 @@ def stop_all(reason):
     A2A clients that wait for one of them still get their answer.
     """
     STOPPING.set()
+    cancel_all_batches(reason)
     with ACP_LIVE_LOCK:
         clients = list(ACP_LIVE.values())
     with CLI_LIVE_LOCK:
@@ -2605,19 +2644,21 @@ def started(sid, run):
     return 200, payload
 
 
-def start_acp_session(name, text, run, folder, inbound=None):
+def start_acp_session(name, text, run, folder, inbound=None, batch_yield=False):
     target = find_acp_target(name)
     if target is None:
         return 400, {"error": "unknown acp target"}
     extra = {"inbound": inbound} if inbound else {}
-    return open_acp_session("acp:" + name, target, text, run, folder, extra)
+    return open_acp_session(
+        "acp:" + name, target, text, run, folder, extra, batch_yield=batch_yield
+    )
 
 
 def agent_failed(error, reason):
     return 502, {"error": error, "stderr": clip(reason), "exit_code": 1, "stdout": ""}
 
 
-def open_acp_session(target_id, target, text, run, folder, extra):
+def open_acp_session(target_id, target, text, run, folder, extra, batch_yield=False):
     """Start an ACP agent and its first turn. `extra` goes into the registry."""
     cwd, refusal = agent_folder(folder)
     if refusal:
@@ -2625,6 +2666,7 @@ def open_acp_session(target_id, target, text, run, folder, extra):
     sid = "acp-" + str(uuid.uuid4())
     client = AcpClient(sid, target, cwd)
     client.yields = "inbound" in extra
+    client.batch_yield = bool(batch_yield)
     refusal = admit_live_acp(client)
     if refusal:
         return refusal
@@ -4236,8 +4278,12 @@ MCP_TOOLS = [
     {
         "name": "start",
         "description": (
-            "Start a new agent session on a target with a task prompt. "
-            "Returns the session id (sid) at once, not the answer: call wait, then show. "
+            "Start a new agent session on a target with a task prompt, or dispatch a "
+            "concurrent fan-out batch with tasks (mutually exclusive with target). "
+            "Single mode returns sid at once: call wait, then show. "
+            "Batch mode enforces max_concurrent (default 4, max 16), queues on slot "
+            "limits (429), isolates branch failures/timeouts, and with wait=true "
+            "waits and returns the converged summary (default timeout 45s). "
             "Fields that the target does not use are listed in ignored. "
             "If it says concurrency limit, too many sessions are open, and finished "
             "ones may count too: stop those that you started and no longer need."
@@ -4248,11 +4294,11 @@ MCP_TOOLS = [
             "properties": {
                 "target": {
                     "type": "string",
-                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web, doubao:desktop, <plugin>:...). <node>/<target> runs on another machine.",
+                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web, doubao:desktop, <plugin>:...). <node>/<target> runs on another machine. Mutually exclusive with tasks.",
                 },
                 "text": {
                     "type": "string",
-                    "description": "Task prompt or instruction to send to the target.",
+                    "description": "Task prompt or instruction (in batch mode, used as default text for tasks that omit text).",
                 },
                 "folder": {
                     "type": "string",
@@ -4268,22 +4314,96 @@ MCP_TOOLS = [
                 },
                 "run": {
                     "type": "string",
-                    "description": "Optional run/batch label to group multiple sessions.",
+                    "description": "Optional run/batch label to group multiple sessions (auto-generated in batch mode if omitted).",
                 },
                 "report": {
                     "type": "boolean",
                     "description": "If true, appends a RESULT: line requirement for show(extract='result').",
                 },
+                "tasks": {
+                    "type": "array",
+                    "description": "Optional batch of independent tasks to dispatch concurrently (mutually exclusive with target).",
+                    "minItems": 1,
+                    "maxItems": FANOUT_MAX_TASKS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "description": "Optional unique branch label (default t1, t2, ...).",
+                            },
+                            "target": {
+                                "type": "string",
+                                "description": "Target name from targets.",
+                            },
+                            "text": {
+                                "type": "string",
+                                "description": "Task prompt (overrides top-level text).",
+                            },
+                            "folder": {
+                                "type": "string",
+                                "description": "Optional folder override.",
+                            },
+                            "model": {
+                                "type": "string",
+                                "description": "Optional model override.",
+                            },
+                            "effort": {
+                                "type": "string",
+                                "description": "Optional reasoning effort override.",
+                            },
+                            "report": {
+                                "type": "boolean",
+                                "description": "Optional report flag override.",
+                            },
+                            "timeout": {
+                                "type": "integer",
+                                "description": "Optional per-task timeout in seconds (1-%d)."
+                                % TARGET_TIMEOUT_MAX_SEC,
+                                "minimum": 1,
+                                "maximum": TARGET_TIMEOUT_MAX_SEC,
+                            },
+                        },
+                        "required": ["target"],
+                        "additionalProperties": False,
+                    },
+                },
+                "max_concurrent": {
+                    "type": "integer",
+                    "description": "Batch mode only: max tasks running at once (1-%d, default %d)."
+                    % (FANOUT_MAX_CONCURRENT, FANOUT_DEFAULT_CONCURRENT),
+                    "minimum": 1,
+                    "maximum": FANOUT_MAX_CONCURRENT,
+                },
+                "task_timeout": {
+                    "type": "integer",
+                    "description": "Batch mode only: default per-task timeout in seconds (1-%d)."
+                    % TARGET_TIMEOUT_MAX_SEC,
+                    "minimum": 1,
+                    "maximum": TARGET_TIMEOUT_MAX_SEC,
+                },
+                "wait": {
+                    "type": "boolean",
+                    "description": "Batch mode only: if true, wait for convergence and return summary.",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": "Batch mode with wait=true: max seconds to wait (1-%d, default %d)."
+                    % (WAIT_MAX_SEC, MCP_WAIT_DEFAULT_SEC),
+                    "minimum": 1,
+                    "maximum": WAIT_MAX_SEC,
+                },
             },
-            "required": ["target", "text"],
             "additionalProperties": False,
         },
     },
     {
         "name": "wait",
         "description": (
-            "Wait until a session (sid) or all sessions in a run finish "
-            "(waiting_for_input, done, or failed) or until timeout. "
+            "Wait until a session (sid), multiple sessions (sids), or all sessions in "
+            "a run finish (waiting_for_input, done, or failed) or until timeout. "
+            "With sids, batch runs, or summary=true, isolates branch errors and returns "
+            "counts plus a minimal multi-branch summary with RESULT: conclusions. "
             "done only means that the turn is over: a CLI target may lack the right "
             "to change things, and only its answer says so. "
             "If timed_out is true, call wait again: the task is still running. "
@@ -4292,7 +4412,7 @@ MCP_TOOLS = [
             "read it with show and answer with send. "
             "Any other attention means that the session waits for the user in "
             "Vibe Island: tell the user instead of only waiting again. "
-            "With run, a session with an error could not be asked: if the error "
+            "With run or sids, a session with an error could not be asked: if the error "
             "stays, tell the user. After node is gone it never finishes."
         ),
         "annotations": MCP_READS,
@@ -4301,11 +4421,22 @@ MCP_TOOLS = [
             "properties": {
                 "sid": {
                     "type": "string",
-                    "description": "Session id to wait for (provide sid or run).",
+                    "description": "Session id to wait for (provide sid, sids, or run).",
+                },
+                "sids": {
+                    "type": "array",
+                    "description": "Multiple session ids to wait for in parallel (provide sid, sids, or run).",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": FANOUT_MAX_TASKS,
                 },
                 "run": {
                     "type": "string",
-                    "description": "Run label to wait for all sessions in that run (provide sid or run).",
+                    "description": "Run label to wait for all sessions in that run (provide sid, sids, or run).",
+                },
+                "summary": {
+                    "type": "boolean",
+                    "description": "Include normalized status, result, counts, and summary text (default true for sids and batch runs, false for legacy runs).",
                 },
                 "timeout": {
                     "type": "integer",
@@ -4600,6 +4731,22 @@ def _parse_int_arg(value, name, default, min_val, max_val=None):
     return num, None
 
 
+def _parse_strict_int(value, name, default, min_val, max_val):
+    if value is None:
+        return default, None
+    if isinstance(value, bool):
+        return None, "%s must be an integer" % name
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and value.strip() and is_uint(value.strip()):
+        num = int(value.strip())
+    else:
+        return None, "%s must be an integer" % name
+    if num < min_val or num > max_val:
+        return None, "%s must be between %d and %d" % (name, min_val, max_val)
+    return num, None
+
+
 def exec_merged(args, empty, merge):
     """Island rows plus our own; our own do not depend on Island."""
     nothing = json.dumps(empty)
@@ -4679,9 +4826,11 @@ def with_dispatch(payload, sid, target, run, extra=None):
     return dict(payload, sid=sid, **({"run": run} if run else {}))
 
 
-def exec_start(body, hop=False):
+def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC):
     if not isinstance(body, dict):
         return 400, {"error": "JSON object required"}
+    if "tasks" in body:
+        return exec_start_batch(body, hop=hop, wait_default=wait_default)
     target = body.get("target")
     text = body.get("text")
     if not isinstance(target, str) or not target.strip():
@@ -4707,7 +4856,9 @@ def exec_start(body, hop=False):
         if not isinstance(effort, str) or not effort:
             return 400, {"error": "effort must be a string"}
     if target.startswith("acp:"):
-        status, payload = start_acp_session(target[4:], text, run, folder)
+        status, payload = start_acp_session(
+            target[4:], text, run, folder, batch_yield=batch_yield
+        )
         return status, name_ignored(payload, body)
     if target.startswith("cli:"):
         status, payload = start_cli_session(target[4:], text, run, folder)
@@ -4733,7 +4884,9 @@ def exec_start(body, hop=False):
     name, colon, rest = target.partition(":")
     plugin = find_plugin(name) if colon else None
     if plugin:
-        return start_plugin_session(plugin, rest, text, run, body)
+        return start_plugin_session(
+            plugin, rest, text, run, body, batch_yield=batch_yield
+        )
     args = ["start", target, text]
     if folder is not None:
         args.extend(["--folder", folder])
@@ -4870,6 +5023,1099 @@ def exec_wait_run(run, timeout_s, hop=False):
                 look_again = time.monotonic() + WAIT_POLL_SEC
     finally:
         watch.closed = True
+
+
+def parse_bool_flag(value, name):
+    """Parse an explicit boolean flag value; returns (bool_val, error_or_None)."""
+    if isinstance(value, bool):
+        return value, None
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value), None
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in ("1", "true", "yes"):
+            return True, None
+        if low in ("0", "false", "no"):
+            return False, None
+    return None, "%s must be a boolean" % name
+
+
+def is_fail_result(text):
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    return (
+        stripped == "FAIL"
+        or stripped.startswith("FAIL ")
+        or stripped.startswith("FAIL:")
+    )
+
+
+def classify_branch_status(activity, result="", error="", timed_out=False):
+    if timed_out:
+        return "timed_out"
+    if activity == "queued":
+        return "queued"
+    if error:
+        return "failed"
+    if activity in ("failed", "missing"):
+        return "failed"
+    if activity in ("done", "waiting_for_input"):
+        return "failed" if is_fail_result(result) else "ok"
+    return "running"
+
+
+def normalize_result_line(text):
+    return one_line(text or "")[:FANOUT_RESULT_MAX]
+
+
+def build_fanin_counts(rows):
+    counts = {
+        "total": len(rows),
+        "ok": 0,
+        "failed": 0,
+        "timed_out": 0,
+        "running": 0,
+        "queued": 0,
+    }
+    for row in rows:
+        status = row.get("status")
+        if status in counts and status != "total":
+            counts[status] += 1
+    return counts
+
+
+def format_fanin_summary(rows, counts):
+    header_parts = ["%d/%d ok" % (counts["ok"], counts["total"])]
+    for key in ("failed", "timed_out", "running", "queued"):
+        if counts.get(key):
+            header_parts.append("%d %s" % (counts[key], key))
+    header = ", ".join(header_parts)
+    lines = [header]
+    used = len(header)
+    for index, row in enumerate(rows):
+        branch_id = row.get("id")
+        target = row.get("target")
+        sid = row.get("sid")
+        if branch_id and target:
+            label = "%s (%s)" % (branch_id, target)
+        elif branch_id:
+            label = branch_id
+        elif target and sid:
+            label = "%s (%s)" % (target, sid)
+        else:
+            label = sid or target or "unknown"
+        status = row.get("status") or "running"
+        result = normalize_result_line(row.get("result"))
+        error = one_line(row.get("error") or "")
+        attention = one_line(row.get("attention") or "")
+        if result:
+            note = result
+        elif error:
+            note = error
+        elif attention:
+            note = "attention: " + attention
+        elif status == "ok":
+            note = "(no RESULT: line; use show for full output)"
+        else:
+            note = status
+        note = note[:FANOUT_SUMMARY_LINE_MAX]
+        line = "- [%s] %s: %s" % (status, label, note)
+        remaining = len(rows) - index
+        if used + 1 + len(line) > FANOUT_SUMMARY_MAX:
+            word = "branch" if remaining == 1 else "branches"
+            tail = "\n... (%d more %s; see sessions)" % (remaining, word)
+            if used + len(tail) <= FANOUT_SUMMARY_MAX:
+                lines.append(tail[1:])
+                break
+            return "\n".join(lines)[:FANOUT_SUMMARY_MAX]
+        after = remaining - 1
+        if after > 0:
+            word = "branch" if after == 1 else "branches"
+            reserve = len("\n... (%d more %s; see sessions)" % (after, word))
+            if used + 1 + len(line) + reserve > FANOUT_SUMMARY_MAX:
+                cur_word = "branch" if remaining == 1 else "branches"
+                tail = "\n... (%d more %s; see sessions)" % (remaining, cur_word)
+                if used + len(tail) <= FANOUT_SUMMARY_MAX:
+                    lines.append(tail[1:])
+                    break
+                return "\n".join(lines)[:FANOUT_SUMMARY_MAX]
+        lines.append(line)
+        used += 1 + len(line)
+    return "\n".join(lines)[:FANOUT_SUMMARY_MAX]
+
+
+def fetch_node_result(sid, timeout_s=10):
+    try:
+        route = session_route(sid, False)
+    except NodeError:
+        return ""
+    if route is None:
+        return ""
+    node, name = route
+    path = "/show?" + urlencode({"sid": name, "extract": "result"})
+    try:
+        status, payload = ask_node(node, "GET", path, min(timeout_s, NODE_CALL_SEC))
+    except NodeError:
+        return ""
+    if status == 200 and payload.get("found"):
+        return payload.get("result") or ""
+    return ""
+
+
+def fetch_node_results(sids):
+    if not sids:
+        return {}
+    deadline = time.monotonic() + min(10, NODE_CALL_SEC)
+    results = {}
+
+    def fetch(sid):
+        left = max(1, deadline - time.monotonic())
+        results[sid] = fetch_node_result(sid, timeout_s=left)
+
+    threads = [threading.Thread(target=fetch, args=(sid,), daemon=True) for sid in sids]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    return {sid: results.get(sid, "") for sid in sids}
+
+
+def get_batch_run(run):
+    with BATCH_RUNS_LOCK:
+        return BATCH_RUNS.get(run)
+
+
+def cancel_all_batches(reason):
+    with BATCH_RUNS_LOCK:
+        batches = list(BATCH_RUNS.values())
+    for batch in batches:
+        batch.cancel(reason)
+
+
+def _prune_batch_runs_locked():
+    if len(BATCH_RUNS) < FANOUT_HISTORY_MAX:
+        return
+    finished = sorted(
+        (b for b in BATCH_RUNS.values() if b.done.is_set()),
+        key=lambda b: b.created,
+    )
+    for batch in finished:
+        if len(BATCH_RUNS) < FANOUT_HISTORY_MAX:
+            break
+        BATCH_RUNS.pop(batch.run, None)
+
+
+class BatchRun(object):
+    """Concurrent fan-out scheduler bounded by max_concurrent with per-task isolation."""
+
+    def __init__(self, run, specs, max_concurrent, hop):
+        self.run = run
+        self.max_concurrent = max_concurrent
+        self.hop = hop
+        self.created = time.monotonic()
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.cancelled = threading.Event()
+        self.cancel_reason = ""
+        self._next_index = 0
+        self._remaining = len(specs)
+        self.tasks = []
+        for spec in specs:
+            self.tasks.append(
+                {
+                    "id": spec["id"],
+                    "target": spec["target"],
+                    "body": spec["body"],
+                    "timeout": spec["timeout"],
+                    "sid": None,
+                    "activity": "queued",
+                    "status": "queued",
+                    "result": "",
+                    "duration_sec": None,
+                    "process_exit_code": None,
+                    "attention": "",
+                    "error": "",
+                    "stderr": "",
+                    "ignored": None,
+                    "began": None,
+                    "timed_out": False,
+                    "finished": False,
+                }
+            )
+        if not self.tasks:
+            self.done.set()
+
+    def start(self):
+        workers = min(self.max_concurrent, len(self.tasks))
+        for _ in range(workers):
+            threading.Thread(target=self._worker, daemon=True).start()
+
+    def cancel(self, reason):
+        with self.lock:
+            if not self.cancel_reason:
+                self.cancel_reason = reason
+        self.cancelled.set()
+
+    def _set_task(self, idx, **fields):
+        with self.lock:
+            self.tasks[idx].update(fields)
+
+    def _finish_task(self, idx):
+        with self.lock:
+            task = self.tasks[idx]
+            if task["finished"]:
+                return
+            task["status"] = classify_branch_status(
+                task["activity"],
+                task["result"],
+                task["error"],
+                timed_out=task["timed_out"],
+            )
+            task["finished"] = True
+            self._remaining -= 1
+            if self._remaining <= 0:
+                self.done.set()
+
+    def _mark_failed(self, idx, reason, activity="failed", stderr="", timed_out=False, duration_sec=None, exit_code=None):
+        clean_reason = one_line(reason) or "failed"
+        updates = {
+            "activity": activity,
+            "error": clean_reason,
+            "result": normalize_result_line("FAIL " + clean_reason),
+            "timed_out": timed_out,
+        }
+        if stderr:
+            updates["stderr"] = clip(stderr)
+        if duration_sec is not None:
+            updates["duration_sec"] = duration_sec
+        if exit_code is not None:
+            updates["process_exit_code"] = exit_code
+        self._set_task(idx, **updates)
+
+    def _worker(self):
+        while True:
+            with self.lock:
+                if self._next_index >= len(self.tasks):
+                    return
+                idx = self._next_index
+                self._next_index += 1
+            try:
+                self._run_task(idx)
+            except Exception as exc:
+                self._mark_failed(idx, "internal error: %s" % exc)
+            finally:
+                self._finish_task(idx)
+
+    def _start_with_backpressure(self, idx, body, timeout_cap):
+        admit_cap = timeout_cap if timeout_cap is not None else FANOUT_SLOT_WAIT_SEC
+        admit_deadline = time.monotonic() + admit_cap
+        while True:
+            if self.cancelled.is_set() or STOPPING.is_set():
+                reason = self.cancel_reason or "paihuo is stopping"
+                self._mark_failed(idx, reason)
+                return None
+            try:
+                status, payload = exec_start(body, hop=self.hop, batch_yield=True)
+            except NodeError as exc:
+                status, payload = exc.status, exc.payload
+            if status == 200:
+                sid = payload.get("sid")
+                if isinstance(sid, str) and sid:
+                    return payload
+                reason = (
+                    payload.get("stderr")
+                    or payload.get("stdout")
+                    or payload.get("error")
+                    or "start failed"
+                )
+                self._mark_failed(
+                    idx,
+                    reason,
+                    stderr=payload.get("stderr") or "",
+                )
+                return None
+            if status == 429 and not self.cancelled.is_set() and not STOPPING.is_set():
+                left = admit_deadline - time.monotonic()
+                if left > 0:
+                    delay = NODE_RETRY_SEC if payload.get("node") else FANOUT_POLL_SEC
+                    self.cancelled.wait(min(delay, left))
+                    continue
+                err = one_line(payload.get("error") or "concurrency limit")
+                reason = "concurrency limit timeout: %s" % err
+                self._mark_failed(
+                    idx,
+                    reason,
+                    timed_out=(timeout_cap is not None),
+                )
+                return None
+            reason = (
+                payload.get("error")
+                or payload.get("stderr")
+                or ("start failed (HTTP %d)" % status)
+            )
+            self._mark_failed(idx, reason, stderr=payload.get("stderr") or "")
+            return None
+
+    def _run_task(self, idx):
+        with self.lock:
+            body = dict(self.tasks[idx]["body"])
+            timeout_cap = self.tasks[idx]["timeout"]
+        payload = self._start_with_backpressure(idx, body, timeout_cap)
+        if payload is None:
+            return
+        sid = payload["sid"]
+        began = time.monotonic()
+        self._set_task(
+            idx,
+            sid=sid,
+            status="running",
+            activity="processing",
+            began=began,
+            ignored=payload.get("ignored"),
+        )
+        task_deadline = (began + timeout_cap) if timeout_cap is not None else None
+        real_local = resolve_local_sid(sid)
+        if real_local:
+            self._wait_local(idx, real_local, began, task_deadline, timeout_cap)
+            return
+        try:
+            route = session_route(sid, False)
+        except NodeError as exc:
+            reason = exc.payload.get("error") or "node is gone"
+            self._mark_failed(
+                idx, reason, duration_sec=round(time.monotonic() - began, 1)
+            )
+            return
+        if route is not None:
+            self._wait_remote(idx, sid, route, began, task_deadline, timeout_cap)
+            return
+        self._wait_island(idx, sid, began, task_deadline, timeout_cap)
+
+    def _stop_quietly(self, sid, remote=False):
+        try:
+            if remote:
+                post_to_node("/stop", sid, False)
+            else:
+                exec_stop({"sid": sid}, hop=False)
+        except (NodeError, OSError, ValueError, RuntimeError) as exc:
+            sys.stderr.write("batch stop %s failed: %s\n" % (sid, exc))
+
+    def _wait_local(self, idx, sid, began, deadline, timeout_cap):
+        while True:
+            entry = registry_session(sid)
+            if entry is None:
+                self._mark_failed(
+                    idx,
+                    "sid not found",
+                    activity="missing",
+                    duration_sec=round(time.monotonic() - began, 1),
+                )
+                return
+            state = local_state(sid, entry)
+            activity = state.get("activity")
+            if activity in WAIT_DONE:
+                self._set_task(
+                    idx,
+                    activity=activity,
+                    result=normalize_result_line(state.get("result")),
+                    duration_sec=state.get("duration_sec"),
+                    process_exit_code=state.get("process_exit_code"),
+                    attention=state.get("attention") or "",
+                )
+                return
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                # Re-check once before stopping in case the task finished right at the deadline.
+                latest_entry = registry_session(sid) or {}
+                latest = local_state(sid, latest_entry)
+                if latest.get("activity") in WAIT_DONE:
+                    self._set_task(
+                        idx,
+                        activity=latest.get("activity"),
+                        result=normalize_result_line(latest.get("result")),
+                        duration_sec=latest.get("duration_sec"),
+                        process_exit_code=latest.get("process_exit_code"),
+                        attention=latest.get("attention") or "",
+                    )
+                    return
+                self._stop_quietly(sid, remote=False)
+                after = local_state(sid, registry_session(sid) or {})
+                reason = "task timeout after %ds" % timeout_cap
+                self._mark_failed(
+                    idx,
+                    reason,
+                    timed_out=True,
+                    duration_sec=round(time.monotonic() - began, 1),
+                    exit_code=after.get("process_exit_code"),
+                )
+                return
+            step = FANOUT_POLL_SEC if deadline is None else min(FANOUT_POLL_SEC, deadline - now)
+            event = live_done_event(sid)
+            if event is not None:
+                event.wait(step)
+            else:
+                self.cancelled.wait(step)
+
+    def _wait_remote(self, idx, sid, route, began, deadline, timeout_cap):
+        node, name = route
+        error_since = None
+        lost_since = None
+        while True:
+            if self.cancelled.is_set() or STOPPING.is_set():
+                reason = self.cancel_reason or "paihuo is stopping"
+                self._mark_failed(
+                    idx, reason, duration_sec=round(time.monotonic() - began, 1)
+                )
+                return
+            now = time.monotonic()
+            if deadline is not None and now >= deadline:
+                self._stop_quietly(sid, remote=True)
+                reason = "task timeout after %ds" % timeout_cap
+                self._mark_failed(
+                    idx,
+                    reason,
+                    timed_out=True,
+                    duration_sec=round(time.monotonic() - began, 1),
+                )
+                return
+            window_end = deadline if deadline is not None else now + WAIT_DEFAULT_SEC
+            for status, payload, again in node_waits(node, name, window_end):
+                if self.cancelled.is_set() or STOPPING.is_set():
+                    reason = self.cancel_reason or "paihuo is stopping"
+                    self._mark_failed(
+                        idx, reason, duration_sec=round(time.monotonic() - began, 1)
+                    )
+                    return
+                if status == 200:
+                    error_since = None
+                    lost_since = None
+                    activity = payload.get("activity")
+                    if activity in WAIT_DONE:
+                        result = normalize_result_line(fetch_node_result(sid))
+                        self._set_task(
+                            idx,
+                            activity=activity,
+                            result=result,
+                            duration_sec=payload.get("duration_sec"),
+                            process_exit_code=payload.get("process_exit_code"),
+                            attention=payload.get("attention") or "",
+                        )
+                        return
+                elif status == 404 and payload.get("error") == "sid not found":
+                    cur = time.monotonic()
+                    lost_since = lost_since or cur
+                    if LOCAL_SID.fullmatch(name) or cur - lost_since >= WAIT_MISSING_SEC:
+                        self._mark_failed(
+                            idx,
+                            "sid not found",
+                            activity="missing",
+                            duration_sec=round(cur - began, 1),
+                        )
+                        return
+                elif status == 410 or not again:
+                    reason = payload.get("error") or ("HTTP %d" % status)
+                    self._mark_failed(
+                        idx,
+                        reason,
+                        stderr=payload.get("stderr") or "",
+                        duration_sec=round(time.monotonic() - began, 1),
+                    )
+                    return
+                else:
+                    cur = time.monotonic()
+                    error_since = error_since or cur
+                    if cur - error_since >= FANOUT_NODE_ERROR_SEC:
+                        reason = payload.get("error") or "no answer from node"
+                        self._mark_failed(
+                            idx,
+                            reason,
+                            stderr=payload.get("stderr") or "",
+                            duration_sec=round(cur - began, 1),
+                        )
+                        return
+                if deadline is not None and time.monotonic() >= deadline:
+                    self._stop_quietly(sid, remote=True)
+                    reason = "task timeout after %ds" % timeout_cap
+                    self._mark_failed(
+                        idx,
+                        reason,
+                        timed_out=True,
+                        duration_sec=round(time.monotonic() - began, 1),
+                    )
+                    return
+
+    def _wait_island(self, idx, sid, began, deadline, timeout_cap):
+        last_seen = began
+        while True:
+            if self.cancelled.is_set() or STOPPING.is_set():
+                reason = self.cancel_reason or "paihuo is stopping"
+                self._mark_failed(
+                    idx, reason, duration_sec=round(time.monotonic() - began, 1)
+                )
+                return
+            row, err, detail = lookup_session(sid, began)
+            now = time.monotonic()
+            if err == "missing":
+                if now - last_seen >= WAIT_MISSING_SEC:
+                    self._mark_failed(
+                        idx,
+                        "sid not found",
+                        activity="missing",
+                        duration_sec=round(now - began, 1),
+                    )
+                    return
+            elif err:
+                reason = detail or err
+                if err == "timeout":
+                    reason = "island timeout"
+                self._mark_failed(
+                    idx,
+                    reason,
+                    stderr=detail or "",
+                    duration_sec=round(now - began, 1),
+                )
+                return
+            else:
+                last_seen = now
+                activity = row.get("activity")
+                if activity in WAIT_DONE:
+                    found_result = ""
+                    try:
+                        ex_status, ex_payload = exec_show_extract_result(sid)
+                        if ex_status == 200 and ex_payload.get("found"):
+                            found_result = ex_payload.get("result") or ""
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        sys.stderr.write("batch extract %s failed: %s\n" % (sid, exc))
+                    self._set_task(
+                        idx,
+                        activity=activity,
+                        result=normalize_result_line(found_result),
+                        duration_sec=row.get("duration_sec"),
+                        process_exit_code=row.get("process_exit_code"),
+                        attention=row.get("attention") or "",
+                    )
+                    return
+            if deadline is not None and now >= deadline:
+                self._stop_quietly(sid, remote=False)
+                reason = "task timeout after %ds" % timeout_cap
+                self._mark_failed(
+                    idx,
+                    reason,
+                    timed_out=True,
+                    duration_sec=round(time.monotonic() - began, 1),
+                )
+                return
+            step = WAIT_POLL_SEC if deadline is None else min(WAIT_POLL_SEC, deadline - now)
+            self.cancelled.wait(max(0.0, step))
+
+    def initial_payload(self):
+        with self.lock:
+            tasks = [
+                {
+                    "id": t["id"],
+                    "target": t["target"],
+                    "sid": t["sid"],
+                    "status": t["status"],
+                }
+                for t in self.tasks
+            ]
+        return {
+            "run": self.run,
+            "max_concurrent": self.max_concurrent,
+            "counts": build_fanin_counts(tasks),
+            "tasks": tasks,
+        }
+
+    def snapshot(self, summary=True):
+        now = time.monotonic()
+        with self.lock:
+            rows = []
+            for t in self.tasks:
+                duration = t["duration_sec"]
+                if duration is None and t["began"] is not None and not t["finished"]:
+                    duration = round(now - t["began"], 1)
+                row = {
+                    "id": t["id"],
+                    "sid": t["sid"],
+                    "target": t["target"],
+                    "activity": t["activity"],
+                    "status": t["status"],
+                    "result": t["result"],
+                    "duration_sec": duration,
+                    "process_exit_code": t["process_exit_code"],
+                }
+                if t["attention"]:
+                    row["attention"] = t["attention"]
+                if t["error"]:
+                    row["error"] = t["error"]
+                if t["stderr"]:
+                    row["stderr"] = t["stderr"]
+                if t["ignored"]:
+                    row["ignored"] = t["ignored"]
+                rows.append(row)
+            timed_out = any(not t["finished"] for t in self.tasks)
+        payload = {
+            "run": self.run,
+            "max_concurrent": self.max_concurrent,
+            "sessions": rows,
+            "timed_out": timed_out,
+        }
+        if summary:
+            counts = build_fanin_counts(rows)
+            payload["counts"] = counts
+            payload["summary"] = format_fanin_summary(rows, counts)
+        return payload
+
+    def has_remote(self):
+        with self.lock:
+            targets = [t["target"] for t in self.tasks]
+            sids = [t["sid"] for t in self.tasks if t["sid"]]
+        for target in targets:
+            if find_route(target, False) is not None:
+                return True
+        if sids:
+            sessions = load_registry().get("sessions") or {}
+            if any(is_node_entry(sessions.get(sid)) for sid in sids):
+                return True
+        return False
+
+    def wait(self, timeout_s, summary=True):
+        self.done.wait(max(0.0, timeout_s))
+        return 200, self.snapshot(summary=summary)
+
+
+def exec_wait_batch(run, timeout_s, summary=True, hop=False):
+    batch = get_batch_run(run)
+    if batch is None:
+        return 404, {"error": "run not found"}
+    if hop and batch.has_remote():
+        raise NodeError(400, "no second hop")
+    return batch.wait(timeout_s, summary=summary)
+
+
+def _validate_batch_spec(body, wait_default):
+    if "target" in body and body.get("target") is not None:
+        return None, (400, {"error": "provide target or tasks, not both"})
+    raw_tasks = body.get("tasks")
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        return None, (400, {"error": "tasks must be a non-empty list"})
+    if len(raw_tasks) > FANOUT_MAX_TASKS:
+        return None, (400, {"error": "at most %d tasks allowed" % FANOUT_MAX_TASKS})
+
+    default_text = body.get("text")
+    if default_text is not None and (not isinstance(default_text, str) or default_text == ""):
+        return None, (400, {"error": "text must be a non-empty string"})
+    default_folder = body.get("folder")
+    if default_folder is not None and (not isinstance(default_folder, str) or not default_folder):
+        return None, (400, {"error": "folder must be a string"})
+    default_model = body.get("model")
+    if default_model is not None and (not isinstance(default_model, str) or not default_model):
+        return None, (400, {"error": "model must be a string"})
+    default_effort = body.get("effort")
+    if default_effort is not None and (not isinstance(default_effort, str) or not default_effort):
+        return None, (400, {"error": "effort must be a string"})
+    default_report = body.get("report")
+    if default_report is not None:
+        default_report, err = parse_bool_flag(default_report, "report")
+        if err:
+            return None, (400, {"error": err})
+    try:
+        explicit_run = task_run(body)
+    except ValueError as exc:
+        return None, (400, {"error": str(exc)})
+
+    max_concurrent, err = _parse_strict_int(
+        body.get("max_concurrent"),
+        "max_concurrent",
+        FANOUT_DEFAULT_CONCURRENT,
+        1,
+        FANOUT_MAX_CONCURRENT,
+    )
+    if err:
+        return None, (400, {"error": err})
+    default_task_timeout, err = _parse_strict_int(
+        body.get("task_timeout"),
+        "task_timeout",
+        None,
+        1,
+        TARGET_TIMEOUT_MAX_SEC,
+    )
+    if err:
+        return None, (400, {"error": err})
+    wait_flag = False
+    if body.get("wait") is not None:
+        wait_flag, err = parse_bool_flag(body.get("wait"), "wait")
+        if err:
+            return None, (400, {"error": err})
+    wait_timeout, err = _parse_int_arg(
+        body.get("timeout"),
+        "timeout",
+        wait_default,
+        1,
+        WAIT_MAX_SEC,
+    )
+    if err:
+        return None, (400, {"error": err})
+
+    used_ids = set()
+    for item in raw_tasks:
+        if not isinstance(item, dict):
+            return None, (400, {"error": "each task must be an object"})
+        raw_id = item.get("id")
+        if raw_id is not None:
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                return None, (400, {"error": "task id must be a non-empty string"})
+            clean_id = raw_id.strip()
+            if len(clean_id) > FANOUT_ID_MAX:
+                return None, (400, {"error": "task id too long"})
+            if clean_id in used_ids:
+                return None, (400, {"error": "duplicate task id: %s" % clean_id})
+            used_ids.add(clean_id)
+
+    specs = []
+    auto_seq = 1
+    for item in raw_tasks:
+        target = item.get("target")
+        if not isinstance(target, str) or not target.strip():
+            return None, (400, {"error": "task target required"})
+        target = target.strip()
+        text = item.get("text") if "text" in item and item.get("text") is not None else default_text
+        if not isinstance(text, str) or text == "":
+            return None, (400, {"error": "task text required"})
+        raw_id = item.get("id")
+        if raw_id is not None:
+            branch_id = raw_id.strip()
+        else:
+            while ("t%d" % auto_seq) in used_ids:
+                auto_seq += 1
+            branch_id = "t%d" % auto_seq
+            used_ids.add(branch_id)
+            auto_seq += 1
+        task_body = {"target": target, "text": text}
+        folder = item.get("folder") if "folder" in item and item.get("folder") is not None else default_folder
+        if folder is not None:
+            if not isinstance(folder, str) or not folder:
+                return None, (400, {"error": "folder must be a string"})
+            task_body["folder"] = folder
+        model = item.get("model") if "model" in item and item.get("model") is not None else default_model
+        if model is not None:
+            if not isinstance(model, str) or not model:
+                return None, (400, {"error": "model must be a string"})
+            task_body["model"] = model
+        effort = item.get("effort") if "effort" in item and item.get("effort") is not None else default_effort
+        if effort is not None:
+            if not isinstance(effort, str) or not effort:
+                return None, (400, {"error": "effort must be a string"})
+            task_body["effort"] = effort
+        report = item.get("report") if "report" in item and item.get("report") is not None else default_report
+        if report is not None:
+            report, err = parse_bool_flag(report, "report")
+            if err:
+                return None, (400, {"error": err})
+            task_body["report"] = report
+        item_timeout, err = _parse_strict_int(
+            item.get("timeout"),
+            "timeout",
+            default_task_timeout,
+            1,
+            TARGET_TIMEOUT_MAX_SEC,
+        )
+        if err:
+            return None, (400, {"error": err})
+        specs.append(
+            {
+                "id": branch_id,
+                "target": target,
+                "body": task_body,
+                "timeout": item_timeout,
+            }
+        )
+
+    return {
+        "run": explicit_run,
+        "specs": specs,
+        "max_concurrent": max_concurrent,
+        "wait": wait_flag,
+        "timeout": wait_timeout,
+    }, None
+
+
+def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
+    if STOPPING.is_set():
+        return 503, {"error": "paihuo is stopping"}
+    parsed, refusal = _validate_batch_spec(body, wait_default)
+    if refusal is not None:
+        return refusal
+    existing_runs = load_registry().get("runs") or {}
+    with BATCH_RUNS_LOCK:
+        _prune_batch_runs_locked()
+        active = sum(1 for b in BATCH_RUNS.values() if not b.done.is_set())
+        if active >= FANOUT_MAX_ACTIVE_BATCHES:
+            return 429, {"error": "fanout concurrency limit"}
+        run = parsed["run"]
+        if run:
+            if run in BATCH_RUNS or run in existing_runs:
+                return 409, {"error": "run already exists"}
+        else:
+            run = "run-" + uuid.uuid4().hex[:12]
+            while run in BATCH_RUNS or run in existing_runs:
+                run = "run-" + uuid.uuid4().hex[:12]
+        for spec in parsed["specs"]:
+            spec["body"]["run"] = run
+        batch = BatchRun(run, parsed["specs"], parsed["max_concurrent"], hop)
+        BATCH_RUNS[run] = batch
+    batch.start()
+    if parsed["wait"]:
+        return batch.wait(parsed["timeout"], summary=True)
+    return 200, batch.initial_payload()
+
+
+def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
+    if len(sids) > FANOUT_MAX_TASKS:
+        return 400, {"error": "at most %d sids allowed" % FANOUT_MAX_TASKS}
+    deduped = []
+    seen = set()
+    for raw in sids:
+        if not isinstance(raw, str) or not raw.strip():
+            return 400, {"error": "sids must contain non-empty strings"}
+        clean = raw.strip()
+        if clean not in seen:
+            seen.add(clean)
+            deduped.append(clean)
+    if not deduped:
+        return 400, {"error": "sids required"}
+
+    reg_sessions = load_registry().get("sessions") or {}
+    isolated = {}
+    remote = []
+    local_map = {}
+    island = []
+
+    for sid in deduped:
+        try:
+            route = session_route(sid, hop)
+        except NodeError as exc:
+            if exc.status == 400:
+                raise
+            reason = one_line(exc.payload.get("error") or "node is gone")
+            isolated[sid] = {
+                "sid": sid,
+                "activity": "failed",
+                "duration_sec": None,
+                "process_exit_code": None,
+                "error": reason,
+                "result": normalize_result_line("FAIL " + reason),
+            }
+            continue
+        if route is not None:
+            remote.append(sid)
+            continue
+        problem = local_sid_error(sid)
+        if problem is not None:
+            p_status, p_payload = problem
+            reason = one_line(p_payload.get("error") or "sid not found")
+            isolated[sid] = {
+                "sid": sid,
+                "activity": "missing" if p_status == 404 else "failed",
+                "duration_sec": None,
+                "process_exit_code": None,
+                "error": reason,
+                "result": normalize_result_line("FAIL " + reason),
+            }
+            continue
+        real_local = resolve_local_sid(sid)
+        if real_local:
+            local_map[sid] = real_local
+        else:
+            island.append(sid)
+
+    began = time.monotonic()
+    deadline = began + timeout_s
+    last_seen = dict.fromkeys(island, began)
+    island_active = list(island)
+    island_rows = {}
+    island_failed = {}
+    local_rows = {}
+    island_look_at = began
+
+    def poll_local():
+        for sid, real in local_map.items():
+            entry = registry_session(real)
+            if entry is None:
+                local_rows[sid] = {
+                    "sid": sid,
+                    "activity": "missing",
+                    "duration_sec": None,
+                    "process_exit_code": None,
+                    "error": "sid not found",
+                    "result": "FAIL sid not found",
+                }
+            else:
+                local_rows[sid] = local_row(real, entry)
+
+    def poll_island():
+        nonlocal island_active, island_look_at
+        if not island_active:
+            return
+        found, refusal = own_run_rows(island_active, True, last_seen, began)
+        island_look_at = time.monotonic() + WAIT_POLL_SEC
+        if refusal:
+            _status, r_payload = refusal
+            island_state = r_payload.get("island")
+            if island_state == "not_running":
+                reason = "island not running"
+            elif island_state == "missing":
+                reason = "island missing"
+            else:
+                reason = one_line(r_payload.get("error") or "sessions failed")
+            stderr = clip(r_payload.get("stderr") or "")
+            for isl_sid in island_active:
+                row = {
+                    "sid": isl_sid,
+                    "activity": "failed",
+                    "duration_sec": None,
+                    "process_exit_code": None,
+                    "error": reason,
+                    "result": normalize_result_line("FAIL " + reason),
+                }
+                if stderr:
+                    row["stderr"] = stderr
+                island_failed[isl_sid] = row
+            island_active = []
+            return
+        for isl_sid in island_active:
+            island_rows[isl_sid] = found[isl_sid]
+        island_active = [
+            isl_sid
+            for isl_sid in island_active
+            if island_rows[isl_sid].get("activity") not in RUN_DONE
+        ]
+
+    def current_row(sid):
+        if sid in isolated:
+            return isolated[sid]
+        if sid in island_failed:
+            return island_failed[sid]
+        if sid in local_rows:
+            return local_rows[sid]
+        if sid in island_rows:
+            return island_rows[sid]
+        if watch is not None and sid in watch.rows:
+            return watch.rows[sid]
+        return {"sid": sid, "activity": None, "duration_sec": None, "process_exit_code": None}
+
+    def is_terminal(sid):
+        if sid in isolated or sid in island_failed:
+            return True
+        return current_row(sid).get("activity") in RUN_DONE
+
+    poll_local()
+    poll_island()
+    watch = NodeWatch(remote, max(deadline, time.monotonic() + 1)) if remote else None
+    try:
+        while True:
+            remaining = deadline - time.monotonic()
+            if watch is not None and remaining <= 0 and not all(is_terminal(sid) for sid in deduped):
+                watch.take_last_answers()
+            all_done = all(is_terminal(sid) for sid in deduped)
+            if remaining <= 0 or all_done:
+                break
+            next_island = island_look_at if island_active else deadline
+            step = max(0.0, min(FANOUT_POLL_SEC, next_island - time.monotonic(), remaining))
+            if watch is not None:
+                watch.news.wait(step)
+                watch.news.clear()
+            else:
+                ev = None
+                for sid in local_map:
+                    if not is_terminal(sid):
+                        ev = live_done_event(local_map[sid])
+                        if ev is not None:
+                            break
+                if ev is not None:
+                    ev.wait(step)
+                else:
+                    time.sleep(step)
+            poll_local()
+            if island_active and time.monotonic() >= island_look_at:
+                poll_island()
+        merged = {sid: current_row(sid) for sid in deduped}
+        all_done = all(is_terminal(sid) for sid in deduped)
+    finally:
+        if watch is not None:
+            watch.closed = True
+
+    remote_results = {}
+    island_results = {}
+    if summary:
+        done_remote = [
+            sid for sid in remote if merged[sid].get("activity") in WAIT_DONE
+        ]
+        if done_remote:
+            remote_results = fetch_node_results(done_remote)
+        for isl_sid in [s for s in island if s not in island_failed]:
+            if merged[isl_sid].get("activity") in WAIT_DONE:
+                try:
+                    ex_status, ex_payload = exec_show_extract_result(isl_sid)
+                    if ex_status == 200 and ex_payload.get("found"):
+                        island_results[isl_sid] = ex_payload.get("result") or ""
+                except (OSError, ValueError, RuntimeError) as exc:
+                    sys.stderr.write("wait_sids extract %s failed: %s\n" % (isl_sid, exc))
+
+    out_rows = []
+    for sid in deduped:
+        raw = merged[sid]
+        reg_entry = reg_sessions.get(sid) or reg_sessions.get(local_map.get(sid))
+        target = raw.get("target") or raw.get("agent")
+        if not target and isinstance(reg_entry, dict):
+            target = reg_entry.get("target")
+        row = {
+            "sid": raw.get("sid") or sid,
+            "activity": raw.get("activity"),
+            "duration_sec": raw.get("duration_sec"),
+            "process_exit_code": raw.get("process_exit_code"),
+        }
+        if target:
+            row["target"] = target
+        if attention_nonempty(raw.get("attention")):
+            row["attention"] = raw["attention"]
+        if raw.get("error"):
+            row["error"] = raw["error"]
+        if raw.get("stderr"):
+            row["stderr"] = raw["stderr"]
+        if summary:
+            if sid in remote_results:
+                res_text = remote_results[sid]
+            elif sid in island_results:
+                res_text = island_results[sid]
+            else:
+                res_text = raw.get("result") or ""
+            row["result"] = normalize_result_line(res_text)
+            row["status"] = classify_branch_status(
+                row["activity"],
+                row["result"],
+                row.get("error") or "",
+                timed_out=False,
+            )
+        out_rows.append(row)
+
+    payload = {"sessions": out_rows, "timed_out": not all_done}
+    if summary:
+        counts = build_fanin_counts(out_rows)
+        payload["counts"] = counts
+        payload["summary"] = format_fanin_summary(out_rows, counts)
+    return 200, payload
+
+
+def exec_wait_run_summary(run, timeout_s, hop=False):
+    sids = run_sids(run)
+    if not sids:
+        return 404, {"error": "run not found"}
+    status, payload = exec_wait_sids(sids, timeout_s, hop=hop, summary=True)
+    if status == 200:
+        payload = dict(payload, run=run)
+    return status, payload
 
 
 def exec_show_extract_result(sid):
@@ -5157,23 +6403,73 @@ def _mcp_call_tool(name, arguments, hop):
         return result, None
 
     if name == "start":
-        status, payload = exec_start(arguments, hop)
+        if "tasks" in arguments:
+            status, payload = exec_start_batch(
+                arguments, hop, wait_default=MCP_WAIT_DEFAULT_SEC
+            )
+        else:
+            status, payload = exec_start(arguments, hop)
         return _mcp_tool_result(status, payload, unwrap_stdout=False), None
 
     if name == "wait":
-        sid = arguments.get("sid")
-        run = arguments.get("run")
-        sid = sid.strip() if isinstance(sid, str) else ""
-        run = run.strip() if isinstance(run, str) else ""
-        if not sid and not run:
+        sid_raw = arguments.get("sid")
+        run_raw = arguments.get("run")
+        sids_raw = arguments.get("sids")
+        summary_raw = arguments.get("summary")
+        if sid_raw is not None and not isinstance(sid_raw, str):
+            return _mcp_tool_result(400, {"error": "sid must be a string"}), None
+        if run_raw is not None and not isinstance(run_raw, str):
+            return _mcp_tool_result(400, {"error": "run must be a string"}), None
+        sid = sid_raw.strip() if isinstance(sid_raw, str) else ""
+        run = run_raw.strip() if isinstance(run_raw, str) else ""
+        sids = None
+        if sids_raw is not None:
+            if not isinstance(sids_raw, list) or not sids_raw:
+                return (
+                    _mcp_tool_result(400, {"error": "sids must be a non-empty list"}),
+                    None,
+                )
+            if not all(isinstance(item, str) and item.strip() for item in sids_raw):
+                return (
+                    _mcp_tool_result(
+                        400, {"error": "sids must contain non-empty strings"}
+                    ),
+                    None,
+                )
+            sids = [item.strip() for item in sids_raw]
+        selectors = sum(1 for val in (sid, sids, run) if val)
+        if selectors == 0:
             return _mcp_tool_result(400, {"error": "sid or run required"}), None
+        if selectors > 1:
+            return (
+                _mcp_tool_result(
+                    400, {"error": "provide sid, sids, or run, not multiple"}
+                ),
+                None,
+            )
+        summary_opt = None
+        if summary_raw is not None:
+            summary_opt, err = parse_bool_flag(summary_raw, "summary")
+            if err:
+                return _mcp_tool_result(400, {"error": err}), None
         timeout_s, err = _parse_int_arg(
             arguments.get("timeout"), "timeout", MCP_WAIT_DEFAULT_SEC, 1, WAIT_MAX_SEC
         )
         if err:
             return _mcp_tool_result(400, {"error": err}), None
-        if run:
-            status, payload = exec_wait_run(run, timeout_s, hop)
+        if sids is not None:
+            status, payload = exec_wait_sids(
+                sids, timeout_s, hop, summary=(summary_opt is not False)
+            )
+        elif run:
+            if get_batch_run(run) is not None:
+                status, payload = exec_wait_batch(
+                    run, timeout_s, summary=(summary_opt is not False), hop=hop
+                )
+            elif summary_opt is True:
+                status, payload = exec_wait_run_summary(run, timeout_s, hop)
+            else:
+                status, payload = exec_wait_run(run, timeout_s, hop)
         else:
             status, payload = exec_wait_sid(sid, timeout_s, hop)
         return _mcp_tool_result(status, payload, unwrap_stdout=False), None
@@ -7353,7 +8649,7 @@ def plugin_refusal(plugin):
     return None
 
 
-def start_plugin_session(plugin, name, text, run, body):
+def start_plugin_session(plugin, name, text, run, body, batch_yield=False):
     """/start with a target of a plugin: an ACP session with a few rules more."""
     refusal = plugin_refusal(plugin)
     if refusal:
@@ -7373,7 +8669,13 @@ def start_plugin_session(plugin, name, text, run, body):
         extra["multi_turn"] = False
     target = plugin_target(plugin, name, options)
     status, payload = open_acp_session(
-        plugin["name"] + ":" + name, target, text, run, folder, extra
+        plugin["name"] + ":" + name,
+        target,
+        text,
+        run,
+        folder,
+        extra,
+        batch_yield=batch_yield,
     )
     return status, name_ignored(payload, body, unused)
 
@@ -8323,11 +9625,57 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(*exec_find(query, timeout))
             return
         if path == "/wait":
-            sid = (qs.get("sid") or [""])[0].strip()
+            qs_all = parse_qs(parsed.query, keep_blank_values=True)
+            sid_params = [v.strip() for v in qs_all.get("sid", [])]
+            has_sids = "sids" in qs_all
             run = (qs.get("run") or [""])[0].strip()
-            if not sid and not run:
+            sids = None
+            sid = ""
+            if has_sids:
+                if sid_params or run:
+                    self._send_json(
+                        400, {"error": "provide sid, sids, or run, not multiple"}
+                    )
+                    return
+                raw_parts = []
+                for entry in qs_all.get("sids", []):
+                    raw_parts.extend(part.strip() for part in entry.split(","))
+                if not raw_parts or not all(raw_parts):
+                    self._send_json(
+                        400,
+                        {"error": "sids must be a non-empty comma-separated list"},
+                    )
+                    return
+                sids = raw_parts
+            elif len(sid_params) > 1:
+                if run:
+                    self._send_json(
+                        400, {"error": "provide sid, sids, or run, not multiple"}
+                    )
+                    return
+                if not all(sid_params):
+                    self._send_json(
+                        400, {"error": "sids must not contain empty values"}
+                    )
+                    return
+                sids = sid_params
+            else:
+                sid = sid_params[0] if sid_params else ""
+                if sid and run:
+                    self._send_json(
+                        400, {"error": "provide sid, sids, or run, not multiple"}
+                    )
+                    return
+            if not sid and not sids and not run:
                 self._send_json(400, {"error": "sid or run required"})
                 return
+            summary_opt = None
+            if "summary" in qs_all:
+                raw_summary = qs_all["summary"][-1]
+                summary_opt, err = parse_bool_flag(raw_summary, "summary")
+                if err:
+                    self._send_json(400, {"error": err})
+                    return
             timeout_raw = (qs.get("timeout") or [""])[0].strip()
             if not timeout_raw:
                 timeout_s = WAIT_DEFAULT_SEC
@@ -8341,7 +9689,32 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if timeout_s > WAIT_MAX_SEC:
                     timeout_s = WAIT_MAX_SEC
+            if sids is not None:
+                self._send_json(
+                    *exec_wait_sids(
+                        sids,
+                        timeout_s,
+                        self._from_node(),
+                        summary=(summary_opt is not False),
+                    )
+                )
+                return
             if run:
+                if get_batch_run(run) is not None:
+                    self._send_json(
+                        *exec_wait_batch(
+                            run,
+                            timeout_s,
+                            summary=(summary_opt is not False),
+                            hop=self._from_node(),
+                        )
+                    )
+                    return
+                if summary_opt is True:
+                    self._send_json(
+                        *exec_wait_run_summary(run, timeout_s, self._from_node())
+                    )
+                    return
                 self._send_json(*exec_wait_run(run, timeout_s, self._from_node()))
                 return
             self._send_json(*exec_wait_sid(sid, timeout_s, self._from_node()))

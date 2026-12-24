@@ -14,6 +14,7 @@
 - **解决什么痛点**：把不同 CLI、ACP 进程、A2A 服务、标准桥接和可选的实验性桌面/网页桥接收敛到一套 Bearer 鉴权接口。
 - **为什么只回结论行**：运行过程与全文写入 `logs/<sid>.md`，`registry.json` 与默认返回面聚焦 `RESULT:` 结论行，避免长日志挤占主力 Agent 上下文、减少主会话 Token 消耗。
 - **最小接入方式**：一键安装后调用 `paihuo status --json`，或直接连接 `http://127.0.0.1:8977/mcp`（Bearer 密钥位于 `api-key.txt`）。除 `GET /health` 和 A2A Agent Card 外，所有请求均需 `Authorization: Bearer <key>`。
+- **轻量并行调度**：不新增 MCP 工具或 HTTP 路由；`start` 支持 `tasks[]` 并发批派（内置 `max_concurrent` 并发上限、429 排队背压、可选单任务超时与 `wait: true`），`wait` 支持 `sids` 多路等齐（故障/超时自动隔离，并返回 `counts` 与 4000 字符上限的确定性 `summary`；传统 `wait?run=` 默认保持原格式，传 `summary=true` 启用摘要）。
 
 依赖：macOS 或同类 Unix、Python 3.9+（仅用标准库）；可选 Vibe Island CLI、Node/`npx`（Claude / Codex ACP）、headless CLI（`claude`、`codex`、`grok`、`opencode`）。
 
