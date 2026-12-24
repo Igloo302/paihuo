@@ -8,9 +8,9 @@ A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs,
 
 ## 是什么 / What it is
 
-**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。Island 目标走 `~/.vibe-island/bin/island`；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；`cli:` 目标把 prompt 填进 argv 后单次拉起本机 CLI；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。别的机器上的 paihuo 也可以接进来，它们的目标写成 `<机器名>/<目标>`，例如 `tokyo/cli:codex`，见下文「多台机器」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
+**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。Island 目标走 `~/.vibe-island/bin/island`；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；`cli:` 目标把 prompt 填进 argv 后单次拉起本机 CLI；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。别的机器上的 paihuo 也可以接进来，它们的目标写成 `<机器名>/<目标>`，例如 `tokyo/cli:codex`，见下文「多台机器」。别人写的插件可以再加新的目标，写成 `<插件名>:<目标>`，见下文「插件」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
 
-**English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. The paihuo of another machine can be connected too: its targets are named `<machine>/<target>`, such as `tokyo/cli:codex`; see "Several machines" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
+**English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. The paihuo of another machine can be connected too: its targets are named `<machine>/<target>`, such as `tokyo/cli:codex`; see "Several machines" below. Plugins that others write can add more targets, named `<plugin>:<target>`; see "Plugins" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
 
 依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`、`opencode`）。
 
@@ -32,6 +32,8 @@ paihuo  (127.0.0.1:8977)
   |                    any A2A server, on this machine or another one
   |-- other machines   nodes.json        ->  HTTP(S) API of their paihuo
   |                    <node>/<target>, <node>/<sid>
+  |-- plugins        plugins.json, plugins/<name>/  ->  stdio JSON-RPC (ACP)
+  |                    <plugin>:<target>
   |-- grokbot:desktop  grokbot_desktop.py -> local CDP (experimental, 1 concurrent)
   |-- gemini:web       gemini_web.py      -> local Chrome CDP (experimental, 1 concurrent)
   |-- MCP endpoint     POST /mcp (Streamable HTTP, JSON-RPC 2.0)
@@ -68,9 +70,9 @@ KEY=$(cat api-key.txt)
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
 ```
 
-Island 会话需要已安装 Vibe Island CLI。不用 Island 时，配好要用的那类目标即可（`acp-targets.json`、`cli-targets.json`、`a2a-targets.json`）：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回本地部分（ACP、CLI、A2A、`grokbot:desktop`、`gemini:web`），并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
+Island 会话需要已安装 Vibe Island CLI。不用 Island 时，配好要用的那类目标即可（`acp-targets.json`、`cli-targets.json`、`a2a-targets.json`、`plugins.json`）：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回本地部分（ACP、CLI、A2A、`grokbot:desktop`、`gemini:web`、插件），并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
 
-Island sessions need the Vibe Island CLI. Without Island, set up just the kind of target you use (`acp-targets.json`, `cli-targets.json` or `a2a-targets.json`): `/sessions`, `/pending` and `/targets` then return the local part (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`) and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
+Island sessions need the Vibe Island CLI. Without Island, set up just the kind of target you use (`acp-targets.json`, `cli-targets.json`, `a2a-targets.json` or `plugins.json`): `/sessions`, `/pending` and `/targets` then return the local part (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, plugins) and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
 
 用 `npx` 的 ACP 目标首次启动要先下载，可能超过 30 秒的启动时限。先在终端里手动跑一次即可。
 
@@ -208,9 +210,9 @@ With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to s
 
 ### 允许的工作目录（可选 / optional）
 
-`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。
+`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行，用得上 `folder` 的插件也一样。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。
 
-The `folder` of `/start` is the directory an ACP or CLI task runs in. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials.
+The `folder` of `/start` is the directory an ACP or CLI task runs in, or one with a plugin that uses `folder`. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials.
 
 要用别的目录，设置环境变量 `PAIHUO_FOLDERS`，多个目录用 `:` 隔开，每个写绝对路径或以 `~` 开头。列出的目录和它下面的所有目录都可以用，包括隐藏目录。设置后默认范围不再生效，用户目录里要用的也得列出来。
 
@@ -245,12 +247,12 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。`run` 可以同时包含本机和各节点的会话。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. A `run` may have sessions of this machine and of nodes. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web`（后两个只在本机能用时列出，见「实验性桥接目标」），之后是各节点的 `<node>/<target>` / the last two only if this computer can run them, see "Experimental bridge targets"; then `<node>/<target>` of each node |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web`（后两个只在本机能用时列出，见「实验性桥接目标」）+ `<plugin>:<target>`（见「插件」），之后是各节点的 `<node>/<target>` / the last two before the plugins only if this computer can run them, see "Experimental bridge targets"; for `<plugin>:<target>`, see "Plugins"; then `<node>/<target>` of each node |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 和 A2A 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP and A2A sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。ACP / CLI 的 `folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. For ACP and CLI, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400，其他都支持。已归档的 `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. A CLI session is 400; all other kinds work. An archived `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400，声明了只做一轮的插件也是，其他都支持。已归档的 `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. A CLI session is 400, and so is one with a plugin that takes a single turn; all others work. An archived `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
 | POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
 | POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop` and `gemini:web` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. The session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）返回 400 / local sessions return 400 |
@@ -264,16 +266,16 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 The JSON that `/health` returns:
 
 ```json
-{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "a2a": 1, "grokbot": 1, "gemini": 1, "nodes": 1}, "island": "ok"}
+{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "a2a": 1, "grokbot": 1, "gemini": 1, "plugins": 2, "nodes": 1}, "island": "ok"}
 ```
 
-`targets` 只有数量，名字要带密钥查 `/targets`。`nodes` 是配置里节点的数量，不是目标数。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
+`targets` 只有数量，名字要带密钥查 `/targets`。`plugins` 是能用的插件一共有多少个目标。`nodes` 是配置里节点的数量，不是目标数。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
 
-`targets` holds only counts; the names are in `/targets`, which needs the key. `nodes` is the number of nodes in the config, not of targets. The last field, `island`, is the state of Island: `ok`, `missing` (not installed) or `error` (it failed, or gave no answer within 5 seconds). In the last two cases its count is `null`.
+`targets` holds only counts; the names are in `/targets`, which needs the key. `plugins` is the number of targets of all plugins that can be used. `nodes` is the number of nodes in the config, not of targets. The last field, `island`, is the state of Island: `ok`, `missing` (not installed) or `error` (it failed, or gave no answer within 5 seconds). In the last two cases its count is `null`.
 
-Island 的结果保留 30 秒，之后的下一次请求会重新查询，最多等 5 秒；查询期间，其他请求可能拿到最多 1 分钟前的结果。ACP、CLI、A2A 和节点的数量每次都从配置文件读取，不会联系对方；文件有问题时记为 0。
+Island 的结果保留 30 秒，之后的下一次请求会重新查询，最多等 5 秒；查询期间，其他请求可能拿到最多 1 分钟前的结果。ACP、CLI、A2A、插件和节点的数量每次都从配置文件读取，不会启动或联系对方；文件有问题时记为 0。
 
-The answer from Island is kept for 30 seconds. The next request after that asks again and may take up to 5 seconds; meanwhile other requests may get an answer up to 1 minute old. The ACP, CLI, A2A and node counts are read from the config files each time, without asking the other side; a broken file counts as 0.
+The answer from Island is kept for 30 seconds. The next request after that asks again and may take up to 5 seconds; meanwhile other requests may get an answer up to 1 minute old. The ACP, CLI, A2A, plugin and node counts are read from the config files each time, without starting or asking the other side; a broken file counts as 0.
 
 `report: true` 时会在任务末尾追加：做完最后一行输出 `RESULT: <一句话结论>`，失败输出 `RESULT: FAIL <原因>`。
 
@@ -307,7 +309,7 @@ Every row of `/sessions` and `/pending` has the same fields, whether it comes fr
 | 字段 / Field | 含义 / Meaning |
 | --- | --- |
 | `sid` | 会话编号 / session ID |
-| `kind` | `island`、`acp`、`cli`、`a2a`、`grokbot` 或 `gemini` / `island`, `acp`, `cli`, `a2a`, `grokbot`, or `gemini` |
+| `kind` | `island`、`acp`、`cli`、`a2a`、`grokbot` 或 `gemini`；插件的会话是 `acp` / `island`, `acp`, `cli`, `a2a`, `grokbot`, or `gemini`; `acp` for a session with a plugin |
 | `target` | `/start` 用的目标，例如 `cli:codex`；不是由 paihuo 启动的 Island 会话是 `null` / the target given to `/start`, such as `cli:codex`; `null` for an Island session that paihuo did not start |
 | `agent` | agent 名称，ACP / CLI / A2A 与 `target` 相同 / name of the agent; for ACP / CLI / A2A the same as `target` |
 | `activity` | 状态：`processing`、`waiting_for_input`、`done`、`failed` 等 / the state: `processing`, `waiting_for_input`, `done`, `failed` and so on |
@@ -734,6 +736,82 @@ When paihuo asks for a task and the connection breaks, or the answer is 429 or 5
 
 ---
 
+## 插件 / Plugins
+
+插件给 paihuo 加新的目标，不用改 `paihuo.py`。它是一个文件夹，里面有一个小程序和一份说明 `plugin.json`。目标写成 `<插件名>:<目标>`，例如 `echo:plain`；`/start`、`/wait`、`/show`、`/send`、`/stop`、`/archive`、MCP 和多台机器都能用。想自己写一个，看 [`docs/plugins.md`](docs/plugins.md)。
+
+A plugin adds new targets to paihuo without a change to `paihuo.py`. It is a folder with a small program and a description, `plugin.json`. Its targets are named `<plugin>:<target>`, such as `echo:plain`, and work with `/start`, `/wait`, `/show`, `/send`, `/stop`, `/archive`, MCP and several machines. To write one, read [`docs/plugins.md`](docs/plugins.md).
+
+**插件不是在沙箱里运行。** 它以你的用户身份运行，能读写你的文件，包括 `api-key.txt`。只安装你信任的，启用之前先看看它的代码。
+
+**A plugin does not run in a sandbox.** It runs as your user and can read and change your files, `api-key.txt` included. Install only what you trust, and look at its code before you enable it.
+
+**1. 复制 / Copy.** 把插件的文件夹复制到 `plugins/<插件名>/`，名字要和 `plugin.json` 里的 `name` 一样。下面用仓库里的示例：
+
+Copy the folder of the plugin to `plugins/<name>/`, with the `name` from its `plugin.json`. Here with the example of this repo:
+
+```bash
+mkdir -p plugins
+cp -R examples/plugin-echo plugins/echo
+```
+
+**2. 启用 / Enable.** 放在文件夹里的插件不会运行，写进 `plugins.json` 才启用。改动立即生效，不用重启：
+
+A plugin that only lies in the folder never runs. List it in `plugins.json` to enable it. A change counts at once, without a restart:
+
+```json
+[
+  {"name": "echo", "permission": "readonly"}
+]
+```
+
+`permission` 必须写，是 `work` 或 `readonly`，由你决定，见「权限两档」。`timeout` 可选，是一轮的最长秒数，规则同 ACP。同一个名字写了两次时，这个插件不能用。
+
+`permission` is required: `work` or `readonly`. It is your decision, see "Two permission tiers". `timeout` is optional: the limit for one turn in seconds, as for ACP. If a name is listed twice, that plugin cannot be used.
+
+**3. 看看能不能用 / See whether it works.** `/targets` 里多了它的目标，响应还带 `"plugins": {"echo": "ok"}`。不能用时，这里写的是原因，`/start` 返回 400 `plugin cannot be used`，原因在 `stderr`。
+
+`ok` 只表示 `plugin.json` 和 `plugins.json` 没有问题。程序起不来时，`/start` 返回 502，原因在 `stderr`。没有写进 `plugins.json` 的插件，`plugins` 里也没有它。`plugins.json` 本身写错时，例如多了一个逗号，所有插件都不能用，响应里没有 `plugins`，原因写在 paihuo 自己的 stderr 里。这两种情况下，`/start` 会把目标交给 Island，返回的错误和插件无关。
+
+`/targets` now lists its targets, and the response has `"plugins": {"echo": "ok"}`. If a plugin cannot be used, the reason stands there instead, and `/start` returns 400 `plugin cannot be used` with the reason in `stderr`.
+
+`ok` only means that `plugin.json` and `plugins.json` are fine. If the program does not start, `/start` returns 502 with the reason in `stderr`. A plugin that is not listed in `plugins.json` is not in `plugins` either. If `plugins.json` itself is broken, by one comma too many for example, no plugin can be used, the response has no `plugins`, and paihuo writes the reason to its own stderr. In both cases `/start` passes the target on to Island, and the error it returns has nothing to do with the plugin.
+
+```bash
+KEY=$(cat api-key.txt)
+curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
+curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/start \
+  -d '{"target": "echo:plain", "text": "hello"}'
+```
+
+要知道的：
+
+- **会话。** 插件的会话就是 ACP 会话：`sid` 以 `acp-` 开头，占 ACP 的 4 个名额，空闲 15 分钟后结束，120 秒没有输出算失败。
+- **插件自己的规则。** 有的插件只做一轮，之后 `/send` 返回 400。有的限制同时几个会话，多出来的返回 429 `<插件名> concurrency limit`；空闲的会话也算，用完就 `/stop`。
+- **它能得到什么。** 只有任务、目标名，和它声明过的 `folder`、`model`、`effort`。环境变量只有 `PATH`、`HOME` 这类基本的，加上它在 `plugin.json` 的 `env` 里写明的；`a2a-targets.json` 和 `nodes.json` 用的 token 变量不会给它。paihuo 不会把自己的密钥和端口告诉它，但它能自己去读文件。
+- **插件要的环境变量**，要设在启动 paihuo 的环境里，然后重启 paihuo：在终端里写在命令前面，用 launchd 时加进 plist 的 `EnvironmentVariables`，用 systemd 时加一行 `Environment=`。
+- **更新和停用。** paihuo 不下载，也不自动更新。更新就是删掉旧文件夹，复制新的；停用就是从 `plugins.json` 里删掉。正在进行的会话不受影响，要结束就 `/stop`。
+- **A2A 入口**只提供 ACP 和 CLI 目标，不提供插件。
+
+Good to know:
+
+- **Sessions.** A session with a plugin is an ACP session: its `sid` begins with `acp-`, it takes one of the 4 ACP slots, it ends after 15 idle minutes, and 120 seconds without output are a failure.
+- **Rules of its own.** Some plugins take a single turn; after that `/send` returns 400. Some limit how many sessions there may be at a time; one more is a 429 `<plugin> concurrency limit`. Idle sessions count too, so `/stop` a session when you are done.
+- **What it gets.** Only the task, the name of the target, and those of `folder`, `model` and `effort` that it declares. Of the environment it gets basic variables such as `PATH` and `HOME`, and those that its `plugin.json` names in `env`; never the token variables of `a2a-targets.json` and `nodes.json`. paihuo does not tell it its own key or port, but the plugin can read files by itself.
+- **Variables that a plugin needs** have to be set in the environment that paihuo is started with; then restart paihuo. In a terminal, write them in front of the command; with launchd, add them to `EnvironmentVariables` in the plist; with systemd, add a line `Environment=`.
+- **Update and disable.** paihuo downloads nothing and updates nothing. To update, delete the old folder and copy the new one; to disable, delete the entry in `plugins.json`. Running sessions go on; `/stop` ends them.
+- **The A2A server** offers ACP and CLI targets only, no plugins.
+
+检查一个插件，不用启用它，也不用启动 paihuo（插件的程序会运行）：
+
+To check a plugin without enabling it and without a running paihuo (the program of the plugin does run):
+
+```bash
+python3 paihuo.py --check-plugin plugins/echo --prompt "hello"
+```
+
+---
+
 ## 多台机器 / Several machines
 
 每台机器运行自己的 paihuo。你平时用的那台叫入口，其他的叫节点。在入口的 `nodes.json` 里写上节点，入口就会列出它们的目标，也能派活给它们。例如在 Mac 上派给 `tokyo/cli:codex`，任务在 tokyo 那台机器上运行；之后的 `/wait`、`/show`、`/send`、`/stop`、`/archive` 仍然在 Mac 上调用。
@@ -863,9 +941,9 @@ Errors of the node, such as 400, 403, 404, 409 and 429, are passed on with `node
 
 ## 权限两档 / Two permission tiers
 
-ACP 的 `session/request_permission` 由 paihuo 按目标配置自动答复，不会弹出交互确认。
+ACP agent 和插件的 `session/request_permission` 由 paihuo 按目标配置自动答复，不会弹出交互确认。
 
-paihuo answers ACP `session/request_permission` from the target config. There is no interactive prompt.
+paihuo answers the `session/request_permission` of ACP agents and plugins from the target config. There is no interactive prompt.
 
 | `permission` | 行为 / Behavior |
 | --- | --- |
@@ -892,6 +970,8 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - An A2A caller with the key has the rights of any other caller: it can use every target, and see and cancel the A2A tasks of others. Give the key only to agents you trust.
 - Agent Card 不用密钥：能连到端口的人，可以试出某个名字的 ACP / CLI 目标是否存在。它不含命令、参数和目录。
 - Agent Cards need no key: whoever reaches the port can find out whether an ACP or CLI target of a given name exists. A card does not contain the command, its arguments or any folder.
+- 插件以你的用户身份运行，不是沙箱。只有写进 `plugins.json` 的才会启动；只装你信任的。
+- A plugin runs as your user, not in a sandbox. Only those listed in `plugins.json` are ever started; install only what you trust.
 - `registry.json`、`logs/`、`chrome-profile/`、运行日志含会话内容或浏览器状态，同样不要入仓。
 - `registry.json`, `logs/`, `chrome-profile/`, and process logs contain session text or browser state. Keep them out of git.
 - `grokbot:desktop` 和 `gemini:web` 只连接本机回环 CDP 端口，不读取登录凭据文件；不要把 Chrome 或桌面端调试端口暴露到非回环地址。调试端口开着时，本机上的任何程序都能以已登录的账号操作：用单独的账号，用完关掉那个 Chrome 或退出 Grok Bot。

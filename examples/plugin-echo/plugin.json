@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "name": "echo",
+  "version": "0.1.0",
+  "about": "Sends back what it is told. A plugin to copy from.",
+  "cmd": "python3",
+  "args": ["echo.py"],
+  "targets": ["plain", "loud"],
+  "accepts": ["model"]
+}
