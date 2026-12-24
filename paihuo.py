@@ -48,6 +48,9 @@ JSON_TYPE = "application/json; charset=utf-8"
 SHOW_DEFAULT_LIMIT = 20
 WAIT_DEFAULT_SEC = 120
 WAIT_MAX_SEC = 600
+EARLIER_DEFAULT = 20
+EARLIER_MAX = 50
+FIND_DEFAULT_SEC = 30
 WAIT_POLL_SEC = 3
 SOCKET_TIMEOUT_SEC = 30
 DROP_BODY_SEC = 2  # Without a byte of a body that nobody needs.
@@ -3444,6 +3447,17 @@ MCP_LOCAL_ORIGIN = re.compile(
     r"https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", re.IGNORECASE
 )
 MCP_SERVER_INFO = {"name": "paihuo", "version": VERSION}
+# A client may let tools that only read run without asking the user. The others
+# end a session or let an agent act, and that may be impossible to undo.
+MCP_READS = {"readOnlyHint": True}
+MCP_ACTS = {"readOnlyHint": False, "destructiveHint": True}
+MCP_NO_INPUT = {"type": "object", "properties": {}, "additionalProperties": False}
+MCP_SID_INPUT = {
+    "type": "object",
+    "properties": {"sid": {"type": "string", "description": "Session id."}},
+    "required": ["sid"],
+    "additionalProperties": False,
+}
 
 MCP_TOOLS = [
     {
@@ -3452,24 +3466,26 @@ MCP_TOOLS = [
             "List available paihuo execution targets (Vibe Island agents, ACP targets, "
             "CLI targets, A2A targets, grokbot:desktop, gemini:web, plugins) with supported models and reasoning efforts."
         ),
-        "inputSchema": {
-            "type": "object",
-            "properties": {},
-            "additionalProperties": False,
-        },
+        "annotations": MCP_READS,
+        "inputSchema": MCP_NO_INPUT,
     },
     {
         "name": "start",
         "description": (
             "Start a new agent session on a target with a task prompt. "
-            "Returns the created session id (sid) and initial output."
+            "Returns the session id (sid) at once, not the answer: call wait, then show. "
+            "Fields that the target does not use are listed in ignored. "
+            "If it says concurrency limit, too many sessions are open, and finished "
+            "ones count too unless they are of a CLI: stop those that you started "
+            "and no longer need."
         ),
+        "annotations": MCP_ACTS,
         "inputSchema": {
             "type": "object",
             "properties": {
                 "target": {
                     "type": "string",
-                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web).",
+                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web, <plugin>:...). <node>/<target> runs on another machine.",
                 },
                 "text": {
                     "type": "string",
@@ -3477,7 +3493,7 @@ MCP_TOOLS = [
                 },
                 "folder": {
                     "type": "string",
-                    "description": "Optional working directory path on the host.",
+                    "description": "Optional folder to work in, on the machine of the target: an absolute path, or one that begins with ~. Without it, ACP and CLI agents work in a folder of paihuo and do not see the project of the user.",
                 },
                 "model": {
                     "type": "string",
@@ -3510,8 +3526,11 @@ MCP_TOOLS = [
             "If attention is input-required, the agent asks something: "
             "read it with show and answer with send. "
             "Any other attention means that the session waits for the user in "
-            "Vibe Island: tell the user instead of only waiting again."
+            "Vibe Island: tell the user instead of only waiting again. "
+            "With run, a session with an error could not be asked: if the error "
+            "stays, tell the user. After node is gone it never finishes."
         ),
+        "annotations": MCP_READS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3536,8 +3555,12 @@ MCP_TOOLS = [
     {
         "name": "show",
         "description": (
-            "Read output/transcript of a session, or extract its final RESULT: conclusion line."
+            "Read output/transcript of a session, or extract its final RESULT: conclusion line. "
+            "ACP, A2A and plugin sessions have only their latest turn. "
+            "At most %d characters come at once: if truncated or markdown_truncated is "
+            "true, read what comes before with offset." % MAX_CHARS
         ),
+        "annotations": MCP_READS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3547,12 +3570,14 @@ MCP_TOOLS = [
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Optional max number of output items to return (0 returns none).",
+                    "description": "Optional max number of output items to return (0 returns none). "
+                    "The default is %d, except for Vibe Island sessions."
+                    % SHOW_DEFAULT_LIMIT,
                     "minimum": 0,
                 },
                 "offset": {
                     "type": "integer",
-                    "description": "Optional offset from the latest item (default 0).",
+                    "description": "How many of the newest items to skip (default 0).",
                     "minimum": 0,
                 },
                 "extract": {
@@ -3570,8 +3595,10 @@ MCP_TOOLS = [
         "description": (
             "Send another message to a session: continue the conversation after its turn, "
             "or answer the question of an A2A agent. Then call wait again. "
+            "Read the last answer with show first: the new turn may replace it. "
             "CLI sessions, and those of some plugins, take no further messages."
         ),
+        "annotations": MCP_ACTS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3598,17 +3625,174 @@ MCP_TOOLS = [
             "Stop what a session is doing and end it. ACP, CLI and A2A sessions "
             "cannot be continued afterwards."
         ),
+        "annotations": MCP_ACTS,
+        "inputSchema": MCP_SID_INPUT,
+    },
+    {
+        "name": "archive",
+        "description": (
+            "End a session if it is still running, and hide it from sessions. "
+            "Its log stays, so show can still read it, but send cannot continue it; "
+            "a Vibe Island session is archived by Vibe Island itself."
+        ),
+        "annotations": MCP_ACTS,
+        "inputSchema": MCP_SID_INPUT,
+    },
+    {
+        "name": "resume",
+        "description": (
+            "Resume a Vibe Island session. Sessions of any other kind are "
+            "refused: continue them with send, or start a new one."
+        ),
+        "annotations": MCP_ACTS,
+        "inputSchema": MCP_SID_INPUT,
+    },
+    {
+        "name": "restart",
+        "description": (
+            "Restart a Vibe Island session. Sessions of any other kind are "
+            "refused: continue them with send, or start a new one."
+        ),
+        "annotations": MCP_ACTS,
+        "inputSchema": MCP_SID_INPUT,
+    },
+    {
+        "name": "sessions",
+        "description": (
+            "List all sessions that are not archived, newest first, with activity, "
+            "attention and result. It has finished ones too, until they are archived, "
+            "so it can be long: if you know the sid, use wait or show. Sessions of "
+            "other machines follow and have node: to start there again, the target is "
+            "<node>/<target>, because target alone means this machine."
+        ),
+        "annotations": MCP_READS,
+        "inputSchema": MCP_NO_INPUT,
+    },
+    {
+        "name": "pending",
+        "description": (
+            "List only the sessions whose attention is not empty. If it is "
+            "input-required, read the question with show and answer with send; "
+            "any other attention is for the user in Vibe Island, so tell the user. "
+            "An agent that only ends its answer with a question is not listed: its "
+            "activity in sessions is waiting_for_input, as after every finished turn."
+        ),
+        "annotations": MCP_READS,
+        "inputSchema": MCP_NO_INPUT,
+    },
+    {
+        "name": "usage",
+        "description": (
+            "Get the usage information of Vibe Island, "
+            "which has to be installed on the paihuo host. "
+            "If truncated is true, the end is missing."
+        ),
+        "annotations": MCP_READS,
+        "inputSchema": MCP_NO_INPUT,
+    },
+    {
+        "name": "earlier",
+        "description": (
+            "Get earlier entries from Vibe Island, "
+            "which has to be installed on the paihuo host. "
+            "For current sessions use sessions. "
+            "If truncated is true, the end is missing: use a smaller limit."
+        ),
+        "annotations": MCP_READS,
         "inputSchema": {
             "type": "object",
             "properties": {
-                "sid": {
-                    "type": "string",
-                    "description": "Session id.",
+                "limit": {
+                    "type": "integer",
+                    "description": "Max number of entries (1-%d, default %d)."
+                    % (EARLIER_MAX, EARLIER_DEFAULT),
+                    "minimum": 1,
+                    "maximum": EARLIER_MAX,
                 },
             },
-            "required": ["sid"],
             "additionalProperties": False,
         },
+    },
+    {
+        "name": "find",
+        "description": (
+            "Search in Vibe Island, which has to be installed on the paihuo host. "
+            "It may take as long as timeout: "
+            "keep that below the limit of your client for one tool call. "
+            "If Vibe Island hangs, it takes 60 seconds or more. "
+            "If truncated is true, the end is missing."
+        ),
+        "annotations": MCP_READS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "q": {
+                    "type": "string",
+                    "description": "What to search for.",
+                },
+                "timeout": {
+                    "type": "integer",
+                    "description": "Max seconds to search (1-%d, default %d)."
+                    % (WAIT_MAX_SEC, FIND_DEFAULT_SEC),
+                    "minimum": 1,
+                    "maximum": WAIT_MAX_SEC,
+                },
+            },
+            "required": ["q"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "tasks",
+        "description": (
+            "List the tasks of Vibe Island, "
+            "which has to be installed on the paihuo host. "
+            "For what you began with start, use sessions, wait or show. "
+            "If truncated is true, the end is missing."
+        ),
+        "annotations": MCP_READS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pending": {
+                    "type": "boolean",
+                    "description": "If true, only pending tasks.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "inbox",
+        "description": (
+            "Read the inbox of Vibe Island, "
+            "which has to be installed on the paihuo host. "
+            "For sessions that wait for somebody, use pending. "
+            "If truncated is true, the end is missing: use a smaller limit."
+        ),
+        "annotations": MCP_READS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {
+                    "type": "integer",
+                    "description": "Optional max number of entries.",
+                    "minimum": 0,
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "health",
+        "description": (
+            "Check paihuo itself: its version, the number of targets of each kind, "
+            "and whether Vibe Island is ok, missing (not installed) or in error. "
+            "What it says about Vibe Island may be up to a minute old; targets asks "
+            "Vibe Island at once and gives the names of the targets."
+        ),
+        "annotations": MCP_READS,
+        "inputSchema": MCP_NO_INPUT,
     },
 ]
 
@@ -3624,7 +3808,9 @@ def map_strings(value, func):
     return value
 
 
-def _parse_int_arg(value, name, min_val=None, max_val=None):
+def _parse_int_arg(value, name, default, min_val, max_val=None):
+    if value is None or value == "":
+        return default, None
     if isinstance(value, bool):
         return None, "%s must be an integer" % name
     if isinstance(value, int):
@@ -3633,7 +3819,7 @@ def _parse_int_arg(value, name, min_val=None, max_val=None):
         num = int(value.strip())
     else:
         return None, "%s must be an integer" % name
-    if min_val is not None and num < min_val:
+    if num < min_val:
         return None, "%s must be >= %d" % (name, min_val)
     if max_val is not None and num > max_val:
         num = max_val
@@ -4052,6 +4238,68 @@ def exec_stop(body, hop=False):
     return exec_island(["stop", sid])
 
 
+def exec_archive(body, hop=False):
+    sid = body.get("sid")
+    if not isinstance(sid, str) or not sid.strip():
+        return 400, {"error": "sid required"}
+    sid = sid.strip()
+    answer = post_to_node("/archive", sid, hop) or local_sid_error(sid)
+    return answer or archive_local(sid) or exec_island(["archive", sid])
+
+
+def exec_resume(command, body, hop=False):
+    """`command` is resume or restart. Only Island can do that."""
+    sid = body.get("sid")
+    if not isinstance(sid, str) or not sid.strip():
+        return 400, {"error": "sid required"}
+    sid = sid.strip()
+    answer = post_to_node("/" + command, sid, hop) or local_sid_error(sid)
+    if answer:
+        return answer
+    for kind, resolve in (
+        ("acp", resolve_acp_sid),
+        ("cli", resolve_cli_sid),
+        ("a2a", resolve_a2a_sid),
+        ("grokbot", resolve_grokbot_sid),
+        ("gemini", resolve_gemini_sid),
+    ):
+        if resolve(sid):
+            return 400, {"error": kind + " session cannot resume or restart"}
+    return exec_island([command, sid])
+
+
+def exec_earlier(limit):
+    limit, err = _parse_int_arg(limit, "limit", EARLIER_DEFAULT, 1, EARLIER_MAX)
+    if err:
+        return 400, {"error": err}
+    return exec_island(["earlier", "--limit", str(limit)])
+
+
+def exec_find(query, timeout):
+    if not isinstance(query, str) or not query.strip():
+        return 400, {"error": "q required"}
+    timeout_s, err = _parse_int_arg(
+        timeout, "timeout", FIND_DEFAULT_SEC, 1, WAIT_MAX_SEC
+    )
+    if err:
+        return 400, {"error": err}
+    args = ["find", query, "--timeout", str(timeout_s)]
+    return exec_island(args, timeout=max(TIMEOUT_SEC, timeout_s + 5))
+
+
+def exec_tasks(pending):
+    return exec_island(["tasks"] + (["--pending"] if truthy(pending) else []))
+
+
+def exec_inbox(limit):
+    number, err = _parse_int_arg(limit, "limit", None, 0)
+    if err:
+        return 400, {"error": err}
+    # Without a maximum of our own, Island gets the number as it was written.
+    args = [] if number is None else ["--limit", str(limit).strip()]
+    return exec_island(["inbox"] + args)
+
+
 def _mcp_error(req_id, code, message, data=None):
     err = {"code": code, "message": message}
     if data is not None:
@@ -4092,9 +4340,14 @@ def _mcp_call_tool(name, arguments, hop):
     if not isinstance(arguments, dict):
         return None, (-32602, "arguments must be an object")
 
-    if name == "targets":
-        status, payload = exec_targets(hop)
-        # The exit code is that of Island; our own targets are there anyway.
+    if name in ("targets", "sessions", "pending"):
+        lists = {
+            "targets": exec_targets,
+            "sessions": exec_sessions,
+            "pending": exec_pending,
+        }
+        status, payload = lists[name](hop)
+        # The exit code is that of Island; our own rows are there anyway.
         result = _mcp_tool_result(
             status, payload, unwrap_stdout=True, check_exit=False
         )
@@ -4111,15 +4364,11 @@ def _mcp_call_tool(name, arguments, hop):
         run = run.strip() if isinstance(run, str) else ""
         if not sid and not run:
             return _mcp_tool_result(400, {"error": "sid or run required"}), None
-        timeout_raw = arguments.get("timeout")
-        if timeout_raw is None or timeout_raw == "":
-            timeout_s = MCP_WAIT_DEFAULT_SEC
-        else:
-            timeout_s, err = _parse_int_arg(
-                timeout_raw, "timeout", min_val=1, max_val=WAIT_MAX_SEC
-            )
-            if err:
-                return _mcp_tool_result(400, {"error": err}), None
+        timeout_s, err = _parse_int_arg(
+            arguments.get("timeout"), "timeout", MCP_WAIT_DEFAULT_SEC, 1, WAIT_MAX_SEC
+        )
+        if err:
+            return _mcp_tool_result(400, {"error": err}), None
         if run:
             status, payload = exec_wait_run(run, timeout_s, hop)
         else:
@@ -4130,20 +4379,14 @@ def _mcp_call_tool(name, arguments, hop):
         sid = arguments.get("sid")
         if not isinstance(sid, str) or not sid.strip():
             return _mcp_tool_result(400, {"error": "sid required"}), None
-        limit_raw = arguments.get("limit")
-        offset_raw = arguments.get("offset")
         extract_raw = arguments.get("extract")
-        limit = None
-        offset = 0
         extract = ""
-        if limit_raw is not None and limit_raw != "":
-            limit, err = _parse_int_arg(limit_raw, "limit", min_val=0)
-            if err:
-                return _mcp_tool_result(400, {"error": err}), None
-        if offset_raw is not None and offset_raw != "":
-            offset, err = _parse_int_arg(offset_raw, "offset", min_val=0)
-            if err:
-                return _mcp_tool_result(400, {"error": err}), None
+        limit, err = _parse_int_arg(arguments.get("limit"), "limit", None, 0)
+        if err:
+            return _mcp_tool_result(400, {"error": err}), None
+        offset, err = _parse_int_arg(arguments.get("offset"), "offset", 0, 0)
+        if err:
+            return _mcp_tool_result(400, {"error": err}), None
         if extract_raw is not None:
             if not isinstance(extract_raw, str):
                 return _mcp_tool_result(400, {"error": "extract must be result"}), None
@@ -4159,7 +4402,25 @@ def _mcp_call_tool(name, arguments, hop):
         status, payload = exec_stop(arguments, hop)
         return _mcp_tool_result(status, payload), None
 
-    return None, (-32602, "Unknown tool: %s" % name)
+    if name == "archive":
+        answer = exec_archive(arguments, hop)
+    elif name in ("resume", "restart"):
+        answer = exec_resume(name, arguments, hop)
+    elif name == "usage":
+        answer = exec_island(["usage"])
+    elif name == "earlier":
+        answer = exec_earlier(arguments.get("limit"))
+    elif name == "find":
+        answer = exec_find(arguments.get("q"), arguments.get("timeout"))
+    elif name == "tasks":
+        answer = exec_tasks(arguments.get("pending"))
+    elif name == "inbox":
+        answer = exec_inbox(arguments.get("limit"))
+    elif name == "health":
+        answer = 200, health_payload()
+    else:
+        return None, (-32602, "Unknown tool: %s" % name)
+    return _mcp_tool_result(*answer, unwrap_stdout=True), None
 
 
 def handle_mcp_message(msg, hop=False):
@@ -6651,6 +6912,10 @@ def ask_node(
     `connect` is how much of the time may go into the connection.
     """
     deadline = time.monotonic() + limit
+    try:
+        body = None if body is None else json_bytes(body)
+    except RecursionError:  # Python can read somewhat deeper JSON than it can write.
+        raise NodeError(400, "invalid json")
     key = None
     try:
         key = remote_token(node)
@@ -6659,7 +6924,6 @@ def ask_node(
         reason = without_token(str(exc), key)
         raise NodeError(502, "node unreachable", node, reason, exc.again)
     path = urlsplit(node["url"]).path.rstrip("/") + path
-    body = None if body is None else json_bytes(body)
     headers = remote_headers(key, body, {HOP_HEADER: "1"})
     most = REMOTE_ANSWER_MAX
     try:
@@ -6954,10 +7218,6 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("JSON object required")
         return clean_strings(data)
 
-    def _island_response(self, args, timeout=TIMEOUT_SEC):
-        status, payload = exec_island(args, timeout)
-        self._send_json(status, payload)
-
     def _from_node(self):
         """Whether another paihuo asks. It gets only what is on this machine."""
         return self.headers.get(HOP_HEADER) is not None
@@ -6969,13 +7229,6 @@ class Handler(BaseHTTPRequestHandler):
             return False
         self._send_json(*problem)
         return True
-
-    def _sent_to_node(self, path, sid, fields=None, not_sure=""):
-        """Let the node of a session answer. False if the session is on this machine."""
-        answer = post_to_node(path, sid, self._from_node(), fields, not_sure)
-        if answer:
-            self._send_json(*answer)
-        return bool(answer)
 
     def _show_extract_result(self, sid):
         status, payload = exec_show_extract_result(sid)
@@ -7211,45 +7464,16 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(*exec_pending(self._from_node()))
             return
         if path == "/usage":
-            self._island_response(["usage"])
+            self._send_json(*exec_island(["usage"]))
             return
         if path == "/earlier":
-            limit_raw = (qs.get("limit") or [""])[0].strip()
-            if not limit_raw:
-                limit = 20
-            elif not is_uint(limit_raw):
-                self._send_json(400, {"error": "limit must be an integer"})
-                return
-            else:
-                limit = int(limit_raw)
-                if limit < 1:
-                    self._send_json(400, {"error": "limit must be >= 1"})
-                    return
-                if limit > 50:
-                    limit = 50
-            self._island_response(["earlier", "--limit", str(limit)])
+            limit = (qs.get("limit") or [""])[0].strip()
+            self._send_json(*exec_earlier(limit))
             return
         if path == "/find":
             query = (qs.get("q") or [""])[0]
-            if not query.strip():
-                self._send_json(400, {"error": "q required"})
-                return
-            timeout_raw = (qs.get("timeout") or [""])[0].strip()
-            if not timeout_raw:
-                timeout_s = 30
-            elif not is_uint(timeout_raw):
-                self._send_json(400, {"error": "timeout must be an integer"})
-                return
-            else:
-                timeout_s = int(timeout_raw)
-                if timeout_s < 1:
-                    self._send_json(400, {"error": "timeout must be >= 1"})
-                    return
-                timeout_s = min(timeout_s, WAIT_MAX_SEC)
-            self._island_response(
-                ["find", query, "--timeout", str(timeout_s)],
-                timeout=max(TIMEOUT_SEC, timeout_s + 5),
-            )
+            timeout = (qs.get("timeout") or [""])[0].strip()
+            self._send_json(*exec_find(query, timeout))
             return
         if path == "/wait":
             sid = (qs.get("sid") or [""])[0].strip()
@@ -7313,21 +7537,12 @@ class Handler(BaseHTTPRequestHandler):
             self._show_response(sid, limit, offset)
             return
         if path == "/tasks":
-            args = ["tasks"]
-            pending = (qs.get("pending") or [""])[0].strip()
-            if truthy(pending):
-                args.append("--pending")
-            self._island_response(args)
+            pending = (qs.get("pending") or [""])[0]
+            self._send_json(*exec_tasks(pending))
             return
         if path == "/inbox":
-            args = ["inbox"]
             limit = (qs.get("limit") or [""])[0].strip()
-            if limit:
-                if not is_uint(limit):
-                    self._send_json(400, {"error": "limit must be an integer"})
-                    return
-                args.extend(["--limit", limit])
-            self._island_response(args)
+            self._send_json(*exec_inbox(limit))
             return
 
         self._send_json(404, {"error": "not found"})
@@ -7351,7 +7566,7 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json()
-        except (ValueError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             self._send_json(400, {"error": "invalid json"})
             return
 
@@ -7366,20 +7581,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/archive":
-            sid = body.get("sid")
-            if not isinstance(sid, str) or not sid.strip():
-                self._send_json(400, {"error": "sid required"})
-                return
-            if self._sent_to_node(path, sid.strip()):
-                return
-            if self._bad_local_sid(sid.strip()):
-                return
-            local_result = archive_local(sid.strip())
-            if local_result is not None:
-                status, payload = local_result
-                self._send_json(status, payload)
-                return
-            self._island_response(["archive", sid.strip()])
+            self._send_json(*exec_archive(body, self._from_node()))
             return
 
         if path == "/stop":
@@ -7388,31 +7590,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path in ("/resume", "/restart"):
-            sid = body.get("sid")
-            if not isinstance(sid, str) or not sid.strip():
-                self._send_json(400, {"error": "sid required"})
-                return
-            sid = sid.strip()
-            if self._sent_to_node(path, sid):
-                return
-            if self._bad_local_sid(sid):
-                return
-            if resolve_acp_sid(sid):
-                self._send_json(400, {"error": "acp session cannot resume or restart"})
-                return
-            elif resolve_cli_sid(sid):
-                self._send_json(400, {"error": "cli session cannot resume or restart"})
-                return
-            elif resolve_a2a_sid(sid):
-                self._send_json(400, {"error": "a2a session cannot resume or restart"})
-                return
-            elif resolve_grokbot_sid(sid):
-                self._send_json(400, {"error": "grokbot session cannot resume or restart"})
-                return
-            elif resolve_gemini_sid(sid):
-                self._send_json(400, {"error": "gemini session cannot resume or restart"})
-                return
-            self._island_response([path[1:], sid])
+            self._send_json(*exec_resume(path[1:], body, self._from_node()))
             return
 
         self._send_json(404, {"error": "not found"})

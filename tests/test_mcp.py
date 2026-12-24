@@ -191,8 +191,9 @@ class McpTest(McpCalls, ServerCase):
             {"jsonrpc": "2.0", "id": 4, "method": "tools/list"}, path="/mcp/"
         )
         tools = payload["result"]["tools"]
-        names = ["targets", "start", "wait", "show", "send", "stop"]
-        self.assertEqual([t["name"] for t in tools], names)
+        names = "targets start wait show send stop archive resume restart sessions"
+        names += " pending usage earlier find tasks inbox health"
+        self.assertEqual([t["name"] for t in tools], names.split())
         show_schema = next(t for t in tools if t["name"] == "show")["inputSchema"]
         self.assertEqual(show_schema["properties"]["limit"]["minimum"], 0)
 
@@ -505,6 +506,8 @@ class McpQuestionTest(McpCalls, RemoteCase):
         self.assertEqual((found["found"], found["attention"]), (False, asks))
         shown = self.tool_ok("show", {"sid": sid})
         self.assertEqual((shown["markdown"], shown["attention"]), ("Which branch?", asks))
+        [row] = self.tool_ok("pending")["sessions"]
+        self.assertEqual((row["sid"], row["attention"]), (sid, asks))
 
         self.tool_ok("send", {"sid": sid, "text": "main"})
         waited = self.tool_ok("wait", {"sid": sid, "timeout": 10})

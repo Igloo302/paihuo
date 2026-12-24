@@ -207,6 +207,26 @@ class RequestTest(StubCase):
             self.assertEqual(answer, (400, {"error": "run must be a string"}))
         self.assertEqual(stub.seen, [])
 
+    def test_a_value_that_is_too_deep_to_pass_on(self):
+        """It can be read here, but not written again for the node."""
+        self.box()
+        key = {"Authorization": "Bearer " + self.mac.key}
+        seen = set()
+        # The limit is near 1000 in old versions of Python and far higher in new ones.
+        for depth in list(range(950, 1000)) + [60000, 70000, 90000, 130000]:
+            deep = b'{"a":' * depth + b"1" + b"}" * depth
+            for path, fields in (
+                ("/start", b'"target": "box/cli:stub", "folder": '),
+                ("/send", b'"sid": "box/cli-1", "steer": '),
+            ):
+                raw = b'{"text": "x", ' + fields + deep + b"}"
+                status, answer = self.mac.raw("POST", path, raw, key)
+                seen.add((path, status))
+                if status == 400:
+                    self.assertEqual(json.loads(answer), {"error": "invalid json"})
+        good_and_bad = {("/start", 200), ("/send", 404), ("/start", 400), ("/send", 400)}
+        self.assertEqual(seen, good_and_bad)
+
     def test_a_start_that_gave_no_session(self):
         stub = self.box()
         output = {"exit_code": 1, "stdout": "", "stderr": "no such agent"}

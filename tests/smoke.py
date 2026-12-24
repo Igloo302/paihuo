@@ -164,8 +164,10 @@ def run(proc, folder, base):
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
     )
     tool_names = [t.get("name") for t in ((reply or {}).get("result") or {}).get("tools") or []]
-    ok = status == 200 and tool_names == ["targets", "start", "wait", "show", "send", "stop"]
-    check("/mcp lists the six tools", ok, (status, reply))
+    names = "targets start wait show send stop archive resume restart sessions pending"
+    names += " usage earlier find tasks inbox health"
+    ok = status == 200 and tool_names == names.split()
+    check("/mcp lists the 17 tools", ok, (status, reply))
 
 
 def stop(proc):
