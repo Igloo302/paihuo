@@ -60,6 +60,41 @@ An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails a
 
 ## 安装 / Install
 
+### 一键安装 / Quick Install
+
+普通用户只需一条命令，自动安装到 `~/.paihuo`、生成密钥和配置、启动本机服务并验证健康（默认端口 `8977`；重复运行不会覆盖已有密钥和配置）：
+
+For most users, one command installs paihuo into `~/.paihuo`, creates the key and configs, starts the local service, and verifies health (default port `8977`; re-running preserves existing keys and configs):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash
+```
+
+如果已经克隆了仓库，也可以在仓库目录直接运行；换端口时加上 `PAIHUO_PORT`：
+
+If you already cloned the repository, run `bash install.sh` directly; pass `PAIHUO_PORT` to use another port:
+
+```bash
+bash install.sh
+curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | PAIHUO_PORT=8978 bash
+```
+
+安装完成后可以直接使用 `paihuo` 命令（若当前终端提示找不到命令，新开一个终端或按安装输出执行 `source`）：
+
+After installation, use the `paihuo` command (open a new terminal or run the printed `source` line if your shell has not picked up `~/.local/bin` yet):
+
+| 命令 / Command | 说明 / Notes |
+| --- | --- |
+| `paihuo status` | 查看运行状态与已就绪目标 / show running status and ready targets |
+| `paihuo doctor` | 逐项检查环境、配置、权限和服务健康 / check environment, configs, permissions, and health |
+| `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
+| `paihuo logs` | 查看最近日志（`--stdout` 看标准输出） / show recent logs |
+| `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） / show masked key and usage (`--raw` prints full key) |
+| `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
+| `paihuo uninstall` | 卸载服务和命令入口（加 `--purge` 一并删除数据目录） / remove service and wrapper (`--purge` deletes data) |
+
+### 手动安装 / Manual Install
+
 ```bash
 git clone <this-repo> paihuo
 cd paihuo
