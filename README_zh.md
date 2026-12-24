@@ -49,7 +49,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | 层级 | 目标 | 协议与机制 | 说明 |
 | --- | --- | --- | --- |
 | 核心 / 标准协议层 | `cli:<name>` | 每轮 argv 启动（无 shell） | `cli-targets.json`；默认超时 600s，最多 4 路并发，部分目标支持 `resume` 续话（如 `claude`、`codex`） |
-| 核心 / 标准协议层 | `acp:<name>` | stdio JSON-RPC (ACP v1) | `acp-targets.json`；多轮会话，最多 4 路并发，空闲 15 分钟回收 |
+| 核心 / 标准协议层 | `acp:<name>` | stdio JSON-RPC (ACP v1) | `acp-targets.json`；多轮会话，最多 4 路并发，空闲 15 分钟结束；agent 支持时，之后还能接着 `/send` |
 | 核心 / 标准协议层 | `a2a:<name>` | HTTP(S) JSON-RPC (A2A 1.0 / 0.3) | `a2a-targets.json`；同时支持作为 A2A 服务端（`/a2a/<target>/`）暴露 ACP/CLI 目标 |
 | 核心 / 标准协议层 | `<plugin>:<target>` | stdio JSON-RPC (ACP v1 子集) | `plugins.json` + `plugins/<name>/`；免改内核接入新目标，见 [docs/plugins.md](docs/plugins.md) |
 | 核心 / 标准协议层 | `<node>/<target>` | HTTP(S) 单跳转发 | `nodes.json`；跨机调用其他 paihuo 实例，禁止二跳防环 |

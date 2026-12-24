@@ -111,17 +111,29 @@ ACP_IDLE_TTL_SEC = 15 * 60
 REAP_EVERY_SEC = 15
 ACP_MAX_CONCURRENT = 4
 ACP_INIT_TIMEOUT_SEC = 30
+ACP_REOPEN_SEC = 45  # With the start before it still less than NODE_CALL_SEC.
+ACP_REPLAY_QUIET_SEC = 0.3
+ACP_LEAVE_SEC = 10
 ACP_CANCEL_WAIT_SEC = 3
 ACP_WRITE_SEC = 30
 ACP_STDERR_MAX = 2_000_000
 ACP_STDERR_TAIL = 2000
 ACP_AUTH_REQUIRED = -32000
+ACP_NOT_FOUND = -32002
+ACP_NO_METHOD = -32601
+# After these answers to resume or load, another try cannot help. -32602 is a bad
+# parameter: some agents say that of a session that they do not have.
+ACP_LOST = (ACP_NOT_FOUND, ACP_NO_METHOD, -32602)
 ACP_CUT_SHORT = ("refusal", "max_tokens", "max_turn_requests")
 ACP_LIVE = {}
 ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
 STOPPING = threading.Event()
 FAIL_STOPPED = "FAIL stopped"
+SESSION_STAYS = "the conversation stays: send continues it"
+RUNS_ON = (
+    "the command still runs since before paihuo restarted; it cannot be stopped here"
+)
 
 
 def resolve_acp_exec_path(value, folder=None):
@@ -1188,6 +1200,8 @@ def change_entry(data, sid, fields):
     entry = data["sessions"].get(sid)
     # A session stopped while it was still starting was never recorded.
     if isinstance(entry, dict):
+        if fields.get("reopened", math.inf) < entry.get("reopened", 0):
+            return entry  # The late end of a process: the session has a new one.
         entry.update(fields)
         if "activity" in fields:
             track_a2a_turn(sid, entry)
@@ -1352,6 +1366,20 @@ class AcpError(RuntimeError):
         RuntimeError.__init__(self, text)
 
 
+def acp_ways(info):
+    """How an agent can open an old session, as it says in its first answer."""
+    can = info.get("agentCapabilities")
+    can = can if isinstance(can, dict) else {}
+    more = can.get("sessionCapabilities")
+    ways = []
+    # An object means yes, even an empty one.
+    if isinstance(more, dict) and more.get("resume") not in (None, False):
+        ways.append("resume")
+    if can.get("loadSession") is True:
+        ways.append("load")
+    return ways
+
+
 class AcpClient(object):
     stderr_keep = ACP_STDERR_TAIL
 
@@ -1362,9 +1390,16 @@ class AcpClient(object):
         self.permission = target["permission"]
         self.proc = None
         self.acp_session_id = None
+        self.ways = []  # Not empty if the session can go on with another process.
+        self.reopened = 0  # How many processes the session had before this one.
+        self.opening = False  # It opens an old session, and no turn has begun.
+        self.deaf = False  # What the agent says now is not of the running turn.
+        self.gone = threading.Event()  # Another process may open the session.
         self.activity = "processing"
         self.expired = False
         self.yields = False  # Started through A2A: see close_for_new_work().
+        self.leaving = False  # New work has its slot already.
+        self.lost = False  # The agent has said that it cannot open the session.
         self.cancelled = False
         self.closed = False
         self.stop_fields = None
@@ -1399,6 +1434,8 @@ class AcpClient(object):
         fd = os.open(
             acp_stderr_path(self.sid), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
         )
+        # The agent inherits the lock and keeps it if paihuo dies before it.
+        fcntl.flock(fd, fcntl.LOCK_EX)
         self.stderr_fh = os.fdopen(fd, "ab")
         cmd = [self.target["cmd"]] + list(self.target["args"])
         env = child_env()
@@ -1415,6 +1452,7 @@ class AcpClient(object):
                 cwd=self.cwd,
                 env=env,
                 start_new_session=True,
+                pass_fds=(fd,),
                 bufsize=0,
             )
         os.set_blocking(self.proc.stdin.fileno(), False)
@@ -1424,8 +1462,8 @@ class AcpClient(object):
         self.err_reader.start()
 
     def _read_stderr(self):
-        written = 0
         try:
+            written = self.stderr_fh.tell()  # An earlier process may have written too.
             while True:
                 chunk = self.proc.stderr.read(4096)
                 if not chunk:
@@ -1493,9 +1531,21 @@ class AcpClient(object):
                 pass
         self.kill()
         try:
-            settle_entry(self.sid, process_exit_code=self.exit_code)
+            settle_entry(self.sid, **self._own(process_exit_code=self.exit_code))
         finally:
-            drop_live_acp(self.sid)
+            drop_live_acp(self)
+
+    def leave(self):
+        """Wait until the session is free for a new process. False if it is not."""
+        if self._exited() and self.close_for_new_work():
+            self.retire()  # A child of it holds the output open.
+        if not self.closed and not self._exited():
+            return False
+        return self.gone.wait(ACP_LEAVE_SEC)
+
+    def _own(self, **fields):
+        """Fields for the entry that count only while no later process has it."""
+        return dict(fields, reopened=self.reopened) if self.ways else fields
 
     def _dispatch(self, msg):
         method = msg.get("method")
@@ -1514,7 +1564,7 @@ class AcpClient(object):
                 waiter["event"].set()
 
     def _handle_notification(self, msg):
-        if msg.get("method") != "session/update":
+        if msg.get("method") != "session/update" or self.deaf:
             return
         params = msg.get("params")
         if not isinstance(params, dict):
@@ -1582,7 +1632,7 @@ class AcpClient(object):
         msg_id = msg.get("id")
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         if method == "session/request_permission":
-            if self.cancelled:
+            if self.cancelled or self.deaf:
                 result = {"outcome": {"outcome": "cancelled"}}
             else:
                 option_id = pick_permission_option(
@@ -1681,7 +1731,8 @@ class AcpClient(object):
     def notify(self, method, params, timeout=None):
         self._send({"jsonrpc": "2.0", "method": method, "params": params}, timeout)
 
-    def initialize_and_new(self):
+    def initialize(self):
+        """The first call. Returns what every call that opens a session needs."""
         info = self.request(
             "initialize",
             {
@@ -1700,14 +1751,47 @@ class AcpClient(object):
             raise RuntimeError("agent wants ACP protocol version %s, not 1" % version)
         if isinstance(info.get("authMethods"), list):
             self.auth_methods = info["authMethods"]
+        if self.target.get("multi_turn") is not False:
+            self.ways = acp_ways(info)
         params = {"cwd": self.cwd, "mcpServers": []}
         if "meta" in self.target:
             params["_meta"] = self.target["meta"]
+        return params
+
+    def initialize_and_new(self):
+        params = self.initialize()
         result = self.request("session/new", params, ACP_INIT_TIMEOUT_SEC)
         if not isinstance(result, dict) or not isinstance(result.get("sessionId"), str):
             raise RuntimeError("session/new missing sessionId")
         self.acp_session_id = result.get("sessionId")
         self.began = time.monotonic()  # The first turn follows at once.
+
+    def initialize_and_reopen(self, session, deadline):
+        """Open the session that an earlier process had.
+
+        session/load sends the whole conversation again. That is not for the log
+        of the next turn, so the client is deaf until the prompt goes out.
+        """
+        params = dict(self.initialize(), sessionId=session)
+        deadline = min(deadline, time.monotonic() + ACP_REOPEN_SEC)
+        problem = AcpError({"code": ACP_NOT_FOUND, "message": "it opens none"})
+        for way in self.ways:
+            try:
+                left = deadline - time.monotonic()
+                self.request("session/" + way, params, left)
+                # Some agents answer first and send the old conversation after it.
+                while time.monotonic() - self.last_rx < ACP_REPLAY_QUIET_SEC:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("session/%s does not come to an end" % way)
+                    time.sleep(0.05)
+                self.acp_session_id = session
+                return
+            except AcpError as exc:
+                problem = exc
+                if exc.code != ACP_NO_METHOD:
+                    break
+        self.lost = problem.code in ACP_LOST
+        raise problem
 
     def state(self):
         with self.lock:
@@ -1727,13 +1811,15 @@ class AcpClient(object):
         A2A, else 1.
         """
         with self.lock:
-            if self.closed or self.activity == "processing":
+            if self.closed or (self.activity == "processing" and not self.opening):
                 return 0
             previous = self.activity, self.duration
             self.activity = "processing"
             self.began = self.last_active = time.monotonic()
             self.duration = None
-            self.turn_done = threading.Event()
+            if not self.opening:  # Else somebody may know the event already.
+                self.turn_done = threading.Event()
+            self.opening = False
             self.turn_bytes = 0
             self.turn_truncated = False
             self.half_pair = ""
@@ -1749,13 +1835,14 @@ class AcpClient(object):
                 pass
             entry = update_registry_session(
                 self.sid,
-                {
-                    "activity": "processing",
-                    "expired": False,
-                    "result": "",
-                    "settled": False,
-                    "duration_sec": None,
-                },
+                self._own(
+                    activity="processing",
+                    expired=False,
+                    result="",
+                    settled=False,
+                    duration_sec=None,
+                    process_exit_code=None,
+                ),
             )
         except OSError:
             with self.lock:
@@ -1807,7 +1894,7 @@ class AcpClient(object):
             sys.stderr.write("cannot record %s: %s\n" % (self.sid, exc))
         finally:
             if over:
-                drop_live_acp(self.sid)
+                drop_live_acp(self)
             with self.lock:
                 # Without its output it takes no more turns, so /send must not
                 # clear the result while retire() waits for it to exit.
@@ -1822,6 +1909,7 @@ class AcpClient(object):
             duration_sec=self.duration,
             process_exit_code=self.exit_code,
         )
+        fields = self._own(**fields)
         if "result" in fields:
             result = conclusion(self.sid, fields)
             self.result = fields["result"] = result and clean_text(result)
@@ -1882,6 +1970,9 @@ class AcpClient(object):
         self.last_rx = time.monotonic()
         start = time.monotonic()
         limit = self.target["timeout"]
+        with self.lock:
+            # After a /stop the log may already be that of another process.
+            self.deaf = self.deaf and self.closed
         try:
             self._send(
                 {
@@ -1946,12 +2037,15 @@ class AcpClient(object):
             self.closed = True
         if self.proc is not None:
             kill_process_group(self.proc)
-        if self.stderr_fh:
+        with self.lock:  # Two threads may be here at once.
+            stderr_fh, self.stderr_fh = self.stderr_fh, None
+        if stderr_fh:
             try:
-                self.stderr_fh.close()
+                # A program that the agent has left behind may have the lock too.
+                fcntl.flock(stderr_fh, fcntl.LOCK_UN)
+                stderr_fh.close()
             except OSError:
                 pass
-        self.stderr_fh = None
         # The process is dead, so a blocked write has failed and freed the lock.
         if self.proc is not None and self.write_lock.acquire(timeout=1):
             try:
@@ -1973,14 +2067,20 @@ class AcpClient(object):
                 if turn is not self.turn_done or self.duration is not None:
                     return False
             self.closed = True
+            opening = self.opening
             busy = self.activity == "processing"
-            if self.stop_fields is None:
+            if self.stop_fields is None and not opening:
                 failed = self.activity == "failed" or (busy and reason)
                 activity = "failed" if failed else "done"
                 self.stop_fields = {"activity": activity, "expired": True}
                 if busy:
                     result = "FAIL " + reason if reason else FAIL_STOPPED
                     self.stop_fields["result"] = result
+        if opening:
+            # No turn has begun, so the entry stays as the last one left it.
+            self.kill()
+            self.gone.wait(ACP_CANCEL_WAIT_SEC)  # /send notices it at once.
+            return True
         if busy:
             self._cancel()
         self.kill()
@@ -1990,7 +2090,7 @@ class AcpClient(object):
         try:
             update_registry_session(self.sid, self._outcome(self.stop_fields))
         finally:
-            drop_live_acp(self.sid)
+            drop_live_acp(self)
             with self.lock:
                 self.activity = self.stop_fields["activity"]
         return True
@@ -1999,11 +2099,12 @@ class AcpClient(object):
         """Close the session to new turns if new work may take its slot.
 
         A2A has no way to end a conversation, so one that was started there
-        gives way as soon as its turn is over.
+        gives way as soon as its turn is over. So does one that can be opened
+        again: it loses nothing.
         """
         with self.lock:
             spare = self.activity == "failed" or (
-                self.yields and self.activity != "processing"
+                (self.yields or self.ways) and self.activity != "processing"
             )
             if self.closed or not spare:
                 return False
@@ -2025,7 +2126,7 @@ def full_acp_limit(target):
 
     The caller holds ACP_LIVE_LOCK.
     """
-    live = list(ACP_LIVE.values())
+    live = [client for client in ACP_LIVE.values() if not client.leaving]
     most = target.get("concurrent")
     if most:
         own = [c for c in live if c.target.get("plugin") == target["plugin"]]
@@ -2040,19 +2141,23 @@ def admit_live_acp(client):
 
     A session whose last turn failed, or a finished one from A2A, can still be
     used, but not at the cost of new work: the one idle for longest makes room.
+    One that can be opened again comes first, because it loses nothing.
     Returns None, or the refusal.
     """
     with ACP_LIVE_LOCK:
         if STOPPING.is_set():
             return no_slot("acp")
+        if client.sid in ACP_LIVE:  # Another /send has been faster.
+            return 409, {"error": "acp turn in progress"}
         retired = None
         full = full_acp_limit(client.target)
         if full:
-            by_age = sorted(full[1], key=lambda c: c.last_active)
+            by_age = sorted(full[1], key=lambda c: (not c.ways, c.last_active))
             retired = next((c for c in by_age if c.close_for_new_work()), None)
             if retired is None:
                 return no_slot(full[0])
-            del ACP_LIVE[retired.sid]
+            # It stays in ACP_LIVE until it has ended, so nobody opens it before.
+            retired.leaving = True
         ACP_LIVE[client.sid] = client
     if retired is not None:
         try:
@@ -2074,9 +2179,14 @@ def get_live_acp(sid):
         return ACP_LIVE.get(real), real
 
 
-def drop_live_acp(sid):
+def drop_live_acp(client):
     with ACP_LIVE_LOCK:
-        ACP_LIVE.pop(sid, None)
+        # Its session may have another process by now.
+        if ACP_LIVE.get(client.sid) is client:
+            del ACP_LIVE[client.sid]
+    if client.ways:
+        client.deaf = True  # The log may soon be that of another process.
+    client.gone.set()
 
 
 def settle_entry(sid, if_idle=False, **fields):
@@ -2286,9 +2396,13 @@ def remove_old_sessions(keep_days):
         for sid, entry in sessions.items()
         if is_over(sid, entry) and last_activity(sid, entry) < oldest
     }
-    # An ACP session that is over takes no messages, but these still may.
+    # These still take messages, and so does an ACP session that can be opened again.
     kinds = ("a2a", "cli", "grokbot", "gemini")
-    idle = {sid for sid, entry in old.items() if local_kind(entry) in kinds}
+    idle = {
+        sid
+        for sid, entry in old.items()
+        if local_kind(entry) in kinds or entry.get("session")
+    }
     ready = set(old) - idle | claim_conversations(idle, oldest)
     gone = {sid for sid in ready if remove_logs(sid, old[sid])}
     gone.update(
@@ -2471,6 +2585,14 @@ def agent_folder(folder):
     return path, None
 
 
+def last_folder(entry):
+    """agent_folder() for the next turn of a session: is its folder still allowed?"""
+    folder = entry.get("folder")
+    if folder == os.path.realpath(WORKSPACE_DIR):
+        folder = None  # It is allowed, but not as a folder that somebody asks for.
+    return agent_folder(folder)
+
+
 def started(sid, run):
     payload = {
         "exit_code": 0,
@@ -2491,6 +2613,10 @@ def start_acp_session(name, text, run, folder, inbound=None):
     return open_acp_session("acp:" + name, target, text, run, folder, extra)
 
 
+def agent_failed(error, reason):
+    return 502, {"error": error, "stderr": clip(reason), "exit_code": 1, "stdout": ""}
+
+
 def open_acp_session(target_id, target, text, run, folder, extra):
     """Start an ACP agent and its first turn. `extra` goes into the registry."""
     cwd, refusal = agent_folder(folder)
@@ -2505,6 +2631,8 @@ def open_acp_session(target_id, target, text, run, folder, extra):
     try:
         client.start_process()
         client.initialize_and_new()
+        if client.ways:
+            extra = dict(extra, session=client.acp_session_id)
         record_dispatch(
             sid,
             target_id,
@@ -2525,13 +2653,8 @@ def open_acp_session(target_id, target, text, run, folder, extra):
             reason = client.describe(exc)
             client.kill()
         finally:
-            drop_live_acp(sid)  # Not earlier: the next one may need the same app.
-        return 502, {
-            "error": "acp start failed",
-            "stderr": clip(reason),
-            "exit_code": 1,
-            "stdout": "",
-        }
+            drop_live_acp(client)  # Not earlier: the next one may need the same app.
+        return agent_failed("acp start failed", reason)
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
     return started(sid, run)
@@ -2572,6 +2695,124 @@ def local_show_stdout(sid, limit, offset):
     return fit_show_json(data)
 
 
+def acp_target_of(entry):
+    """(target of a session as the config has it now, None), or (None, refusal).
+
+    Not as it was at the start: rights that were taken away since stay away.
+    """
+    kind, _colon, name = str(entry.get("target")).partition(":")
+    gone = 410, {"error": "acp target is gone"}
+    if kind == "acp":
+        target = find_acp_target(name)
+        return target, None if target else gone
+    plugin = find_plugin(kind)
+    if plugin is None:
+        return None, gone
+    refusal = plugin_refusal(plugin)
+    if refusal:
+        return None, refusal
+    if name not in plugin["targets"]:
+        return None, gone
+    if not plugin["multi_turn"]:
+        return None, (400, {"error": "acp session cannot send"})
+    options = [key for key in ("model", "effort") if key in plugin["accepts"]]
+    options = {key: entry[key] for key in options if entry.get(key)}
+    return plugin_target(plugin, name, options), None
+
+
+def acp_runs_on(sid, entry):
+    """Whether an agent that an earlier paihuo started still has the session open.
+
+    It should exit when paihuo has crashed, but may need a moment for that.
+    Sessions that cannot be opened again answer as they always did.
+    """
+    known = is_acp_entry(entry) and entry.get("session")
+    deadline = time.monotonic() + ACP_LEAVE_SEC
+    while known and still_runs(acp_stderr_path(sid)):
+        # In ACP_LIVE it is one of this paihuo.
+        if get_live_acp(sid)[0] or time.monotonic() >= deadline:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def reopen_acp(sid, entry, old):
+    """Open a session that has ended again, and begin its next turn.
+
+    `old` is the process it had, if that is not gone yet. Returns (client, number
+    of the turn, None), or (None, 0, refusal) with the last turn as it was.
+    """
+    deadline = time.monotonic() + ACP_INIT_TIMEOUT_SEC + ACP_REOPEN_SEC
+    if not entry or not entry.get("session") or entry.get("archived"):
+        return None, 0, (410, {"error": "acp session expired"})
+    target, refusal = acp_target_of(entry)
+    if not refusal:
+        cwd, refusal = last_folder(entry)
+    if not refusal and (old and not old.leave() or acp_runs_on(sid, entry)):
+        # Without a process here, waiting for the turn would never help.
+        busy = get_live_acp(sid)[0]
+        refusal = 409, {"error": "acp turn in progress" if busy else RUNS_ON}
+    if refusal:
+        return None, 0, refusal
+    client = AcpClient(sid, target, cwd)
+    client.opening = client.deaf = True
+    client.yields = "inbound" in entry
+    refusal = admit_live_acp(client)
+    if refusal:
+        return None, 0, refusal
+    number = 0
+    try:
+        refusal = open_old_session(client, deadline)
+        if not refusal:
+            fields = {"permission": target["permission"]}
+            if "plugin" in target:
+                fields["plugin"] = plugin_label(target)
+            # First: if the disk is full, the old log has to stay.
+            entry = update_registry_session(sid, fields)
+            if entry is None or entry.get("removed"):  # The clean-up was faster.
+                refusal = 404, {"error": "sid not found"}
+            else:
+                number = client.begin_turn()
+                refusal = None if number else reopen_refusal(client)
+    finally:
+        if not number:
+            try:
+                client.kill()
+            finally:
+                drop_live_acp(client)
+                client.turn_done.set()
+    return client, number, refusal
+
+
+def open_old_session(client, deadline):
+    """Start the agent and let it open its session. None, or the refusal."""
+    # Only now: until it had the slot, another turn could change the entry.
+    entry = registry_session(client.sid)
+    if entry is None or entry.get("removed"):  # The clean-up has come before it.
+        return 404, {"error": "sid not found"}
+    if entry.get("archived"):
+        return 410, {"error": "acp session expired"}
+    client.reopened = entry.get("reopened", 0) + 1
+    try:
+        client.start_process()
+        client.initialize_and_reopen(entry["session"], deadline)
+    except Exception as exc:
+        return reopen_refusal(client, exc)
+    return None
+
+
+def reopen_refusal(client, exc=None):
+    """Why no turn has begun: somebody has ended the session, or what went wrong."""
+    if STOPPING.is_set():
+        return no_slot("acp")
+    entry = registry_session(client.sid) or {}
+    if entry.get("archived") or client.lost:
+        return 410, {"error": "acp session expired"}
+    if client.closed:
+        return 409, {"error": "acp session was stopped"}
+    return agent_failed("acp reopen failed", client.describe(exc))
+
+
 def acp_next_turn(sid, text):
     """Returns (status, payload, number of the turn), or None if it is not ACP."""
     client, real = get_live_acp(sid)
@@ -2580,15 +2821,18 @@ def acp_next_turn(sid, text):
         return None
     if isinstance(entry, dict) and entry.get("multi_turn") is False:
         return 400, {"error": "acp session cannot send"}, 0
-    if client is None or (isinstance(entry, dict) and entry.get("expired")):
-        return 410, {"error": "acp session expired"}, 0
-    if client.proc is None or client.proc.poll() is not None:
-        return 410, {"error": "acp session expired"}, 0
-    number = client.begin_turn()
-    if not number:
-        if client.closed:
-            return 410, {"error": "acp session expired"}, 0
+    if client is not None and client.opening:
         return 409, {"error": "acp turn in progress"}, 0
+    number = 0
+    ended = client is None or (isinstance(entry, dict) and entry.get("expired"))
+    if not ended and client.proc is not None and client.proc.poll() is None:
+        number = client.begin_turn()
+        if not number and not client.closed:
+            return 409, {"error": "acp turn in progress"}, 0
+    if not number:
+        client, number, refusal = reopen_acp(real, entry, client)
+        if refusal:
+            return refusal + (0,)
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
     return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}, number
@@ -2604,11 +2848,21 @@ def acp_stop(sid):
     entry = registry_session(real) if real else None
     if client is None and not is_acp_entry(entry):
         return None
+    runs_on = False
+    if client is None:
+        runs_on = acp_runs_on(real, entry)
+        settle_entry(real, if_idle=True)
+        client, _real = get_live_acp(real)  # A /send may have been faster than that.
     if client is not None:
         client.stop()
-    else:
-        settle_entry(real)
-    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+    elif runs_on:
+        return 409, {"error": RUNS_ON}
+    payload = {"exit_code": 0, "stdout": "", "stderr": ""}
+    entry = registry_session(real) or {}
+    if entry.get("session") and not entry.get("archived"):
+        if not acp_target_of(entry)[1]:
+            payload["note"] = SESSION_STAYS
+    return 200, payload
 
 
 def archive_local(sid):
@@ -2630,8 +2884,8 @@ def archive_local(sid):
     remote_stop(real)
     entry = update_registry_session(real, {"archived": True, "expired": True})
     payload = {"exit_code": 0, "stdout": "", "stderr": ""}
-    if not ended and cli_runs_on(real, entry):
-        payload["note"] = CLI_RUNS_ON
+    if acp_runs_on(real, entry) or (not ended and cli_runs_on(real, entry)):
+        payload["note"] = RUNS_ON
     return 200, payload
 
 
@@ -2643,10 +2897,6 @@ CLI_RESULT_MAX = 300
 CLI_NO_EXTRACT = "FAIL extract"
 CLI_INTERRUPT_SEC = 3
 CLI_SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:-]{0,199}")
-CLI_STAYS = "the conversation stays: send continues it"
-CLI_RUNS_ON = (
-    "the command still runs since before paihuo restarted; it cannot be stopped here"
-)
 # Permission rules such as Bash(./test.sh) or mcp__*,Edit(src/**), also after --name=.
 CLI_RULE = re.compile(r"(--[\w-]+=)?([\w*:-]+[, ]+)*\w+\(")
 CLI_LIVE = {}
@@ -3002,10 +3252,14 @@ def end_cli_process(proc, target):
     kill_process_group(proc)
 
 
-def cli_still_runs(sid):
-    """Whether a command that an earlier paihuo started has not ended yet."""
+def still_runs(log):
+    """Whether a command that an earlier paihuo started has not ended yet.
+
+    It holds the lock of a log: a CLI command of its output, an ACP agent of its
+    errors.
+    """
     try:
-        with open(acp_log_path(sid), "rb") as fh:
+        with open(log, "rb") as fh:
             fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except FileNotFoundError:
         pass
@@ -3025,7 +3279,7 @@ def run_cli_process(sid, job, target, args, prompt, cwd):
         acp_stderr_path(sid), os.O_APPEND
     ) as err:
         # The command inherits the lock, and keeps it if paihuo dies before it.
-        # Only cli_still_runs() may have it now, and only for a moment.
+        # Only still_runs() may have it now, and only for a moment.
         fcntl.flock(out, fcntl.LOCK_EX)
         try:
             with CLI_LIVE_LOCK:
@@ -3188,7 +3442,7 @@ def cli_runs_on(sid, entry):
     Without `resume` they answer as they always did.
     """
     known = is_cli_entry(entry) and "resume" in cli_target_of(entry)
-    return known and cli_still_runs(sid)
+    return known and still_runs(acp_log_path(sid))
 
 
 def cli_conversation(sid, entry, target):
@@ -3245,7 +3499,7 @@ def cli_next_turn(sid, text):
 
 def cli_next_place(sid, target):
     """(folder, id of the conversation, None) for the next turn, or the refusal last."""
-    if cli_still_runs(sid):
+    if still_runs(acp_log_path(sid)):
         return None, None, (409, {"error": "cli turn in progress"})
     record_ends()
     # Only now: until it had the slot, another turn could change the entry.
@@ -3253,10 +3507,7 @@ def cli_next_place(sid, target):
     session = cli_conversation(sid, entry, target)
     if session is None:
         return None, None, (410, {"error": "cli session expired"})
-    folder = entry.get("folder")
-    if folder == os.path.realpath(WORKSPACE_DIR):
-        folder = None  # It is allowed, but not as a folder that somebody asks for.
-    cwd, refusal = agent_folder(folder)
+    cwd, refusal = last_folder(entry)
     return cwd, session, refusal
 
 
@@ -3293,10 +3544,10 @@ def cli_stop(sid):
         ended = stop_cli_job(real)  # A /send may have been faster than that.
     entry = registry_session(real) or {}
     if not ended and cli_runs_on(real, entry):
-        return 409, {"error": CLI_RUNS_ON}
+        return 409, {"error": RUNS_ON}
     payload = {"exit_code": 0, "stdout": "", "stderr": ""}
     if cli_conversation(real, entry, cli_target_of(entry)):
-        payload["note"] = CLI_STAYS
+        payload["note"] = SESSION_STAYS
     return 200, payload
 
 
@@ -3989,8 +4240,7 @@ MCP_TOOLS = [
             "Returns the session id (sid) at once, not the answer: call wait, then show. "
             "Fields that the target does not use are listed in ignored. "
             "If it says concurrency limit, too many sessions are open, and finished "
-            "ones count too unless they are of a CLI: stop those that you started "
-            "and no longer need."
+            "ones may count too: stop those that you started and no longer need."
         ),
         "annotations": MCP_ACTS,
         "inputSchema": {
@@ -4111,8 +4361,13 @@ MCP_TOOLS = [
             "Send another message to a session: continue the conversation after its turn, "
             "or answer the question of an A2A agent. Then call wait again. "
             "Read the last answer with show first: the new turn may replace it. "
-            "Sessions of some CLI targets and of some plugins take no further "
-            "messages."
+            "An ACP or plugin session that has ended is opened again if its agent "
+            "can do that. That can take 75 seconds; if your client gives up earlier, "
+            "call wait before you send the message again. If it says session expired, "
+            "start a new one. If it says concurrency limit, the conversation stays: "
+            "send again when another session is done. If it says reopen failed, try "
+            "once more, then tell the user instead of starting a new one. Sessions of "
+            "some CLI targets and of some plugins take no further messages."
         ),
         "annotations": MCP_ACTS,
         "inputSchema": {
@@ -4138,9 +4393,10 @@ MCP_TOOLS = [
     {
         "name": "stop",
         "description": (
-            "Stop what a session is doing and end it. ACP and A2A sessions cannot be "
-            "continued afterwards, and CLI sessions only if note in the result says "
-            "that the conversation stays. To end one for good, use archive."
+            "Stop what a session is doing and end it. A2A sessions cannot be "
+            "continued afterwards, and ACP, CLI and plugin sessions only if note in "
+            "the result says that the conversation stays. To end one for good, use "
+            "archive."
         ),
         "annotations": MCP_ACTS,
         "inputSchema": MCP_SID_INPUT,
@@ -5509,19 +5765,22 @@ def a2a_dispatch(target, context, text, run, folder):
 
 def a2a_continue(sid, entry, text):
     """Give a session its next turn. None if it is over."""
-    status, number = 409, 0
+    status, payload, number = 409, None, 0
     if a2a_turns(entry)[-1]["state"] != "working":
         # The end of a turn is on record a moment before the next one may begin.
         a2a_wait(sid, A2A_SETTLE_SEC)
         turn = acp_next_turn(sid, text) or cli_next_turn(sid, text)
         status, payload, number = turn or (410, None, 0)
-    if status in (429, 503):
+    if status in (429, 502, 503):
         # In a new session instead, the agent would have forgotten everything.
-        raise A2aError("INTERNAL_ERROR", payload["error"])
+        raise a2a_failure(payload)
     if status == 409:
         # A native /send may have started another turn since `entry` was read.
-        running = a2a_task_id(sid, len(a2a_turns(registry_session(sid))))
+        turns = a2a_turns(registry_session(sid))
+        running = a2a_task_id(sid, len(turns))
         problem = "A task is still running in this context: " + running
+        if payload and turns[-1]["state"] != "working":
+            problem = payload["error"]  # That task is over: something else is in the way.
         raise A2aError("UNSUPPORTED_OPERATION", problem)
     return a2a_task_id(sid, number) if status == 200 else None
 
@@ -5534,8 +5793,12 @@ def a2a_start(target, inbound, text, run, folder):
     name, _space, problem = payload["error"].partition(" ")
     if name == "folder":
         raise a2a_invalid("metadata.paihuo.folder", problem)
+    raise a2a_failure(payload)
+
+
+def a2a_failure(payload):
     reason = ": ".join(filter(None, [payload["error"], payload.get("stderr")]))
-    raise A2aError("INTERNAL_ERROR", " ".join(reason.split())[:A2A_REASON_MAX])
+    return A2aError("INTERNAL_ERROR", " ".join(reason.split())[:A2A_REASON_MAX])
 
 
 def a2a_wait(sid, limit=None):
@@ -7079,11 +7342,22 @@ def plugin_target(plugin, name, options):
     return dict(plugin, meta={"paihuo": {"target": name, **options}})
 
 
-def start_plugin_session(plugin, name, text, run, body):
-    """/start with a target of a plugin: an ACP session with a few rules more."""
+def plugin_label(plugin):
+    return "%s %s" % (plugin["name"], plugin["version"])
+
+
+def plugin_refusal(plugin):
     if plugin.get("problem"):
         problem = clip(plugin["problem"])
         return 400, {"error": "plugin cannot be used", "stderr": problem}
+    return None
+
+
+def start_plugin_session(plugin, name, text, run, body):
+    """/start with a target of a plugin: an ACP session with a few rules more."""
+    refusal = plugin_refusal(plugin)
+    if refusal:
+        return refusal
     if name not in plugin["targets"]:
         return 400, {"error": "unknown %s target" % plugin["name"]}
     options, unused = {}, []
@@ -7093,7 +7367,8 @@ def start_plugin_session(plugin, name, text, run, body):
         elif body.get(key):
             options[key] = body[key]
     folder = options.pop("folder", None)
-    extra = {"plugin": "%s %s" % (plugin["name"], plugin["version"])}
+    # With the options, because an agent that opens the session again needs them.
+    extra = dict(options, plugin=plugin_label(plugin))
     if not plugin["multi_turn"]:
         extra["multi_turn"] = False
     target = plugin_target(plugin, name, options)

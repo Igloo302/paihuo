@@ -51,8 +51,8 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 | `args` | 否 | 参数，字符串列表 |
 | `targets` | 是 | 一个或多个目标名，不能重复。每个 1 到 64 个字母、数字或 `.` `_` `-`，以字母或数字开头 |
 | `accepts` | 否 | `/start` 的可选字段里，你用得上哪些：`folder`、`model`、`effort`。不写就是都不用。用户给了你不用的字段，paihuo 不转给你，并在响应的 `ignored` 里列出来 |
-| `multi_turn` | 否 | 默认 `true`：一轮结束后还能用 `/send` 接着说。写 `false` 时，第一轮结束会话就结束 |
-| `concurrent` | 否 | 这个插件最多同时有几个会话，从 1 起。多出来的 `/start` 返回 429。等着 `/send` 的空闲会话也算。不写就只受总数限制：ACP 和插件的会话加起来最多 4 个 |
+| `multi_turn` | 否 | 默认 `true`：一轮结束后还能用 `/send` 接着说。写 `false` 时，第一轮结束会话就结束，也不能再打开 |
+| `concurrent` | 否 | 这个插件最多同时有几个会话，从 1 起。多出来的 `/start` 返回 429。等着 `/send` 的空闲会话也算，能重新打开的除外：它会让出名额。不写就只受总数限制：ACP 和插件的会话加起来最多 4 个 |
 | `env` | 否 | 你需要的环境变量的名字，见下文「环境」 |
 
 - `cmd` 和 `args` 里，含 `/`、以 `.` 或 `~` 开头，或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值算路径，相对于插件的文件夹；`~` 是用户目录。以 `@` 开头的值不算路径，例如 `@scope/pkg`。`--config=./x.json` 含 `/`，会被当成一个路径，请拆成两个参数。网址也一样，所以请写在程序里。其他值原样传给程序，例如 `python3`、`-u`，只去掉前后的空格。
@@ -187,6 +187,22 @@ python3 paihuo.py --check-plugin <文件夹> --target <目标> --prompt "一句�
 - `env` 里没设置的变量会列出名字；输出里出现已声明变量的值时，会换成 `[token]`；短于 4 个字符的值除外。
 - 检查不会试这些：得到允许之后的动作、`folder` / `model` / `effort`、第二轮、取消。请启用后用 `work` 试一遍，包括 `/send` 和 `/stop`。
 
+### 会话结束之后接着说（可选）
+
+会话因为空闲、`/stop`、超时、崩溃或 paihuo 重启结束之后，用户的 `/send` 默认返回 410。你的程序自己保存对话、能再打开它时，在 `initialize` 的回答里说出来，如下面第一行。之后 `/send` 会启动一个新进程，第二步不发 `session/new`，改发第二行这样的请求。打开之后回答 `{}`，接着就是 `session/prompt`：
+
+```json
+{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}}
+{"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "model": "big"}}, "sessionId": "echo-1"}}
+```
+
+- `"sessionCapabilities": {"resume": {}}` 对应 `session/resume`，`"loadSession": true` 对应 `session/load`。做一个就行；两个都报时，paihuo 用 `session/resume`，它回答 `-32601` 才换 `session/load`。
+- 按 ACP 的规定，`session/load` 要先把整段对话用 `session/update` 重发一遍再回答，`session/resume` 不发。paihuo 在发出下一条 `session/prompt` 之前，不记录你发的任何 `session/update`，这时的权限请求一律回答 `cancelled`。你回答之后，要等你 0.3 秒没有输出，它才发。
+- `sessionId` 是你在 `session/new` 里给的那个，所以每段对话要用不同的编号；示例里固定的 `echo-1` 不行。`cwd` 和 `_meta` 也和开始时一样，除非你的清单已经不再接受 `model` 或 `effort`。
+- 没有这段对话了，用 `-32002` 的错误回答，用户得到 410；`-32601` 和 `-32602` 也一样。其他错误是 502，你的话在 `stderr` 里，用户可以再试。打开要在 45 秒内完成。
+- 被中断的那一轮不会重来。下一条消息来的时候，对话要停在一个能接着说的地方。
+- 每次收到消息就存盘，不要等到退出时：进程可能被直接结束。
+
 ### 操作桌面应用时
 
 有些应用（例如豆包）没有接口，只能打开窗口、输入、等回答。这样的插件建议：
@@ -253,8 +269,8 @@ This one shows every field; the example uses only some of them:
 | `args` | no | Its arguments, a list of strings |
 | `targets` | yes | One or more names of targets, all different. Each has 1 to 64 letters, digits or `.` `_` `-`, with a letter or a digit first |
 | `accepts` | no | Which optional fields of `/start` you use: `folder`, `model`, `effort`. Without it, none. If a task has one that you do not use, you are not told, and the response lists it in `ignored` |
-| `multi_turn` | no | `true` by default: after a turn, `/send` can continue. With `false`, the session ends with its first turn |
-| `concurrent` | no | How many sessions of this plugin there may be at a time, from 1. One more `/start` is a 429. An idle session that waits for `/send` counts too. Without it only the general limit holds: 4 sessions of ACP targets and plugins together |
+| `multi_turn` | no | `true` by default: after a turn, `/send` can continue. With `false`, the session ends with its first turn and cannot be opened again |
+| `concurrent` | no | How many sessions of this plugin there may be at a time, from 1. One more `/start` is a 429. An idle session that waits for `/send` counts too, unless it can be opened again: then it gives way. Without it only the general limit holds: 4 sessions of ACP targets and plugins together |
 | `env` | no | The names of the environment variables you need, see "Environment" below |
 
 - In `cmd` and `args`, a value that contains `/`, begins with `.` or `~`, or ends in `.py` `.js` `.mjs` `.cjs` `.sh` is a path, relative to the folder of the plugin. `~` is the home directory. A value that begins with `@`, such as `@scope/pkg`, is no path. `--config=./x.json` contains `/` and would be taken for one path, so write two arguments. The same goes for a URL, so keep it in your program. Anything else is passed on as it is, such as `python3` or `-u`, but without spaces around it.
@@ -388,6 +404,22 @@ The plugin does not have to be enabled, paihuo does not have to run, and nothing
 - It runs the code of paihuo itself, with the same rules for time limits and silence. Requests for a permission are answered as for `readonly`.
 - It names the variables in `env` that are not set. If the value of a declared variable shows up in the output, it is replaced with `[token]`, unless it is shorter than 4 characters.
 - It does not try what you do after a permission is given, `folder` / `model` / `effort`, a second turn, or cancelling. Enable the plugin with `work` and try them, `/send` and `/stop` included.
+
+### Going on after the end of a session (optional)
+
+After a session has ended because of idle time, `/stop`, a timeout, a crash or a restart of paihuo, a `/send` of the user is a 410 by default. If your program keeps the conversation itself and can open it again, say so in the answer to `initialize`, as in the first line below. `/send` then starts a new process, and its second step is not `session/new` but a request like the one in the second line. Open the conversation and answer `{}`; `session/prompt` follows:
+
+```json
+{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}}
+{"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "model": "big"}}, "sessionId": "echo-1"}}
+```
+
+- `"sessionCapabilities": {"resume": {}}` stands for `session/resume`, `"loadSession": true` for `session/load`. One of them is enough. If you name both, paihuo uses `session/resume`, and `session/load` only after the answer `-32601`.
+- ACP says that `session/load` first sends the whole conversation again in `session/update` messages and then answers; `session/resume` does not send it. Until paihuo sends the next `session/prompt`, it records no `session/update` from you, and it answers every permission request with `cancelled`. It sends the prompt only when you have written nothing for 0.3 seconds after your answer.
+- `sessionId` is the one that you gave in `session/new`, so every conversation needs an id of its own; the fixed `echo-1` of the example will not do. `cwd` and `_meta` are as at the start too, unless your manifest no longer accepts `model` or `effort`.
+- If you no longer have the conversation, answer with the error `-32002`; the user gets a 410, as with `-32601` and `-32602`. Any other error is a 502 with your words in `stderr`, and the user can try again. Opening has to be done within 45 seconds.
+- A turn that was cut off is not repeated. When the next message comes, the conversation has to be in a state in which it can go on.
+- Save each message when it comes, not when your program exits: the process may be ended at once.
 
 ### If you drive a desktop app
 
