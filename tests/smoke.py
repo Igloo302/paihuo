@@ -117,7 +117,7 @@ def run(proc, folder, base):
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
     counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 0, "gemini": 1, "doubao": 0}
-    counts["nodes"] = 1
+    counts.update(plugins=0, nodes=1)
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
     for path, body in (("/sessions", None), ("/start", {})):
@@ -164,8 +164,10 @@ def run(proc, folder, base):
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
     )
     tool_names = [t.get("name") for t in ((reply or {}).get("result") or {}).get("tools") or []]
-    ok = status == 200 and tool_names == ["targets", "start", "wait", "show", "send", "stop"]
-    check("/mcp lists the six tools", ok, (status, reply))
+    names = "targets start wait show send stop archive resume restart sessions pending"
+    names += " usage earlier find tasks inbox health"
+    ok = status == 200 and tool_names == names.split()
+    check("/mcp lists the 17 tools", ok, (status, reply))
 
 
 def stop(proc):
@@ -182,7 +184,7 @@ def write_config(folder, name, *rows):
 def copy_paihuo(folder):
     os.mkdir(folder)
     shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py", "doubao_desktop.py"):
+    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py"):
         src = os.path.join(ROOT, bridge)
         if os.path.exists(src):
             shutil.copy(src, folder)

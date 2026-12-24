@@ -48,6 +48,16 @@ class StubDevTools(object):
         # just sent: an exception or None.
         self.faults = []
         self.frozen = False  # the pages accept connections and answer nothing
+        self.images = []  # URLs attached to Gemini answers
+        self.images_loading = False
+        self.resources = {}  # url -> bytes (or Exception/None) for Page.getResourceContent
+        self.network_resources = {}  # url -> (status, bytes) for Network.loadNetworkResource
+        self.streams = {}  # handle -> (bytes, offset)
+        self.closed_streams = []
+        self.io_chunk_size = 0  # if > 0, cap each IO.read chunk
+        self.eval_images = {}  # url -> dict returned by in-page fetch/canvas script
+        self.fragment_size = 0  # if > 0, split WS frames into fragments with a ping
+        self.next_stream = 0
         self.doubao_signed_in = True
         self.doubao_cloud_ok = True
         self.doubao_acts = []
@@ -158,14 +168,24 @@ class StubDevTools(object):
                 handler.connection.shutdown(2)
                 return
             data = json.dumps(reply).encode("utf-8")
-            size = len(data)
-            if size < 126:
-                head = struct.pack("!BB", 0x81, size)
+            frames = []
+            if self.fragment_size > 0 and len(data) > self.fragment_size:
+                parts = [
+                    data[i : i + self.fragment_size]
+                    for i in range(0, len(data), self.fragment_size)
+                ]
+                for idx, chunk in enumerate(parts):
+                    fin = 0x80 if idx == len(parts) - 1 else 0x00
+                    opcode = 0x01 if idx == 0 else 0x00
+                    frames.append(ws_frame(fin | opcode, chunk))
+                    if idx == 0:
+                        frames.append(ws_frame(0x89, b"ping"))
             else:
-                head = struct.pack("!BBQ", 0x81, 127, size)
+                frames.append(ws_frame(0x81, data))
             try:
                 with lock:
-                    handler.wfile.write(head + data)
+                    for frame in frames:
+                        handler.wfile.write(frame)
             except OSError:
                 pass  # The bridge has hung up.
 
@@ -188,6 +208,56 @@ class StubDevTools(object):
             return {"targetId": self.open_tab(params["url"]).id}
         if method == "Target.attachToTarget":
             return {"sessionId": params["targetId"]}
+        if method == "Page.getResourceTree":
+            return {"frameTree": {"frame": {"id": "frame-main"}, "childFrames": []}}
+        if method == "Page.getResourceContent":
+            url = params.get("url")
+            item = self.resources.get(url)
+            if isinstance(item, Exception):
+                raise PageError(str(item))
+            if item is None:
+                raise PageError("No resource with given URL found")
+            import base64 as _b64
+
+            return {"content": _b64.b64encode(item).decode("ascii"), "base64Encoded": True}
+        if method == "Network.enable":
+            return {}
+        if method == "Network.loadNetworkResource":
+            url = params.get("url")
+            if url not in self.network_resources:
+                return {"resource": {"success": False, "netErrorName": "ERR_FAILED"}}
+            status, body = self.network_resources[url]
+            if not (200 <= status < 300):
+                return {"resource": {"success": True, "httpStatusCode": status}}
+            with self.lock:
+                self.next_stream += 1
+                handle = "stream-%d" % self.next_stream
+                self.streams[handle] = [body, 0]
+            return {"resource": {"success": True, "httpStatusCode": status, "stream": handle}}
+        if method == "IO.read":
+            handle = params.get("handle")
+            entry = self.streams.get(handle)
+            if entry is None:
+                raise PageError("Invalid stream handle")
+            import base64 as _b64
+
+            body, offset = entry
+            req_size = int(params.get("size") or len(body) or 1)
+            step = min(req_size, self.io_chunk_size) if self.io_chunk_size > 0 else req_size
+            chunk = body[offset : offset + step]
+            offset += len(chunk)
+            entry[1] = offset
+            eof = offset >= len(body)
+            return {
+                "data": _b64.b64encode(chunk).decode("ascii"),
+                "base64Encoded": True,
+                "eof": eof,
+            }
+        if method == "IO.close":
+            handle = params.get("handle")
+            self.streams.pop(handle, None)
+            self.closed_streams.append(handle)
+            return {}
         if method == "Browser.close":
             return {}
         page = self.pages.get(where)
@@ -206,17 +276,37 @@ class StubDevTools(object):
             raise fault
 
 
+def ws_frame(first_byte, data):
+    size = len(data)
+    if size < 126:
+        head = struct.pack("!BB", first_byte, size)
+    elif size < 65536:
+        head = struct.pack("!BBH", first_byte, 126, size)
+    else:
+        head = struct.pack("!BBQ", first_byte, 127, size)
+    return head + data
+
+
 def read_message(stream):
     """The next text message of the client, or None at the end."""
-    opcode, size = struct.unpack("!BB", stream.read(2))
-    size &= 0x7F
-    if size == 126:
-        size = struct.unpack("!H", stream.read(2))[0]
-    elif size == 127:
-        size = struct.unpack("!Q", stream.read(8))[0]
-    mask = stream.read(4)
-    data = bytes(b ^ mask[i % 4] for i, b in enumerate(stream.read(size)))
-    return json.loads(data.decode("utf-8")) if opcode & 0x0F == 1 else None
+    while True:
+        hdr = stream.read(2)
+        if len(hdr) < 2:
+            return None
+        opcode, size = struct.unpack("!BB", hdr)
+        opcode &= 0x0F
+        size &= 0x7F
+        if size == 126:
+            size = struct.unpack("!H", stream.read(2))[0]
+        elif size == 127:
+            size = struct.unpack("!Q", stream.read(8))[0]
+        mask = stream.read(4)
+        data = bytes(b ^ mask[i % 4] for i, b in enumerate(stream.read(size)))
+        if opcode == 0xA:  # Pong reply to an interleaved ping.
+            continue
+        if opcode == 0x8:
+            return None
+        return json.loads(data.decode("utf-8")) if opcode == 0x1 else None
 
 
 class Page(object):
@@ -308,6 +398,12 @@ class GeminiTab(Page):
         if 'state: "loading"' in script:
             state = "ready" if self.ready() else "loading"
             return {"state": state, "href": self.url}
+        if "blobToDataUrl" in script:
+            m = re.search(r'\)\((".*"), \d+\)$', script)
+            target_url = json.loads(m.group(1)) if m else ""
+            if target_url in self.stub.eval_images:
+                return self.stub.eval_images[target_url]
+            return {"ok": False, "error": "not configured in stub"}
         if 'querySelectorAll("model-response")' in script:
             self.stub.fault()
             return self.snapshot()
@@ -340,10 +436,16 @@ class GeminiTab(Page):
         ]
         if busy:
             shown.append("half of it")
+        responses = []
+        for idx, text in enumerate(shown):
+            is_last = idx == len(shown) - 1
+            imgs = list(self.stub.images) if (is_last and not busy) else []
+            loading = bool(self.stub.images_loading and is_last and not busy)
+            responses.append({"text": text, "images": imgs, "imagesLoading": loading})
         return {
             "url": self.url,
             "count": len(shown),
-            "responses": [{"text": text, "images": []} for text in shown],
+            "responses": responses,
             "busy": busy,
             "editorText": self.draft,
         }

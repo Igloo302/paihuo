@@ -709,9 +709,17 @@ class SessionTest(NodeCase):
         self.assertEqual(payload["error"], "acp session expired")
         failed, payload = self.tool("stop", sid="tokyo/cli-000000")
         self.assertEqual((failed, payload["error"]), (True, "sid not found"))
-        for name in ("wait", "show"):
+        for name in ("wait", "show", "archive", "resume", "restart"):
             failed, payload = self.tool(name, sid="tokyo/cli-000000")
             self.assertEqual((failed, payload["error"]), (True, "sid not found"))
+        for name in ("resume", "restart"):
+            failed, payload = self.tool(name, sid=sid)
+            problem = {"error": "acp session cannot resume or restart", "node": "tokyo"}
+            self.assertEqual((failed, payload), (True, problem), name)
+        self.assertIn(sid, [r["sid"] for r in self.tool("sessions")[1]["sessions"]])
+        failed, payload = self.tool("archive", sid=sid)
+        self.assertEqual((failed, payload["exit_code"]), (False, 0), payload)
+        self.assertNotIn(sid, [r["sid"] for r in self.tool("sessions")[1]["sessions"]])
 
     def test_the_a2a_server_offers_no_target_of_a_node(self):
         self.assertIn("tokyo/cli:echo", [r["id"] for r in self.rows("/targets")[1]])
@@ -782,6 +790,10 @@ class ListTest(NodeCase):
         self.assertEqual(payload.get("nodes"), {"tokyo": "ok", "box": "ok"})
         self.assertEqual([row["sid"] for row in rows], ["box/cli-asks"])
         self.assertEqual((rows[0]["node"], rows[0]["mine"]), ("box", False))
+        for name in ("pending", "sessions"):
+            failed, said = self.tool(name)
+            self.assertEqual((failed, said["nodes"]), (False, payload["nodes"]), name)
+            self.assertEqual(said["sessions"], self.rows("/" + name)[1], name)
 
     def test_all_nodes_are_asked_at_the_same_time(self):
         first, second = self.stub(), self.stub()
@@ -831,13 +843,18 @@ class HopTest(NodeCase):
             self.assertEqual(self.ask(route, "box/cli-1", hop=True), no, route)
         target = "/wait?run=far&timeout=5"
         self.assertEqual(self.mac.call("GET", target, hop=True), no)
-        rows = self.tool("targets", hop=True)[1]["targets"]
-        self.assertEqual(rows, own[0])
+        for name, rows in zip(("targets", "sessions", "pending"), own):
+            said = self.tool(name, hop=True)[1]
+            self.assertEqual(said["targets" if name == "targets" else "sessions"], rows)
+            self.assertNotIn("nodes", said)
         for name, arguments in (
             ("start", body),
             ("wait", {"sid": "box/cli-1", "timeout": 5}),
             ("wait", {"run": "far", "timeout": 5}),
             ("show", {"sid": "box/cli-1"}),
+            ("archive", {"sid": "box/cli-1"}),
+            ("resume", {"sid": "box/cli-1"}),
+            ("restart", {"sid": "box/cli-1"}),
         ):
             answer = self.tool(name, hop=True, **arguments)
             self.assertEqual(answer, (True, no[1]), name)

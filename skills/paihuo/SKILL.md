@@ -83,7 +83,7 @@ paihuo '/show?sid=<sid>&extract=result'
 
 | 要做什么 | 命令 |
 | --- | --- |
-| 接着说（`cli:` 目标不行，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等。先取好上一轮的结论：新的一轮开始后，旧的就查不到了 |
+| 接着说（`cli:` 目标和一部分插件不行，返回 400，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等。先取好上一轮的结论：新的一轮开始后，旧的就查不到了 |
 | 一次派几个 | 每个 `/start` 都加上同一个 `"run": "<自己取的名字>"`，再用 `paihuo '/wait?run=<名字>&timeout=100'` 一起等 |
 | 看所有的活 | `paihuo /sessions`，结论在 `result`，`mine` 是 `true` 的是经 paihuo 派的 |
 | 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'` |
@@ -98,7 +98,7 @@ paihuo '/show?sid=<sid>&extract=result'
 | 409 `… turn in progress` | 上一轮还没做完 | 先 `/wait` |
 | 410 `… session expired` | 会话已经结束 | 重新 `/start`，把前情写进 `text` |
 | 410 `a2a target is gone` | 配置里已经没有这个目标 | 告诉用户 |
-| 429 `… concurrency limit` | 同时做的活太多 | 等一个做完再派 |
+| 429 `… concurrency limit` | 同时做的活太多，做完但没结束的会话也算 | 自己派的、不再接着说的会话，先 `/stop`；还不行就等一个做完再派 |
 | 502 `… start failed` | 对方没能启动 | 把 `stderr` 告诉用户 |
 
 ## 红线

@@ -61,6 +61,7 @@ class HealthTest(ServerCase):
                 "grokbot": grokbot,
                 "gemini": gemini,
                 "doubao": doubao,
+                "plugins": 0,
                 "nodes": 0,
             },
             "island": state,
@@ -224,6 +225,7 @@ class HealthTest(ServerCase):
             ("CLI_TARGETS_PATH", "cli"),
             ("A2A_TARGETS_PATH", "a2a"),
             ("NODES_PATH", "nodes"),
+            ("PLUGINS_PATH", "plugins"),
         ):
             path = getattr(self.mod, name)
             for text in ("", "{", '{"a": 1}', "[" * 200000, bad_home):

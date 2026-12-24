@@ -19,11 +19,13 @@ os.environ.pop("PAIHUO_FOLDERS", None)  # And their own folders.
 os.environ.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
 os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
 os.environ.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
-for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "DOUBAO_PROFILE"):
+for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "DOUBAO_PROFILE"):
     os.environ.pop(name, None)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")
+STUB_PLUGIN = os.path.join(ROOT, "tests", "stub_plugin.py")
+MISSING = object()  # Leaves a field out of a manifest.
 CLI_MODES = ("echo", "json", "long", "cwd", "fail", "sleep")
 MODES = (
     "ok",
@@ -71,7 +73,7 @@ MODES = (
 
 def write_state_dir(path):
     shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py", "doubao_desktop.py"):
+    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py"):
         src = os.path.join(ROOT, bridge)
         if os.path.exists(src):
             shutil.copy(src, path)
@@ -136,6 +138,14 @@ def free_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def is_running(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
 
 
 def http_json(port, method, path, body=None, key=None, raw=None):
@@ -330,3 +340,69 @@ class A2aCase(ServerCase):
         self.assertNotIn("artifacts", task)
         [part] = task["status"]["message"]["parts"]
         return part["text"]
+
+
+class PluginCase(ServerCase):
+    """Writes plugins and plugins.json the way an author and a user do."""
+
+    def install(self, name="echo", folder=None, **fields):
+        """Write plugins/<folder>/plugin.json; the plugin does as its target is called."""
+        self.heard = os.path.join(self.dir, "heard.txt")
+        manifest = {
+            "api": 1,
+            "name": name,
+            "version": "0.1.0",
+            "cmd": sys.executable,
+            "args": [STUB_PLUGIN, self.heard],
+            "targets": ["plain", "loud"],
+        }
+        manifest.update(fields)
+        manifest = {k: v for k, v in manifest.items() if v is not MISSING}
+        return self.write_manifest(folder or name, json.dumps(manifest))
+
+    def write_manifest(self, folder, text):
+        path = os.path.join(self.dir, "plugins", folder)
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, "plugin.json"), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        return path
+
+    def enable(self, *names, **fields):
+        """Write plugins.json. The fields go into every entry."""
+        rows = [dict({"name": n, "permission": "work"}, **fields) for n in names]
+        rows = [{k: v for k, v in row.items() if v is not MISSING} for row in rows]
+        self.write_enabled(json.dumps(rows))
+
+    def write_enabled(self, text):
+        with open(os.path.join(self.dir, "plugins.json"), "w") as fh:
+            fh.write(text)
+
+    def add(self, name="echo", enabled=None, **fields):
+        """Install a plugin and enable only this one."""
+        path = self.install(name, **fields)
+        self.enable(name, **(enabled or {}))
+        return path
+
+    def try_start(self, target, **extra):
+        body = dict({"target": target, "text": "hello"}, **extra)
+        return self.call("POST", "/start", body)
+
+    def until(self, func, limit=30):
+        deadline = time.monotonic() + limit
+        while not func():
+            self.assertLess(time.monotonic(), deadline, "it did not happen")
+            time.sleep(0.02)
+
+    def messages(self):
+        """Every line that the plugin was sent, as it came."""
+        if not os.path.exists(self.heard):
+            return []
+        with open(self.heard, encoding="utf-8") as fh:
+            return fh.read().splitlines()
+
+    def states(self):
+        """What /targets says about the plugins; None if it says nothing."""
+        return self.rows("/targets")[0].get("plugins")
+
+    def ids(self):
+        return [row["id"] for row in self.rows("/targets")[1]["targets"]]
