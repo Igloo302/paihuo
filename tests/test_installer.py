@@ -656,6 +656,7 @@ class InstallerEndToEndTest(unittest.TestCase):
             for name in os.listdir(ROOT):
                 if name.endswith(".py") or name.endswith(".example.json") or name in (
                     "install.sh",
+                    "AGENTS.md",
                     "README.md",
                     "LICENSE",
                     "examples",
@@ -850,6 +851,514 @@ class InstallerEndToEndTest(unittest.TestCase):
         self.assertNotEqual(r3.returncode, 0)
         self.assertIn("下载安装包失败", r3.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.install_dir, "paihuo.py")))
+
+
+class AgentUxTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-agent-ux-"))
+        self.home = os.path.join(self.tmp, "home")
+        self.install_dir = os.path.join(self.home, ".paihuo")
+        self.bin_dir = os.path.join(self.home, ".local", "bin")
+        os.makedirs(self.home)
+        self.addCleanup(self._cleanup_dirs)
+
+    def _cleanup_dirs(self):
+        wrapper = os.path.join(self.bin_dir, "paihuo")
+        if os.path.isfile(wrapper):
+            subprocess.run(
+                [wrapper, "stop", "--dir", self.install_dir],
+                env=_isolated_env(self.home),
+                capture_output=True,
+                timeout=20,
+            )
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    @staticmethod
+    def _parse_single_json(stdout: str, label: str) -> dict:
+        lines = [line for line in stdout.splitlines() if line.strip()]
+        if len(lines) != 1:
+            raise AssertionError("%s: expected 1 JSON line, got %d: %r" % (label, len(lines), stdout))
+        data = json.loads(lines[0])
+        if not isinstance(data, dict):
+            raise AssertionError("%s: expected JSON object, got %r" % (label, type(data)))
+        return data
+
+    def test_validation_hardening_and_agents_md_contract(self):
+        import re
+
+        for bad_port in ("²", "٨٩٧٧", "8977a", "89_77", "+8977"):
+            with self.assertRaises(paihuo_cli.CliError) as ctx:
+                paihuo_cli.validate_port(bad_port)
+            self.assertEqual(ctx.exception.code, "invalid_port")
+
+        with self.assertRaises(paihuo_cli.CliError) as ctx_label:
+            paihuo_cli.validate_label("-bad")
+        self.assertEqual(ctx_label.exception.code, "invalid_label")
+
+        # read_pid_file ignores non-ASCII digits.
+        install_dir = os.path.join(self.tmp, "pid-test")
+        os.makedirs(install_dir)
+        with open(os.path.join(install_dir, "paihuo.pid"), "w", encoding="utf-8") as fh:
+            fh.write("١٢٣٤\n")
+        self.assertIsNone(paihuo_cli.read_pid_file(install_dir))
+
+        # extract_target_ids supports stdout-wrapped /targets JSON and direct list.
+        wrapped = {"stdout": json.dumps({"targets": [{"id": "acp:mock"}, {"id": "cli:codex"}]})}
+        self.assertEqual(paihuo_cli.extract_target_ids(wrapped), ["acp:mock", "cli:codex"])
+        self.assertEqual(paihuo_cli.extract_target_ids({"targets": [{"id": "a2a:demo"}]}), ["a2a:demo"])
+
+        # Subcommand --verbose is accepted by argparse without failing.
+        args = paihuo_cli.build_parser().parse_args(["status", "--verbose", "--json"])
+        self.assertTrue(args.verbose)
+        self.assertTrue(args.json)
+
+        # AGENTS.md must exist and must not trigger verify.mjs degradation regex.
+        agents_path = os.path.join(ROOT, "AGENTS.md")
+        self.assertTrue(os.path.isfile(agents_path))
+        with open(agents_path, encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIsNone(re.search(r"\breview\b|盲审|代码审查", content, re.I))
+
+    def test_service_register_failed_falls_back_while_conflict_raises(self):
+        install_dir = os.path.join(self.tmp, "svc-dir")
+        other_dir = os.path.join(self.tmp, "other-dir")
+        os.makedirs(install_dir)
+        os.makedirs(other_dir)
+        with open(os.path.join(install_dir, "paihuo.py"), "w", encoding="utf-8") as fh:
+            fh.write("# stub\n")
+
+        # launchd bootstrap exit 1 -> cleans up plist & falls back to background.
+        plist_path = paihuo_cli.launchd_plist_path("com.igloo.fallback", home=self.tmp)
+        def fake_launchctl_fail(cmd, **kwargs):
+            if cmd[:2] == ["launchctl", "bootstrap"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "Bootstrap failed: 5")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("launchd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_launchctl_fail), \
+             mock.patch("paihuo_cli.start_background", return_value=None) as bg_mock, \
+             mock.patch("paihuo_cli.wait_until_healthy", return_value=({"targets": {}}, {"stdout": '{"targets":[{"id":"acp:mock"}]}'})):
+            mode, note, _health, target_ids = paihuo_cli._start_and_verify(
+                install_dir, 9201, "com.igloo.fallback", sys.executable, None, no_service=False
+            )
+        self.assertEqual(mode, "background")
+        self.assertTrue(note)
+        self.assertEqual(target_ids, ["acp:mock"])
+        bg_mock.assert_called_once()
+        self.assertFalse(os.path.exists(plist_path))
+
+        # systemd enable --now exit 1 -> cleans up unit & falls back to background.
+        unit_path = paihuo_cli.systemd_unit_path("paihuo-fallback", home=self.tmp)
+        def fake_systemctl_fail(cmd, **kwargs):
+            if cmd[:4] == ["systemctl", "--user", "enable", "--now"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "Failed to connect to bus")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("systemd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_systemctl_fail), \
+             mock.patch("paihuo_cli.start_background", return_value=None) as bg_mock2, \
+             mock.patch("paihuo_cli.wait_until_healthy", return_value=({"targets": {}}, {"stdout": '{"targets":[{"id":"acp:mock"}]}'})):
+            mode2, note2, _health2, _ids2 = paihuo_cli._start_and_verify(
+                install_dir, 9202, "paihuo-fallback", sys.executable, None, no_service=False
+            )
+        self.assertEqual(mode2, "background")
+        self.assertTrue(note2)
+        bg_mock2.assert_called_once()
+        self.assertFalse(os.path.exists(unit_path))
+
+        # service_conflict must NOT fall back to background.
+        conflict_plist = paihuo_cli.launchd_plist_path("com.igloo.conflict", home=self.tmp)
+        os.makedirs(os.path.dirname(conflict_plist), exist_ok=True)
+        with open(conflict_plist, "wb") as fh:
+            fh.write(
+                paihuo_cli.render_launchd_plist(
+                    "com.igloo.conflict", other_dir, sys.executable, 9203, "/usr/bin:/bin", self.tmp
+                )
+            )
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("launchd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.start_background") as bg_mock3:
+            with self.assertRaises(paihuo_cli.CliError) as ctx_conflict:
+                paihuo_cli._start_and_verify(
+                    install_dir, 9203, "com.igloo.conflict", sys.executable, None, no_service=False
+                )
+        self.assertEqual(ctx_conflict.exception.code, "service_conflict")
+        bg_mock3.assert_not_called()
+
+        # Existing launchd plist (existed=True): registration failure restores old plist and does NOT fall back to background.
+        existing_plist = paihuo_cli.launchd_plist_path("com.igloo.existing", home=self.tmp)
+        os.makedirs(os.path.dirname(existing_plist), exist_ok=True)
+        old_plist_bytes = paihuo_cli.render_launchd_plist(
+            "com.igloo.existing", install_dir, sys.executable, 9204, "/usr/bin:/bin", self.tmp
+        )
+        with open(existing_plist, "wb") as fh:
+            fh.write(old_plist_bytes)
+        boot_calls = []
+
+        def fake_existing_launchctl(cmd, **kwargs):
+            boot_calls.append(cmd)
+            if cmd[:2] == ["launchctl", "bootstrap"] and len([c for c in boot_calls if c[:2] == ["launchctl", "bootstrap"]]) == 1:
+                return subprocess.CompletedProcess(cmd, 5, "", "Bootstrap failed: 5")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("launchd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_existing_launchctl), \
+             mock.patch("paihuo_cli.start_background") as bg_mock4:
+            with self.assertRaises(paihuo_cli.CliError) as ctx_exist_mac:
+                paihuo_cli._start_and_verify(
+                    install_dir, 9205, "com.igloo.existing", sys.executable, None, no_service=False
+                )
+        self.assertEqual(ctx_exist_mac.exception.code, "service_register_failed")
+        bg_mock4.assert_not_called()
+        with open(existing_plist, "rb") as fh:
+            self.assertEqual(fh.read(), old_plist_bytes)
+
+        # Existing systemd unit (existed=True): registration failure restores old unit and does NOT fall back to background.
+        existing_unit = paihuo_cli.systemd_unit_path("paihuo-existing", home=self.tmp)
+        os.makedirs(os.path.dirname(existing_unit), exist_ok=True)
+        old_unit_text = paihuo_cli.render_systemd_unit(
+            "paihuo-existing", install_dir, sys.executable, 9206, "/usr/bin:/bin"
+        )
+        with open(existing_unit, "w", encoding="utf-8") as fh:
+            fh.write(old_unit_text)
+
+        def fake_existing_systemctl(cmd, **kwargs):
+            if cmd[:4] == ["systemctl", "--user", "enable", "--now"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "enable failed")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch("paihuo_cli.choose_service_mode", return_value=("systemd", None)), \
+             mock.patch("paihuo_cli.default_home", return_value=self.tmp), \
+             mock.patch("paihuo_cli.port_listening", return_value=False), \
+             mock.patch("paihuo_cli.subprocess.run", side_effect=fake_existing_systemctl), \
+             mock.patch("paihuo_cli.start_background") as bg_mock5:
+            with self.assertRaises(paihuo_cli.CliError) as ctx_exist_lin:
+                paihuo_cli._start_and_verify(
+                    install_dir, 9207, "paihuo-existing", sys.executable, None, no_service=False
+                )
+        self.assertEqual(ctx_exist_lin.exception.code, "service_register_failed")
+        bg_mock5.assert_not_called()
+        with open(existing_unit, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), old_unit_text)
+
+    def test_json_install_lifecycle_and_secret_safety(self):
+        port = free_port()
+        env = _isolated_env(self.home)
+        install_sh = os.path.join(ROOT, "install.sh")
+
+        done = subprocess.run(
+            [
+                "bash",
+                install_sh,
+                "--no-service",
+                "--dir",
+                self.install_dir,
+                "--bin-dir",
+                self.bin_dir,
+                "--port",
+                str(port),
+                "--json",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + "\n" + done.stderr)
+        setup_data = self._parse_single_json(done.stdout, "install.sh --json")
+        self.assertTrue(setup_data["ok"])
+        self.assertEqual(setup_data["command"], "setup")
+        self.assertEqual(setup_data["status"], "running")
+        self.assertEqual(setup_data["http_url"], "http://127.0.0.1:%d" % port)
+        self.assertEqual(setup_data["mcp_url"], "http://127.0.0.1:%d/mcp" % port)
+        self.assertEqual(setup_data["service_mode"], "background")
+        self.assertIn("acp:mock", setup_data["target_ids"])
+        self.assertTrue(os.path.isfile(os.path.join(self.install_dir, "AGENTS.md")))
+
+        with open(setup_data["key_path"], encoding="utf-8") as fh:
+            real_key = fh.read().strip()
+        self.assertNotIn(real_key, done.stdout)
+        self.assertNotIn(real_key, done.stderr)
+
+        wrapper = setup_data["bin_path"]
+
+        # status --json and PAIHUO_JSON=1 env var
+        st = subprocess.run([wrapper, "status", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(st.returncode, 0, st.stdout + st.stderr)
+        st_data = self._parse_single_json(st.stdout, "status --json")
+        self.assertTrue(st_data["ok"])
+        self.assertEqual(st_data["state"], "running")
+        self.assertIn("acp:mock", st_data["target_ids"])
+
+        st_env = subprocess.run(
+            [wrapper, "status", "--dir", self.install_dir],
+            env=_isolated_env(self.home, {"PAIHUO_JSON": "1"}),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(st_env.returncode, 0, st_env.stdout + st_env.stderr)
+        self.assertTrue(self._parse_single_json(st_env.stdout, "PAIHUO_JSON=1 status")["ok"])
+
+        # --json before subcommand also works cleanly.
+        st_pre = subprocess.run(
+            [wrapper, "--json", "status", "--dir", self.install_dir],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(st_pre.returncode, 0, st_pre.stdout + st_pre.stderr)
+        self.assertEqual(self._parse_single_json(st_pre.stdout, "--json status")["state"], "running")
+
+        # doctor --json
+        doc = subprocess.run([wrapper, "doctor", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(doc.returncode, 0, doc.stdout + doc.stderr)
+        doc_data = self._parse_single_json(doc.stdout, "doctor --json")
+        self.assertTrue(doc_data["ok"])
+        self.assertEqual(doc_data["failures"], 0)
+        self.assertIsInstance(doc_data["checks"], list)
+        self.assertIn("acp:mock", doc_data["target_ids"])
+
+        # key --json masks secret; key --raw --json is refused.
+        k_res = subprocess.run([wrapper, "key", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(k_res.returncode, 0, k_res.stdout + k_res.stderr)
+        k_data = self._parse_single_json(k_res.stdout, "key --json")
+        self.assertTrue(k_data["ok"])
+        self.assertNotIn(real_key, k_res.stdout)
+        k_raw = subprocess.run([wrapper, "key", "--raw", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(k_raw.returncode, 0)
+        k_raw_data = self._parse_single_json(k_raw.stdout, "key --raw --json")
+        self.assertFalse(k_raw_data["ok"])
+        self.assertEqual(k_raw_data["code"], "invalid_args")
+        self.assertNotIn(real_key, k_raw.stdout)
+
+        # init --json, logs --json, restart --json, stop --json, uninstall --json
+        init_res = subprocess.run([wrapper, "init", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+        self.assertTrue(self._parse_single_json(init_res.stdout, "init --json")["ok"])
+
+        logs_res = subprocess.run([wrapper, "logs", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(logs_res.returncode, 0, logs_res.stdout + logs_res.stderr)
+        self.assertIsInstance(self._parse_single_json(logs_res.stdout, "logs --json")["lines"], list)
+
+        rst_res = subprocess.run([wrapper, "restart", "--no-service", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(rst_res.returncode, 0, rst_res.stdout + rst_res.stderr)
+        self.assertEqual(self._parse_single_json(rst_res.stdout, "restart --json")["status"], "running")
+
+        stp_res = subprocess.run([wrapper, "stop", "--json", "--dir", self.install_dir], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(stp_res.returncode, 0, stp_res.stdout + stp_res.stderr)
+        self.assertEqual(self._parse_single_json(stp_res.stdout, "stop --json")["status"], "stopped")
+
+        un_res = subprocess.run([wrapper, "uninstall", "--json", "--dir", self.install_dir, "--bin-dir", self.bin_dir], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(un_res.returncode, 0, un_res.stdout + un_res.stderr)
+        un_data = self._parse_single_json(un_res.stdout, "uninstall --json")
+        self.assertTrue(un_data["ok"])
+        self.assertIn(wrapper, un_data["removed_wrappers"])
+        self.assertFalse(un_data["purged"])
+
+    def test_json_error_codes_and_preflight_preserves_primary_wrapper(self):
+        install_sh = os.path.join(ROOT, "install.sh")
+        env = _isolated_env(self.home)
+
+        # Invalid port (with quote to exercise pure-bash json_escape)
+        r_port = subprocess.run(
+            ["bash", install_sh, "--json", "--port", 'bad"port', "--dir", self.install_dir],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(r_port.returncode, 1)
+        self.assertEqual(self._parse_single_json(r_port.stdout, "bad port")["code"], "invalid_port")
+
+        r_range = subprocess.run(
+            ["bash", install_sh, "--json", "--port", "99999", "--dir", self.install_dir],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(r_range.returncode, 1)
+        self.assertEqual(self._parse_single_json(r_range.stdout, "port range")["code"], "invalid_port")
+
+        # Old Python
+        old_py = os.path.join(self.tmp, "old-python")
+        with open(old_py, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\nif [ \"$1\" = \"-c\" ]; then\n  case \"$2\" in *SystemExit*) exit 1;; *) echo 3.8.10;; esac\nfi\n")
+        os.chmod(old_py, 0o755)
+        r_py = subprocess.run(
+            ["bash", install_sh, "--json", "--dir", self.install_dir],
+            env=_isolated_env(self.home, {"PAIHUO_PYTHON": old_py}),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(r_py.returncode, 1)
+        self.assertEqual(self._parse_single_json(r_py.stdout, "old python")["code"], "python_too_old")
+
+        # Unreachable tarball
+        dead_port = free_port()
+        r_dl = subprocess.run(
+            ["bash", install_sh, "--json", "--dir", self.install_dir],
+            env=_isolated_env(self.home, {"PAIHUO_TARBALL_URL": "http://127.0.0.1:%d/missing.tar.gz" % dead_port}),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(r_dl.returncode, 1)
+        self.assertEqual(self._parse_single_json(r_dl.stdout, "download failed")["code"], "download_failed")
+
+        # Pre-flight port conflict preserves dir_a's wrapper and .zshrc.
+        port = free_port()
+        dir_a = os.path.join(self.tmp, "dir-a")
+        dir_b = os.path.join(self.tmp, "dir-b")
+        ok_a = subprocess.run(
+            ["bash", install_sh, "--no-service", "--dir", dir_a, "--bin-dir", self.bin_dir, "--port", str(port), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(ok_a.returncode, 0, ok_a.stdout + ok_a.stderr)
+        self.addCleanup(
+            lambda: subprocess.run(
+                [sys.executable, os.path.join(dir_a, "paihuo_cli.py"), "stop", "--dir", dir_a],
+                env=env,
+                capture_output=True,
+                timeout=20,
+            )
+        )
+        wrapper = os.path.join(self.bin_dir, "paihuo")
+        zshrc = os.path.join(self.home, ".zshrc")
+        with open(wrapper, encoding="utf-8") as fh:
+            wrapper_before = fh.read()
+        zshrc_before = None
+        if os.path.exists(zshrc):
+            with open(zshrc, encoding="utf-8") as fh:
+                zshrc_before = fh.read()
+
+        bad_b = subprocess.run(
+            ["bash", install_sh, "--no-service", "--dir", dir_b, "--bin-dir", self.bin_dir, "--port", str(port), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(bad_b.returncode, 1)
+        conflict_data = self._parse_single_json(bad_b.stdout, "port conflict")
+        self.assertFalse(conflict_data["ok"])
+        self.assertEqual(conflict_data["code"], "port_in_use_by_other_paihuo")
+        self.assertIn("suggested_port", conflict_data)
+        with open(wrapper, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), wrapper_before)
+        if zshrc_before is not None:
+            with open(zshrc, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), zshrc_before)
+        else:
+            self.assertFalse(os.path.exists(zshrc))
+
+        # Switching dir_a via restart --port to an occupied raw port fails BEFORE stopping dir_a.
+        raw_sock = socket.socket()
+        raw_sock.bind(("127.0.0.1", 0))
+        raw_sock.listen(16)
+        raw_port = raw_sock.getsockname()[1]
+        self.addCleanup(raw_sock.close)
+        rst_conflict = subprocess.run(
+            [wrapper, "restart", "--dir", dir_a, "--port", str(raw_port), "--no-service", "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(rst_conflict.returncode, 1)
+        self.assertEqual(self._parse_single_json(rst_conflict.stdout, "restart conflict")["code"], "port_in_use")
+        st_conflict = subprocess.run(
+            [wrapper, "status", "--dir", dir_b, "--port", str(raw_port), "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(st_conflict.returncode, 1)
+        st_conflict_data = self._parse_single_json(st_conflict.stdout, "status port_in_use")
+        self.assertEqual(st_conflict_data["code"], "port_in_use")
+        self.assertIn("suggested_port", st_conflict_data)
+        still_up = subprocess.run(
+            [wrapper, "status", "--dir", dir_a, "--json"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(still_up.returncode, 0, still_up.stdout + still_up.stderr)
+        self.assertEqual(self._parse_single_json(still_up.stdout, "still up")["state"], "running")
+
+    def test_simulated_curl_pipe_bash_json_mode(self):
+        serve_dir = os.path.join(self.tmp, "serve")
+        os.makedirs(serve_dir)
+        tar_path = os.path.join(serve_dir, "paihuo.tar.gz")
+        with tarfile.open(tar_path, "w:gz") as tf:
+            for name in os.listdir(ROOT):
+                if name.endswith(".py") or name.endswith(".example.json") or name in (
+                    "install.sh",
+                    "AGENTS.md",
+                    "README.md",
+                    "LICENSE",
+                    "examples",
+                    "skills",
+                ):
+                    tf.add(os.path.join(ROOT, name), arcname="paihuo-main/" + name)
+
+        class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+        handler = functools.partial(QuietHandler, directory=serve_dir)
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        http_port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+
+        port = free_port()
+        with open(os.path.join(ROOT, "install.sh"), "rb") as fh:
+            script_bytes = fh.read()
+
+        env = _isolated_env(
+            self.home,
+            {
+                "PAIHUO_TARBALL_URL": "http://127.0.0.1:%d/paihuo.tar.gz" % http_port,
+                "PAIHUO_HOME": self.install_dir,
+                "PAIHUO_BIN_DIR": self.bin_dir,
+                "PAIHUO_PORT": str(port),
+            },
+        )
+        done = subprocess.run(
+            ["bash", "-s", "--", "--no-service", "--no-path-edit", "--json"],
+            input=script_bytes,
+            env=env,
+            capture_output=True,
+            timeout=45,
+        )
+        out = done.stdout.decode("utf-8", "replace")
+        err = done.stderr.decode("utf-8", "replace")
+        self.assertEqual(done.returncode, 0, out + "\n" + err)
+        data = self._parse_single_json(out, "curl | bash --json")
+        self.assertTrue(data["ok"])
+        self.assertIn("acp:mock", data["target_ids"])
+        self.assertEqual(
+            subprocess.run([data["bin_path"], "stop", "--dir", self.install_dir, "--json"], env=env, capture_output=True, timeout=20).returncode,
+            0,
+        )
 
 
 if __name__ == "__main__":

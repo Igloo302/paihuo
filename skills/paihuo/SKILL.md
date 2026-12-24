@@ -9,7 +9,7 @@ paihuo 是本机的 HTTP 服务，把任务交给其他 agent 去做。它们大
 
 ## 准备
 
-安装这份 Skill 的人：把下面的 `PAIHUO_DIR` 改成 `paihuo.py` 所在的目录。改过端口的，把 8977 也换掉。
+安装这份 Skill 的人：把下面的 `PAIHUO_DIR` 改成 `paihuo.py` 所在的目录（通过一键安装脚本安装时默认为 `~/.paihuo`，可用环境变量 `PAIHUO_DIR` 覆盖）。改过端口的，把 8977 也换掉。
 
 用 bash 或 zsh。每次新开 shell 都先执行这一段，后面的命令都要用到它：
 
@@ -30,7 +30,7 @@ paihuo() {
 curl -sS http://127.0.0.1:8977/health
 ```
 
-连不上，或者找不到 `api-key.txt`，就告诉用户，请用户启动 paihuo 或告诉你它的目录。不要在电脑里到处找密钥。
+连不上，或者找不到 `api-key.txt`，可先检查 `paihuo status --json`（或 `~/.local/bin/paihuo status --json`），仍未安装时引导用户按 README 的一键安装或 `bash install.sh --json` 安装；否则请用户启动 paihuo 或告诉你它的目录。不要在电脑里到处找密钥。
 
 ## 派一个活
 

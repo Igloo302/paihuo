@@ -69,26 +69,53 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
   --port PORT                指定监听端口（默认 8977，也可用 PAIHUO_PORT）
   --label NAME               指定 launchd/systemd 服务名（也可用 PAIHUO_SERVICE_LABEL）
   --no-service               不注册开机自启，改为普通后台进程启动
+  --json                     输出单行 JSON 结果（适合 AI Agent / 脚本；也可用 PAIHUO_JSON=1）
   --help                     显示本帮助
 """
 
+JSON_MODE = False
+HTTP_BODY_MAX = 1_048_576
+LOG_TAIL_MAX_BYTES = 262_144
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
+
 
 class CliError(Exception):
-    """Expected user-facing error rendered in plain Chinese without a traceback."""
+    """Expected user-facing error rendered in plain Chinese or structured JSON."""
 
-    def __init__(self, message: str, hints: Optional[Sequence[str]] = None, detail: str = ""):
+    def __init__(
+        self,
+        message: str,
+        hints: Optional[Sequence[str]] = None,
+        detail: str = "",
+        code: str = "error",
+        extra: Optional[Dict[str, object]] = None,
+    ):
         super().__init__(message)
         self.message = message
         self.hints = list(hints) if hints else []
         self.detail = detail
+        self.code = code
+        self.extra = dict(extra) if extra else {}
+
+
+def emit_json(payload: Dict[str, object]) -> None:
+    sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
 
 
 def say(text: str = "") -> None:
+    if JSON_MODE:
+        return
     sys.stdout.write(text + "\n")
     sys.stdout.flush()
 
 
 def err_say(text: str) -> None:
+    if JSON_MODE:
+        return
     sys.stderr.write(text + "\n")
     sys.stderr.flush()
 
@@ -106,26 +133,29 @@ def format_cli_error(exc: CliError) -> str:
 
 def validate_port(raw: object) -> int:
     text = str(raw).strip() if raw is not None else ""
-    if not text.isdigit():
+    if not text or not text.isascii() or not text.isdigit():
         raise CliError(
             "端口号无效：%r（必须是 1 到 65535 之间的整数）。" % (raw,),
             hints=["请改用例如 --port 8977 或 --port 8978。"],
+            code="invalid_port",
         )
     port = int(text)
     if not 1 <= port <= 65535:
         raise CliError(
             "端口号超出范围：%d（必须是 1 到 65535 之间的整数）。" % port,
             hints=["请改用例如 --port 8977 或 --port 8978。"],
+            code="invalid_port",
         )
     return port
 
 
 def validate_label(raw: str) -> str:
     text = raw.strip() if isinstance(raw, str) else ""
-    if not LABEL_RE.match(text) or ".." in text:
+    if not text or text.startswith("-") or not LABEL_RE.match(text) or ".." in text:
         raise CliError(
             "服务名无效：%r。" % (raw,),
-            hints=["只能包含字母、数字、点、短横线或下划线（1 到 64 个字符），例如 com.igloo.paihuo。"],
+            hints=["只能包含字母、数字、点、短横线或下划线（1 到 64 个字符，不能以短横线开头），例如 com.igloo.paihuo。"],
+            code="invalid_label",
         )
     return text
 
@@ -357,13 +387,13 @@ def http_get_json(
             headers["Authorization"] = "Bearer " + key
         conn.request("GET", path, headers=headers)
         resp = conn.getresponse()
-        body = resp.read().decode("utf-8", "replace")
+        body = resp.read(HTTP_BODY_MAX).decode("utf-8", "replace")
         try:
             payload: object = json.loads(body)
         except ValueError:
             payload = body
         return resp.status, payload
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException, UnicodeEncodeError):
         return None, None
     finally:
         if conn is not None:
@@ -373,12 +403,39 @@ def http_get_json(
                 pass
 
 
+def extract_target_ids(targets_payload: object) -> List[str]:
+    if not isinstance(targets_payload, dict):
+        return []
+    raw_stdout = targets_payload.get("stdout")
+    parsed: object = None
+    if isinstance(raw_stdout, str) and raw_stdout.strip():
+        try:
+            parsed = json.loads(raw_stdout)
+        except ValueError:
+            return []
+    elif isinstance(targets_payload.get("targets"), list):
+        parsed = targets_payload
+    if not isinstance(parsed, dict):
+        return []
+    items = parsed.get("targets")
+    if not isinstance(items, list):
+        return []
+    ids: List[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            tid = item.get("id")
+            if isinstance(tid, str) and tid:
+                ids.append(tid)
+    return ids
+
+
 def describe_port_holder(port: int) -> str:
     lsof = shutil.which("lsof")
     if lsof:
         try:
             done = subprocess.run(
                 [lsof, "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN"],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=3,
@@ -396,6 +453,7 @@ def describe_port_holder(port: int) -> str:
         try:
             done = subprocess.run(
                 [ss_bin, "-ltnp", "sport = :%d" % port],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=3,
@@ -415,8 +473,16 @@ def read_tail_lines(path: str, limit: int = 20) -> List[str]:
     if not os.path.isfile(path):
         return []
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            start = max(0, size - LOG_TAIL_MAX_BYTES)
+            fh.seek(start)
+            data = fh.read()
+        text = data.decode("utf-8", "replace")
+        lines = text.splitlines()
+        if start > 0 and lines:
+            lines = lines[1:]
         return lines[-limit:]
     except OSError:
         return []
@@ -495,6 +561,7 @@ def read_api_key(install_dir: str) -> str:
         raise CliError(
             "找不到密钥文件：%s" % key_path,
             hints=["请先运行 paihuo init 初始化配置。"],
+            code="key_missing",
         )
     try:
         with open(key_path, "r", encoding="utf-8") as fh:
@@ -504,11 +571,13 @@ def read_api_key(install_dir: str) -> str:
             "无法读取密钥文件：%s" % key_path,
             detail=str(exc),
             hints=["请检查文件权限，确保当前用户可读。"],
+            code="permission_denied",
         )
     if not key:
         raise CliError(
             "密钥文件是空的：%s" % key_path,
             hints=["请删除该空文件后运行 paihuo init（或重新运行安装脚本）重新生成。"],
+            code="key_empty",
         )
     return key
 
@@ -528,17 +597,22 @@ def validate_json_list_file(path: str) -> List[object]:
             "配置文件 JSON 格式有误：%s（第 %d 行第 %d 列）。" % (path, exc.lineno, exc.colno),
             detail=exc.msg,
             hints=["请修正该文件的 JSON 语法，或备份后删除该文件再运行 paihuo init。"],
+            code="invalid_config",
+            extra={"config_path": path},
         )
     except OSError as exc:
         raise CliError(
             "无法读取配置文件：%s" % path,
             detail=str(exc),
             hints=["请检查该文件是否存在且当前用户有读取权限。"],
+            code="permission_denied",
         )
     if not isinstance(data, list):
         raise CliError(
             "配置文件顶层必须是 JSON 数组 [...]：%s" % path,
             hints=["请将文件内容改为 JSON 数组格式，或备份后删除再运行 paihuo init。"],
+            code="invalid_config",
+            extra={"config_path": path},
         )
     return data
 
@@ -564,9 +638,10 @@ def ensure_api_key(install_dir: str) -> bool:
         raise CliError(
             "无法将密钥文件权限收紧为仅本人可读写（600）：%s" % key_path,
             detail=str(exc),
+            code="permission_denied",
         )
     if not key:
-        raise CliError("密钥文件是空的：%s" % key_path)
+        raise CliError("密钥文件是空的：%s" % key_path, code="key_empty")
     return False
 
 
@@ -593,6 +668,7 @@ def init_config(
             "没有写入安装目录的权限：%s" % install_dir,
             detail=str(exc),
             hints=["请确认目录归当前用户所有且可写，或改用 --dir 指定其他目录。"],
+            code="permission_denied",
         )
 
     try:
@@ -602,6 +678,7 @@ def init_config(
             "没有写入密钥文件的权限：%s" % os.path.join(install_dir, "api-key.txt"),
             detail=str(exc),
             hints=["请确认目录归当前用户所有且可写，或改用 --dir 指定其他目录。"],
+            code="permission_denied",
         )
     tools = detect_local_tools(search_path=search_path, home=home)
     created_files: List[str] = []
@@ -663,6 +740,7 @@ def init_config(
             "没有写入配置目录的权限：%s" % install_dir,
             detail=str(exc),
             hints=["请确认目录归当前用户所有且可写，或改用 --dir 指定其他目录。"],
+            code="permission_denied",
         )
 
     for name in CONFIG_FILES:
@@ -693,6 +771,7 @@ def install_cli_wrapper(install_dir: str, bin_dir: str, python_bin: str) -> str:
             "没有写入命令行入口目录的权限：%s" % bin_dir,
             detail=str(exc),
             hints=["请确认目录归当前用户所有且可写，或改用 --bin-dir 指定其他目录。"],
+            code="permission_denied",
         )
     return wrapper_path
 
@@ -808,6 +887,7 @@ def choose_service_mode(no_service: bool = False, platform_name: Optional[str] =
             try:
                 done = subprocess.run(
                     ["systemctl", "--user", "show-environment"],
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=5,
@@ -823,14 +903,17 @@ def choose_service_mode(no_service: bool = False, platform_name: Optional[str] =
     return "background", "当前系统不支持托管用户服务，已改为后台进程模式启动。"
 
 
-def check_port_available_for_start(install_dir: str, port: int) -> None:
+def check_port_available_for_start(install_dir: str, port: int, allow_owned: bool = True) -> None:
     if not port_listening(port):
         return
-    if is_lock_held(install_dir):
+    if allow_owned and is_lock_held(install_dir):
         return
     health_status, health_data = http_get_json(port, "/health", timeout=1.5)
     holder = describe_port_holder(port)
     alt_port = port + 1 if port < 65535 else port - 1
+    extra: Dict[str, object] = {"port": port, "suggested_port": alt_port}
+    if holder:
+        extra["holder"] = holder
     if health_status == 200 and isinstance(health_data, dict) and health_data.get("status") == "ok":
         who = "（%s）" % holder if holder else ""
         raise CliError(
@@ -839,6 +922,8 @@ def check_port_available_for_start(install_dir: str, port: int) -> None:
                 "使用其他端口安装或启动，例如加上 --port %d（或设置 PAIHUO_PORT=%d）。" % (alt_port, alt_port),
                 "如果你确实要替换旧服务，请先停止旧目录里的 paihuo。",
             ],
+            code="port_in_use_by_other_paihuo",
+            extra=extra,
         )
     who = "：%s" % holder if holder else ""
     raise CliError(
@@ -847,6 +932,8 @@ def check_port_available_for_start(install_dir: str, port: int) -> None:
             "换一个端口，例如加上 --port %d（或设置 PAIHUO_PORT=%d）。" % (alt_port, alt_port),
             "或先关闭占用端口 %d 的程序后重试。" % port,
         ],
+        code="port_in_use",
+        extra=extra,
     )
 
 
@@ -910,6 +997,8 @@ def check_launchd_conflict(plist_path: str, install_dir: str) -> None:
                 "换一个服务名和端口安装，例如：--label %s-2 --port %d" % (DEFAULT_MAC_LABEL, DEFAULT_PORT + 1),
                 "或先手动卸载旧服务后再重试。",
             ],
+            code="service_conflict",
+            extra={"service_path": plist_path, "existing_dir": existing_dir},
         )
 
 
@@ -948,20 +1037,44 @@ def start_launchd(
     domain = _launchd_domain()
     service_target = "%s/%s" % (domain, label)
 
-    subprocess.run(["launchctl", "bootout", service_target], capture_output=True, text=True, timeout=10)
+    subprocess.run(
+        ["launchctl", "bootout", service_target],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     _wait_lock_released(install_dir, timeout=3.0)
 
     os.makedirs(os.path.dirname(plist_path), exist_ok=True)
     plist_bytes = render_launchd_plist(label, install_dir, python_bin, port, service_path, home)
     atomic_write(plist_path, plist_bytes.decode("utf-8"), mode=0o644)
 
-    boot = subprocess.run(["launchctl", "bootstrap", domain, plist_path], capture_output=True, text=True, timeout=10)
+    boot = subprocess.run(
+        ["launchctl", "bootstrap", domain, plist_path],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     if boot.returncode != 0:
         if existed and backup_bytes is not None:
             try:
                 atomic_write(plist_path, backup_bytes.decode("utf-8"), mode=0o644)
-                subprocess.run(["launchctl", "bootstrap", domain, plist_path], capture_output=True, text=True, timeout=10)
-                subprocess.run(["launchctl", "kickstart", "-k", service_target], capture_output=True, text=True, timeout=10)
+                subprocess.run(
+                    ["launchctl", "bootstrap", domain, plist_path],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                subprocess.run(
+                    ["launchctl", "kickstart", "-k", service_target],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
             except (OSError, UnicodeDecodeError, subprocess.SubprocessError):
                 pass
         elif not existed:
@@ -977,9 +1090,17 @@ def start_launchd(
                 "如果你正在无图形界面的 SSH 会话中操作，请改用 --no-service 后台进程模式启动。",
                 "若在桌面终端运行，可检查 ~/Library/LaunchAgents 目录权限后重试。",
             ],
+            code="service_register_failed",
+            extra={"existed": True} if existed else None,
         )
 
-    subprocess.run(["launchctl", "kickstart", "-k", service_target], capture_output=True, text=True, timeout=10)
+    subprocess.run(
+        ["launchctl", "kickstart", "-k", service_target],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     return plist_path, existed, backup_bytes
 
 
@@ -990,7 +1111,13 @@ def stop_launchd(
     if not _launchd_belongs_to(plist_path, install_dir):
         return False
     service_target = "%s/%s" % (_launchd_domain(), validate_label(label))
-    done = subprocess.run(["launchctl", "bootout", service_target], capture_output=True, text=True, timeout=10)
+    done = subprocess.run(
+        ["launchctl", "bootout", service_target],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     released = _wait_lock_released(install_dir, timeout=timeout)
     return released or done.returncode == 0
 
@@ -1013,8 +1140,20 @@ def rollback_launchd(
         service_target = "%s/%s" % (domain, validate_label(label))
         try:
             atomic_write(plist_path, backup_bytes.decode("utf-8"), mode=0o644)
-            subprocess.run(["launchctl", "bootstrap", domain, plist_path], capture_output=True, text=True, timeout=10)
-            subprocess.run(["launchctl", "kickstart", "-k", service_target], capture_output=True, text=True, timeout=10)
+            subprocess.run(
+                ["launchctl", "bootstrap", domain, plist_path],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            subprocess.run(
+                ["launchctl", "kickstart", "-k", service_target],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
         except (OSError, UnicodeDecodeError, subprocess.SubprocessError):
             pass
     elif not existed_before and os.path.exists(plist_path):
@@ -1124,6 +1263,8 @@ def check_systemd_conflict(unit_path: str, install_dir: str) -> None:
                 "换一个服务名和端口安装，例如：--label %s-2 --port %d" % (DEFAULT_LINUX_SERVICE, DEFAULT_PORT + 1),
                 "或先手动停用旧服务后再重试。",
             ],
+            code="service_conflict",
+            extra={"service_path": unit_path, "existing_dir": existing_dir},
         )
 
 
@@ -1134,6 +1275,7 @@ def _systemd_journal_tail(label: str, limit: int = 20) -> List[str]:
     try:
         done = subprocess.run(
             [journal, "--user", "-u", "%s.service" % validate_label(label), "-n", str(limit), "--no-pager"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=5,
@@ -1148,15 +1290,39 @@ def _restore_systemd_unit(unit_path: str, label: str, existed: bool, backup_text
     if existed and backup_text is not None:
         try:
             atomic_write(unit_path, backup_text, mode=0o644)
-            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, timeout=10)
-            subprocess.run(["systemctl", "--user", "enable", unit_name], capture_output=True, text=True, timeout=10)
-            subprocess.run(["systemctl", "--user", "restart", unit_name], capture_output=True, text=True, timeout=15)
+            subprocess.run(
+                ["systemctl", "--user", "daemon-reload"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            subprocess.run(
+                ["systemctl", "--user", "enable", unit_name],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            subprocess.run(
+                ["systemctl", "--user", "restart", unit_name],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
         except (OSError, subprocess.SubprocessError):
             pass
     elif not existed and os.path.exists(unit_path):
         try:
             os.unlink(unit_path)
-            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, timeout=10)
+            subprocess.run(
+                ["systemctl", "--user", "daemon-reload"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
         except (OSError, subprocess.SubprocessError):
             pass
 
@@ -1182,17 +1348,26 @@ def start_systemd(
     unit_text = render_systemd_unit(label, install_dir, python_bin, port, service_path)
     atomic_write(unit_path, unit_text, mode=0o644)
 
-    reload_res = subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, timeout=10)
+    reload_res = subprocess.run(
+        ["systemctl", "--user", "daemon-reload"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     if reload_res.returncode != 0:
         _restore_systemd_unit(unit_path, label, existed, backup_text)
         raise CliError(
             "systemctl --user daemon-reload 执行失败。",
             detail=(reload_res.stderr or reload_res.stdout).strip(),
             hints=["可以加上 --no-service 改用普通后台进程模式启动。"],
+            code="service_register_failed",
+            extra={"existed": True} if existed else None,
         )
 
     enable_res = subprocess.run(
         ["systemctl", "--user", "enable", "--now", "%s.service" % validate_label(label)],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=15,
@@ -1203,6 +1378,8 @@ def start_systemd(
             "无法启动 systemd 用户服务（%s）。" % label,
             detail=(enable_res.stderr or enable_res.stdout).strip(),
             hints=["可以加上 --no-service 改用普通后台进程模式启动。"],
+            code="service_register_failed",
+            extra={"existed": True} if existed else None,
         )
     return unit_path, existed, backup_text
 
@@ -1215,6 +1392,7 @@ def stop_systemd(
         return False
     done = subprocess.run(
         ["systemctl", "--user", "stop", "%s.service" % validate_label(label)],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=10,
@@ -1234,6 +1412,7 @@ def rollback_systemd(
     try:
         subprocess.run(
             ["systemctl", "--user", "disable", "--now", "%s.service" % validate_label(label)],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=10,
@@ -1250,7 +1429,13 @@ def remove_systemd(install_dir: str, label: str, home: Optional[str] = None) -> 
     if not _systemd_belongs_to(unit_path, install_dir):
         return False
     unit_name = "%s.service" % validate_label(label)
-    subprocess.run(["systemctl", "--user", "disable", "--now", unit_name], capture_output=True, text=True, timeout=10)
+    subprocess.run(
+        ["systemctl", "--user", "disable", "--now", unit_name],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
     _wait_lock_released(install_dir, timeout=STOP_TIMEOUT_SEC)
     removed = False
     if os.path.isfile(unit_path):
@@ -1260,7 +1445,13 @@ def remove_systemd(install_dir: str, label: str, home: Optional[str] = None) -> 
         except OSError:
             pass
     if removed:
-        subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, text=True, timeout=10)
+        subprocess.run(
+            ["systemctl", "--user", "daemon-reload"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
     return removed
 
 
@@ -1271,7 +1462,7 @@ def read_pid_file(install_dir: str) -> Optional[int]:
     try:
         with open(path, "r", encoding="utf-8") as fh:
             text = fh.read().strip()
-        return int(text) if text.isdigit() and int(text) > 1 else None
+        return int(text) if text and text.isascii() and text.isdigit() and int(text) > 1 else None
     except OSError:
         return None
 
@@ -1290,6 +1481,7 @@ def _process_cmdline(pid: int) -> str:
         try:
             done = subprocess.run(
                 [ps_bin, "-p", str(pid), "-o", "command="],
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=3,
@@ -1395,6 +1587,7 @@ def _probe_owned_service(install_dir: str, port: int) -> Dict[str, object]:
         "health_ok": health_ok,
         "auth_status": auth_status,
         "targets": targets if isinstance(targets, dict) else None,
+        "target_ids": extract_target_ids(targets),
         "key_error": key_err,
         "owned": owned,
     }
@@ -1413,15 +1606,18 @@ def wait_until_healthy(
         if proc is not None and proc.poll() is not None:
             reason, hints, tail = diagnose_stderr(install_dir, port)
             detail = "\n".join(tail[-5:]) if tail else ""
-            raise CliError(reason, hints=hints, detail=detail)
+            raise CliError(reason, hints=hints, detail=detail, code="health_failed")
 
-        status, health = http_get_json(port, "/health", timeout=6.0)
+        req_timeout = min(6.0, max(0.5, deadline - time.monotonic()))
+        status, health = http_get_json(port, "/health", timeout=req_timeout)
         if status == 200 and isinstance(health, dict) and health.get("status") == "ok":
             if not is_lock_held(install_dir):
                 alt_port = port + 1 if port < 65535 else port - 1
                 raise CliError(
                     "端口 %d 返回了健康响应，但锁文件未被当前目录持有（可能是另一份 paihuo 占用了该端口）。" % port,
                     hints=["请换用其他端口，例如 --port %d。" % alt_port],
+                    code="port_in_use_by_other_paihuo",
+                    extra={"port": port, "suggested_port": alt_port},
                 )
             api_key = read_api_key(install_dir)
             auth_status, targets = http_get_json(port, "/targets", key=api_key, timeout=2.0)
@@ -1433,6 +1629,8 @@ def wait_until_healthy(
                 raise CliError(
                     "端口 %d 上的服务与当前目录密钥不匹配（不是当前安装的 paihuo）。" % port,
                     hints=["请换用其他端口，例如 --port %d。" % alt_port],
+                    code="auth_mismatch",
+                    extra={"port": port, "suggested_port": alt_port},
                 )
 
         if time.monotonic() >= deadline:
@@ -1444,7 +1642,7 @@ def wait_until_healthy(
     if last_auth_status is not None and last_auth_status != 200:
         reason = "服务已启动，但鉴权接口 /targets 返回异常状态码 %d。" % last_auth_status
     detail = "\n".join(tail[-5:]) if tail else ""
-    raise CliError(reason, hints=hints, detail=detail)
+    raise CliError(reason, hints=hints, detail=detail, code="health_failed")
 
 
 def _format_target_summary(health: Dict[str, object]) -> str:
@@ -1485,34 +1683,50 @@ def _start_and_verify(
     python_bin: str,
     bin_path: Optional[str],
     no_service: bool = False,
-) -> Tuple[str, Optional[str], Dict[str, object]]:
+) -> Tuple[str, Optional[str], Dict[str, object], List[str]]:
     mode, fallback_note = choose_service_mode(no_service=no_service)
     home = default_home()
     service_path = build_service_path(home=home)
     check_port_available_for_start(install_dir, port)
+    targets_payload: Dict[str, object] = {}
 
     if mode == "launchd":
-        plist_path, existed, backup_bytes = start_launchd(install_dir, label, python_bin, port, service_path, home)
         try:
-            health, _ = wait_until_healthy(install_dir, port)
-        except Exception:
-            rollback_launchd(install_dir, label, plist_path, existed, backup_bytes=backup_bytes, home=home)
-            raise
+            plist_path, existed, backup_bytes = start_launchd(install_dir, label, python_bin, port, service_path, home)
+        except CliError as exc:
+            if exc.code != "service_register_failed" or (exc.extra or {}).get("existed"):
+                raise
+            mode = "background"
+            fallback_note = "macOS launchd 注册受限，已自动改用后台进程启动（重启电脑后运行 paihuo start 即可）。"
+        else:
+            try:
+                health, targets_payload = wait_until_healthy(install_dir, port)
+            except Exception:
+                rollback_launchd(install_dir, label, plist_path, existed, backup_bytes=backup_bytes, home=home)
+                raise
     elif mode == "systemd":
-        unit_path, existed, backup_text = start_systemd(install_dir, label, python_bin, port, service_path, home)
         try:
-            health, _ = wait_until_healthy(
-                install_dir,
-                port,
-                extra_log_fn=lambda: _systemd_journal_tail(label),
-            )
-        except Exception:
-            rollback_systemd(install_dir, label, unit_path, existed, backup_text=backup_text)
-            raise
-    else:
+            unit_path, existed, backup_text = start_systemd(install_dir, label, python_bin, port, service_path, home)
+        except CliError as exc:
+            if exc.code != "service_register_failed" or (exc.extra or {}).get("existed"):
+                raise
+            mode = "background"
+            fallback_note = "systemd 用户服务注册失败，已自动改用后台进程启动（重启电脑后运行 paihuo start 即可）。"
+        else:
+            try:
+                health, targets_payload = wait_until_healthy(
+                    install_dir,
+                    port,
+                    extra_log_fn=lambda: _systemd_journal_tail(label),
+                )
+            except Exception:
+                rollback_systemd(install_dir, label, unit_path, existed, backup_text=backup_text)
+                raise
+
+    if mode == "background":
         proc = start_background(install_dir, python_bin, port, service_path)
         try:
-            health, _ = wait_until_healthy(install_dir, port, proc=proc)
+            health, targets_payload = wait_until_healthy(install_dir, port, proc=proc)
         except Exception:
             stop_background(install_dir, timeout=3.0, proc=proc)
             raise
@@ -1527,7 +1741,7 @@ def _start_and_verify(
             "bin_path": bin_path,
         },
     )
-    return mode, fallback_note, health
+    return mode, fallback_note, health, extract_target_ids(targets_payload)
 
 
 def _stop_current(install_dir: str, explicit_label: Optional[str] = None) -> List[str]:
@@ -1566,7 +1780,17 @@ def _require_paihuo_py(install_dir: str) -> None:
         raise CliError(
             "目录 %s 中找不到 paihuo.py。" % install_dir,
             hints=["请先运行 install.sh 安装，或使用 --dir 指定正确的 paihuo 目录。"],
+            code="missing_paihuo",
         )
+
+
+def _format_target_ids_line(target_ids: Sequence[str], health: Dict[str, object]) -> str:
+    if target_ids:
+        shown = "、".join(target_ids[:12])
+        if len(target_ids) > 12:
+            shown += " 等 %d 个" % len(target_ids)
+        return shown
+    return _format_target_summary(health)
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
@@ -1577,6 +1801,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
     bin_dir = os.path.abspath(os.path.expanduser(args.bin_dir)) if args.bin_dir else default_bin_dir()
     python_bin = default_python_bin()
 
+    # Pre-flight port check BEFORE touching wrapper, shell rc, configs, or stopping a running service.
+    running_here = is_lock_held(install_dir)
+    if not args.no_start:
+        if not running_here:
+            check_port_available_for_start(install_dir, port)
+        else:
+            prev_port = read_service_meta(install_dir).get("port")
+            if prev_port is not None and prev_port != port:
+                check_port_available_for_start(install_dir, port, allow_owned=False)
+
     say("[1/4] 准备命令行入口 ...")
     wrapper_path = install_cli_wrapper(install_dir, bin_dir, python_bin)
     path_info = ensure_bin_in_shell_rc(bin_dir, no_edit=args.no_path_edit)
@@ -1586,6 +1820,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     init_info = init_config(install_dir, python_bin=python_bin, refresh=args.refresh_targets)
     tools = init_info["tools"]
     cli_names = [str(c["name"]) for c in tools["clis"]]  # type: ignore[index]
+    key_path = os.path.join(install_dir, "api-key.txt")
     say("  [OK] 密钥文件：%s（仅本人可读写）" % ("已新生成" if init_info["key_created"] else "已保留现有密钥"))
     if cli_names:
         say("  [OK] 检测到命令行工具：%s" % "、".join(cli_names))
@@ -1593,33 +1828,58 @@ def cmd_setup(args: argparse.Namespace) -> int:
         say("  [!] 未检测到 claude/codex/grok/opencode，已配置 mock 目标用于自检")
 
     if args.no_start:
+        planned_mode, planned_fallback = ("background", None) if args.no_service else choose_service_mode()
         write_service_meta(
             install_dir,
             {
                 "port": port,
-                "mode": "background" if args.no_service else choose_service_mode()[0],
+                "mode": planned_mode,
                 "python": python_bin,
                 "label": label,
                 "bin_path": wrapper_path,
             },
         )
+        if JSON_MODE:
+            emit_json(
+                {
+                    "ok": True,
+                    "command": "setup",
+                    "status": "initialized",
+                    "install_dir": install_dir,
+                    "bin_path": wrapper_path,
+                    "in_path": bool(path_info.get("in_path")),
+                    "rc_file": path_info.get("rc_file"),
+                    "rc_updated": bool(path_info.get("updated")),
+                    "port": port,
+                    "http_url": "http://127.0.0.1:%d" % port,
+                    "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+                    "key_path": key_path,
+                    "key_created": bool(init_info["key_created"]),
+                    "service_mode": planned_mode,
+                    "service_fallback": planned_fallback,
+                    "detected_clis": cli_names,
+                    "target_ids": [],
+                }
+            )
+            return 0
         say("[3/4] 已按 --no-start 跳过启动服务。")
         say("[4/4] 已跳过健康检查。")
         say("")
-        say("安装与初始化已完成。之后运行 paihuo start 即可启动服务。")
+        say("安装与初始化已完成。之后运行 %s start 即可启动服务。" % (wrapper_path if not path_info.get("in_path") else "paihuo"))
         _print_path_hint(path_info)
         return 0
 
     say("[3/4] 启动 paihuo 服务（端口 %d）..." % port)
-    if is_lock_held(install_dir):
+    if running_here:
         say("  [OK] 检测到当前目录的服务正在运行，正在重启以应用最新文件...")
         _stop_current(install_dir, explicit_label=label)
         if is_lock_held(install_dir):
             raise CliError(
                 "当前目录的旧 paihuo 进程仍在运行且未能停止。",
                 hints=["请先运行 paihuo stop 或检查 paihuo logs 后再重试。"],
+                code="stop_failed",
             )
-    mode, fallback_note, health = _start_and_verify(
+    mode, fallback_note, health, target_ids = _start_and_verify(
         install_dir,
         port=port,
         label=label,
@@ -1633,13 +1893,38 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
     say("[4/4] 验证健康与鉴权 ...")
     say("  [OK] /health 与 /targets 均响应正常")
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "setup",
+                "status": "running",
+                "install_dir": install_dir,
+                "bin_path": wrapper_path,
+                "in_path": bool(path_info.get("in_path")),
+                "rc_file": path_info.get("rc_file"),
+                "rc_updated": bool(path_info.get("updated")),
+                "port": port,
+                "http_url": "http://127.0.0.1:%d" % port,
+                "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+                "key_path": key_path,
+                "key_created": bool(init_info["key_created"]),
+                "service_mode": mode,
+                "service_fallback": fallback_note,
+                "detected_clis": cli_names,
+                "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
+                "target_ids": target_ids,
+                "island": health.get("island"),
+            }
+        )
+        return 0
     say("")
     say("paihuo 已安装并成功启动！")
     say("  HTTP 地址：http://127.0.0.1:%d" % port)
     say("  MCP 地址： http://127.0.0.1:%d/mcp" % port)
     say("  安装目录： %s" % install_dir)
-    say("  密钥文件： %s（查看请用 paihuo key）" % os.path.join(install_dir, "api-key.txt"))
-    say("  已就绪目标：%s" % _format_target_summary(health))
+    say("  密钥文件： %s（查看请用 paihuo key）" % key_path)
+    say("  已就绪目标：%s" % _format_target_ids_line(target_ids, health))
     say("")
     say("常用命令：paihuo status | paihuo doctor | paihuo logs | paihuo restart | paihuo stop | paihuo uninstall")
     _print_path_hint(path_info)
@@ -1664,6 +1949,20 @@ def _print_path_hint(path_info: Dict[str, object]) -> None:
 def cmd_init(args: argparse.Namespace) -> int:
     install_dir = resolve_dir(args.dir)
     info = init_config(install_dir, refresh=args.refresh)
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "init",
+                "install_dir": install_dir,
+                "key_path": os.path.join(install_dir, "api-key.txt"),
+                "key_created": bool(info["key_created"]),
+                "created_files": info["created_files"],
+                "updated_files": info["updated_files"],
+                "added_clis": info["added_clis"],
+            }
+        )
+        return 0
     say("[OK] 配置初始化完成：%s" % install_dir)
     if info["key_created"]:
         say("  - 已生成密钥文件 api-key.txt（权限 600）")
@@ -1693,6 +1992,26 @@ def cmd_start(args: argparse.Namespace) -> int:
 
     probe = _probe_owned_service(install_dir, port)
     if probe["owned"]:
+        health = probe["health"] or {}
+        if JSON_MODE:
+            emit_json(
+                {
+                    "ok": True,
+                    "command": "start",
+                    "status": "running",
+                    "already_running": True,
+                    "install_dir": install_dir,
+                    "port": port,
+                    "http_url": "http://127.0.0.1:%d" % port,
+                    "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+                    "service_mode": str(meta.get("mode") or ""),
+                    "service_fallback": None,
+                    "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
+                    "target_ids": probe["target_ids"],
+                    "island": health.get("island"),
+                }
+            )
+            return 0
         say("[OK] paihuo 已在运行中：http://127.0.0.1:%d" % port)
         return 0
 
@@ -1701,9 +2020,11 @@ def cmd_start(args: argparse.Namespace) -> int:
         raise CliError(
             "当前目录的 paihuo 已在运行（端口 %s）。" % (old_port if old_port else "未知"),
             hints=["如需重启或更换端口，请先运行 paihuo stop，再执行 paihuo start --port %d。" % port],
+            code="already_running",
+            extra={"port": old_port},
         )
 
-    mode, fallback_note, health = _start_and_verify(
+    mode, fallback_note, health, target_ids = _start_and_verify(
         install_dir,
         port=port,
         label=label,
@@ -1711,10 +2032,29 @@ def cmd_start(args: argparse.Namespace) -> int:
         bin_path=bin_path,
         no_service=args.no_service,
     )
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "start",
+                "status": "running",
+                "already_running": False,
+                "install_dir": install_dir,
+                "port": port,
+                "http_url": "http://127.0.0.1:%d" % port,
+                "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+                "service_mode": mode,
+                "service_fallback": fallback_note,
+                "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
+                "target_ids": target_ids,
+                "island": health.get("island"),
+            }
+        )
+        return 0
     if fallback_note:
         say("[!] " + fallback_note)
     say("[OK] paihuo 已启动：http://127.0.0.1:%d（%s）" % (port, _mode_label(mode)))
-    say("     已就绪目标：%s" % _format_target_summary(health))
+    say("     已就绪目标：%s" % _format_target_ids_line(target_ids, health))
     return 0
 
 
@@ -1725,7 +2065,11 @@ def cmd_stop(args: argparse.Namespace) -> int:
         raise CliError(
             "已发送停止信号，但服务进程仍未退出。",
             hints=["请稍候几秒再运行 paihuo status，或用 paihuo logs 查看日志。"],
+            code="stop_failed",
         )
+    if JSON_MODE:
+        emit_json({"ok": True, "command": "stop", "status": "stopped", "install_dir": install_dir})
+        return 0
     say("[OK] paihuo 已停止。")
     return 0
 
@@ -1742,14 +2086,17 @@ def cmd_restart(args: argparse.Namespace) -> int:
     bin_path = str(meta["bin_path"]) if isinstance(meta.get("bin_path"), str) else None
 
     init_config(install_dir, python_bin=python_bin)
+    if is_lock_held(install_dir) and meta.get("port") is not None and meta.get("port") != port:
+        check_port_available_for_start(install_dir, port, allow_owned=False)
     _stop_current(install_dir, explicit_label=label)
     if is_lock_held(install_dir):
         raise CliError(
             "旧服务进程仍未退出，无法重启。",
             hints=["请运行 paihuo status 或 paihuo logs 查看原因。"],
+            code="stop_failed",
         )
 
-    mode, fallback_note, health = _start_and_verify(
+    mode, fallback_note, health, target_ids = _start_and_verify(
         install_dir,
         port=port,
         label=label,
@@ -1757,10 +2104,28 @@ def cmd_restart(args: argparse.Namespace) -> int:
         bin_path=bin_path,
         no_service=args.no_service,
     )
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "restart",
+                "status": "running",
+                "install_dir": install_dir,
+                "port": port,
+                "http_url": "http://127.0.0.1:%d" % port,
+                "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+                "service_mode": mode,
+                "service_fallback": fallback_note,
+                "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
+                "target_ids": target_ids,
+                "island": health.get("island"),
+            }
+        )
+        return 0
     if fallback_note:
         say("[!] " + fallback_note)
     say("[OK] paihuo 已重启：http://127.0.0.1:%d（%s）" % (port, _mode_label(mode)))
-    say("     已就绪目标：%s" % _format_target_summary(health))
+    say("     已就绪目标：%s" % _format_target_ids_line(target_ids, health))
     return 0
 
 
@@ -1770,32 +2135,92 @@ def cmd_status(args: argparse.Namespace) -> int:
     meta = read_service_meta(install_dir)
     mode = str(meta.get("mode") or "")
     probe = _probe_owned_service(install_dir, port)
+    key_path = os.path.join(install_dir, "api-key.txt")
 
     if probe["owned"]:
         health = probe["health"] or {}
+        if JSON_MODE:
+            emit_json(
+                {
+                    "ok": True,
+                    "command": "status",
+                    "state": "running",
+                    "install_dir": install_dir,
+                    "bin_path": meta.get("bin_path"),
+                    "port": port,
+                    "http_url": "http://127.0.0.1:%d" % port,
+                    "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+                    "key_path": key_path,
+                    "service_mode": mode,
+                    "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
+                    "target_ids": probe["target_ids"],
+                    "island": health.get("island"),
+                }
+            )
+            return 0
         say("[OK] 运行中：http://127.0.0.1:%d" % port)
         say("     MCP 地址：http://127.0.0.1:%d/mcp" % port)
         if mode:
             say("     服务模式：%s" % _mode_label(mode))
-        say("     已就绪目标：%s" % _format_target_summary(health))
+        say("     已就绪目标：%s" % _format_target_ids_line(probe["target_ids"], health))  # type: ignore[arg-type]
         return 0
 
     if probe["health_ok"] and not probe["lock_held"]:
-        say("[!] 端口 %d 上有其他 paihuo 在运行，不是当前目录（%s）的服务。" % (port, install_dir))
-        say("    请用 --port 查看或指定正确端口。")
-        return 1
+        state, code, msg = (
+            "port_in_use_by_other_paihuo",
+            "port_in_use_by_other_paihuo",
+            "端口 %d 上有其他 paihuo 在运行，不是当前目录（%s）的服务。" % (port, install_dir),
+        )
+        hints = ["请用 --port 查看或指定正确端口。"]
+    elif probe["health_ok"] and probe["auth_status"] == 401:
+        state, code, msg = (
+            "auth_mismatch",
+            "auth_mismatch",
+            "端口 %d 上有服务在响应，但密钥与当前目录不匹配。" % port,
+        )
+        hints = ["请检查 api-key.txt 或更换端口。"]
+    elif probe["lock_held"]:
+        state, code, msg = (
+            "unhealthy",
+            "health_failed",
+            "当前目录的进程仍在运行，但端口 %d 健康检查未通过。" % port,
+        )
+        hints = ["运行 paihuo doctor 或 paihuo logs 查看原因。"]
+    elif port_listening(port):
+        holder = describe_port_holder(port)
+        who = "（%s）" % holder if holder else ""
+        state, code, msg = (
+            "port_in_use",
+            "port_in_use",
+            "端口 %d 已被其他程序占用%s。" % (port, who),
+        )
+        hints = ["请用 --port 指定其他端口，或停掉占用程序。"]
+    else:
+        state, code, msg = (
+            "stopped",
+            "not_running",
+            "未运行（端口 %d）。" % port,
+        )
+        hints = ["运行 paihuo start 启动服务。"]
 
-    if probe["health_ok"] and probe["auth_status"] == 401:
-        say("[X] 端口 %d 上有服务在响应，但密钥与当前目录不匹配。" % port)
+    if JSON_MODE:
+        payload: Dict[str, object] = {
+            "ok": False,
+            "command": "status",
+            "state": state,
+            "code": code,
+            "message": msg,
+            "install_dir": install_dir,
+            "port": port,
+            "hints": hints,
+        }
+        if code in ("port_in_use_by_other_paihuo", "port_in_use"):
+            payload["suggested_port"] = port + 1 if port < 65535 else port - 1
+        emit_json(payload)
         return 1
-
-    if probe["lock_held"]:
-        say("[X] 当前目录的进程仍在运行，但端口 %d 健康检查未通过。" % port)
-        say("    建议运行：paihuo doctor 或 paihuo logs")
-        return 1
-
-    say("[!] 未运行（端口 %d）。" % port)
-    say("    启动命令：paihuo start")
+    prefix = "[X]" if state in ("auth_mismatch", "unhealthy", "port_in_use") else "[!]"
+    say("%s %s" % (prefix, msg))
+    say("    %s" % hints[0])
     return 1
 
 
@@ -1803,16 +2228,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     install_dir = resolve_dir(args.dir)
     port = effective_port(install_dir, args.port)
     failures = 0
+    checks: List[Dict[str, object]] = []
+    target_ids: List[str] = []
 
-    def ok(msg: str) -> None:
+    def ok(name: str, msg: str) -> None:
+        checks.append({"name": name, "status": "ok", "message": msg})
         say("[OK] " + msg)
 
-    def warn(msg: str) -> None:
+    def warn(name: str, msg: str) -> None:
+        checks.append({"name": name, "status": "warn", "message": msg})
         say("[!] " + msg)
 
-    def fail(msg: str, fix: str) -> None:
+    def fail(name: str, msg: str, fix: str) -> None:
         nonlocal failures
         failures += 1
+        checks.append({"name": name, "status": "fail", "message": msg, "fix": fix})
         say("[X] " + msg)
         say("    修复：" + fix)
 
@@ -1820,81 +2250,101 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     say("")
 
     if sys.version_info >= (3, 9):
-        ok("Python 版本：%d.%d.%d" % sys.version_info[:3])
+        ok("python", "Python 版本：%d.%d.%d" % sys.version_info[:3])
     else:
         fail(
+            "python",
             "Python 版本过低：%d.%d.%d（需要 3.9 及以上）" % sys.version_info[:3],
             "安装 Python 3.9+ 后重新运行 install.sh。",
         )
 
     if os.path.isfile(os.path.join(install_dir, "paihuo.py")):
-        ok("核心文件 paihuo.py 存在")
+        ok("core_file", "核心文件 paihuo.py 存在")
     else:
-        fail("缺少 paihuo.py：%s" % install_dir, "重新运行 install.sh 安装。")
+        fail("core_file", "缺少 paihuo.py：%s" % install_dir, "重新运行 install.sh 安装。")
 
     key_path = os.path.join(install_dir, "api-key.txt")
     if not os.path.exists(key_path):
-        fail("缺少密钥文件 api-key.txt", "运行 paihuo init 自动生成。")
+        fail("api_key", "缺少密钥文件 api-key.txt", "运行 paihuo init 自动生成。")
     else:
         try:
             key = read_api_key(install_dir)
             mode = os.stat(key_path).st_mode & 0o777
             if mode & 0o077:
-                fail("密钥文件权限过宽（%o）" % mode, "执行 chmod 600 %s 或运行 paihuo init。" % shlex.quote(key_path))
+                fail("api_key", "密钥文件权限过宽（%o）" % mode, "执行 chmod 600 %s 或运行 paihuo init。" % shlex.quote(key_path))
             elif key:
-                ok("密钥文件正常（权限 %o）" % mode)
+                ok("api_key", "密钥文件正常（权限 %o）" % mode)
         except CliError as exc:
-            fail(exc.message, "删除空文件后运行 paihuo init。")
+            fail("api_key", exc.message, "删除空文件后运行 paihuo init。")
 
     for name in CONFIG_FILES:
         cfg_path = os.path.join(install_dir, name)
         if not os.path.exists(cfg_path):
-            warn("配置文件尚未创建：%s（可运行 paihuo init）" % name)
+            warn("config:" + name, "配置文件尚未创建：%s（可运行 paihuo init）" % name)
             continue
         try:
             items = validate_json_list_file(cfg_path)
-            ok("配置 %s 有效（%d 项）" % (name, len(items)))
+            ok("config:" + name, "配置 %s 有效（%d 项）" % (name, len(items)))
         except CliError as exc:
-            fail(exc.message, "修正该文件 JSON 语法，或备份删除后运行 paihuo init。")
+            fail("config:" + name, exc.message, "修正该文件 JSON 语法，或备份删除后运行 paihuo init。")
 
     probe = _probe_owned_service(install_dir, port)
     if probe["owned"]:
-        ok("服务运行正常，/health 与 /targets 鉴权均通过")
-        say("     目标：%s" % _format_target_summary(probe["health"] or {}))
+        target_ids = list(probe["target_ids"])  # type: ignore[arg-type]
+        ok("service", "服务运行正常，/health 与 /targets 鉴权均通过")
+        say("     目标：%s" % _format_target_ids_line(target_ids, probe["health"] or {}))
     elif probe["health_ok"] and not probe["lock_held"]:
-        fail("端口 %d 被其他目录的 paihuo 占用" % port, "改用其他端口启动，例如 paihuo start --port %d。" % (port + 1 if port < 65535 else port - 1))
+        fail("service", "端口 %d 被其他目录的 paihuo 占用" % port, "改用其他端口启动，例如 paihuo start --port %d。" % (port + 1 if port < 65535 else port - 1))
     elif probe["lock_held"]:
-        fail("进程在运行但端口 %d 未通过健康检查" % port, "运行 paihuo logs 查看错误原因，或 paihuo restart。")
+        fail("service", "进程在运行但端口 %d 未通过健康检查" % port, "运行 paihuo logs 查看错误原因，或 paihuo restart。")
     elif port_listening(port):
         holder = describe_port_holder(port)
         who = "（%s）" % holder if holder else ""
         alt_port = port + 1 if port < 65535 else port - 1
         fail(
+            "service",
             "端口 %d 已被其他程序占用%s" % (port, who),
             "换用其他端口启动，例如 paihuo start --port %d，或先停掉占用该端口的程序。" % alt_port,
         )
     else:
-        fail("服务当前未运行（端口 %d）" % port, "运行 paihuo start 启动服务。")
+        fail("service", "服务当前未运行（端口 %d）" % port, "运行 paihuo start 启动服务。")
 
     tools = detect_local_tools()
     cli_names = [str(c["name"]) for c in tools["clis"]]  # type: ignore[index]
     if cli_names:
-        ok("本机可用命令行工具：%s" % "、".join(cli_names))
+        ok("clis", "本机可用命令行工具：%s" % "、".join(cli_names))
     else:
-        warn("未检测到 claude/codex/grok/opencode（不影响 mock 自检；安装后运行 paihuo init --refresh）")
+        warn("clis", "未检测到 claude/codex/grok/opencode（不影响 mock 自检；安装后运行 paihuo init --refresh）")
     if tools["npx"]:
-        ok("检测到 npx：%s" % tools["npx"])
+        ok("npx", "检测到 npx：%s" % tools["npx"])
     else:
-        warn("未检测到 npx（如要用 Claude/Codex ACP 目标，需先安装 Node.js）")
+        warn("npx", "未检测到 npx（如要用 Claude/Codex ACP 目标，需先安装 Node.js）")
     if tools["island"]:
-        ok("检测到 Vibe Island CLI")
+        ok("island", "检测到 Vibe Island CLI")
     else:
-        warn("未安装 Vibe Island CLI（可选，不影响本地目标）")
+        warn("island", "未安装 Vibe Island CLI（可选，不影响本地目标）")
 
-    if shutil.which("paihuo"):
-        ok("PATH 中可直接调用 paihuo 命令")
+    in_path = bool(shutil.which("paihuo"))
+    if in_path:
+        ok("path", "PATH 中可直接调用 paihuo 命令")
     else:
-        warn("当前 PATH 中未找到 paihuo（重新打开终端，或检查 ~/.local/bin 是否在 PATH 中）")
+        warn("path", "当前 PATH 中未找到 paihuo（重新打开终端，或检查 ~/.local/bin 是否在 PATH 中）")
+
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": failures == 0,
+                "command": "doctor",
+                "install_dir": install_dir,
+                "port": port,
+                "failures": failures,
+                "checks": checks,
+                "target_ids": target_ids,
+                "detected_clis": cli_names,
+                "in_path": in_path,
+            }
+        )
+        return 1 if failures else 0
 
     say("")
     if failures:
@@ -1907,12 +2357,27 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 def cmd_logs(args: argparse.Namespace) -> int:
     install_dir = resolve_dir(args.dir)
     if args.lines < 1:
-        raise CliError("行数必须为正整数。")
+        raise CliError("行数必须为正整数。", code="invalid_args")
     filename = "stdout.log" if args.stdout else "stderr.log"
     path = os.path.join(install_dir, filename)
     lines = read_tail_lines(path, limit=args.lines)
+    source = filename
     if not lines and not args.stdout and read_service_meta(install_dir).get("mode") == "systemd":
         lines = _systemd_journal_tail(effective_label(install_dir), limit=args.lines)
+        if lines:
+            source = "journalctl"
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "logs",
+                "install_dir": install_dir,
+                "source": source,
+                "path": path,
+                "lines": lines,
+            }
+        )
+        return 0
     if not lines:
         say("暂无日志（%s）。" % path)
         return 0
@@ -1922,14 +2387,35 @@ def cmd_logs(args: argparse.Namespace) -> int:
 
 
 def cmd_key(args: argparse.Namespace) -> int:
+    if args.raw and JSON_MODE:
+        raise CliError(
+            "安全起见，--json 模式不输出明文密钥。",
+            hints=["如需读取密钥文件路径请使用 paihuo key --json，或仅在本地管道中使用 paihuo key --raw。"],
+            code="invalid_args",
+        )
     install_dir = resolve_dir(args.dir)
     key = read_api_key(install_dir)
     if args.raw:
         say(key)
         return 0
     port = effective_port(install_dir)
-    say("密钥（已脱敏）：%s" % mask_key(key))
-    say("密钥文件路径：  %s" % os.path.join(install_dir, "api-key.txt"))
+    key_path = os.path.join(install_dir, "api-key.txt")
+    masked = mask_key(key)
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "key",
+                "install_dir": install_dir,
+                "key_path": key_path,
+                "key_masked": masked,
+                "http_url": "http://127.0.0.1:%d" % port,
+                "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+            }
+        )
+        return 0
+    say("密钥（已脱敏）：%s" % masked)
+    say("密钥文件路径：  %s" % key_path)
     say("HTTP 调用示例： curl -sS -H \"Authorization: Bearer $(paihuo key --raw)\" http://127.0.0.1:%d/targets" % port)
     say("MCP 地址：      http://127.0.0.1:%d/mcp（请求头带 Authorization: Bearer <密钥>）" % port)
     say("如需输出完整密钥，请运行：paihuo key --raw")
@@ -1988,12 +2474,16 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         raise CliError(
             "服务进程仍在运行，已中止卸载（不会在运行中删除文件）。",
             hints=["请先运行 paihuo stop 确认服务退出后再执行 uninstall。"],
+            code="stop_failed",
         )
+    removed_service = False
     if platform.system() == "Darwin" and shutil.which("launchctl"):
         if remove_launchd(install_dir, label):
+            removed_service = True
             say("[OK] 已移除 launchd 服务：%s" % label)
     if platform.system() == "Linux" and shutil.which("systemctl"):
         if remove_systemd(install_dir, label):
+            removed_service = True
             say("[OK] 已移除 systemd 用户服务：%s" % label)
 
     candidates: List[str] = []
@@ -2007,6 +2497,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
     seen = set()
     removed_wrapper = False
+    removed_wrapper_paths: List[str] = []
     for wrapper in candidates:
         norm = os.path.normpath(wrapper)
         if norm in seen:
@@ -2016,27 +2507,44 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             try:
                 os.unlink(norm)
                 removed_wrapper = True
+                removed_wrapper_paths.append(norm)
                 say("[OK] 已移除命令入口：%s" % norm)
             except OSError as exc:
                 say("[!] 无法移除命令入口 %s：%s" % (norm, exc))
 
+    cleaned_rc: List[str] = []
     if removed_wrapper:
         cleaned_rc = remove_shell_rc_block()
         for rc_path in cleaned_rc:
             say("[OK] 已清理 shell 配置中的 PATH 块：%s" % rc_path)
 
+    purged = False
     if args.purge:
         if os.path.exists(install_dir) or os.path.islink(install_dir):
             if not _is_safe_to_purge(install_dir):
                 raise CliError(
                     "出于安全考虑，拒绝删除非 paihuo 安装目录或符号链接：%s" % install_dir,
                     hints=["请确认 --dir 指向包含 paihuo.py 的实际安装目录。"],
+                    code="unsafe_purge",
                 )
             shutil.rmtree(install_dir)
+            purged = True
             say("[OK] 已删除安装与数据目录：%s" % install_dir)
     else:
         say("[OK] 卸载完成。配置、密钥与日志仍保留在：%s" % install_dir)
         say("     如需一并删除数据目录，请加上 --purge。")
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "uninstall",
+                "install_dir": install_dir,
+                "removed_service": removed_service,
+                "removed_wrappers": removed_wrapper_paths,
+                "cleaned_rc_files": cleaned_rc,
+                "purged": purged,
+            }
+        )
     return 0
 
 
@@ -2070,8 +2578,14 @@ def build_parser() -> argparse.ArgumentParser:
         add_help=False,
         allow_abbrev=False,
     )
+
+    def _add_common(subparser: argparse.ArgumentParser) -> None:
+        subparser.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+        subparser.add_argument("--verbose", action="store_true", default=argparse.SUPPRESS)
+
     parser.add_argument("-h", "--help", action="store_true")
-    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--json", action="store_true", default=False)
+    parser.add_argument("--verbose", action="store_true", default=False)
 
     sub = parser.add_subparsers(dest="command")
 
@@ -2085,12 +2599,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--no-path-edit", action="store_true")
     p_setup.add_argument("--refresh-targets", action="store_true")
     p_setup.add_argument("-h", "--help", action="store_true")
+    _add_common(p_setup)
     p_setup.set_defaults(func=cmd_setup)
 
     p_init = sub.add_parser("init", add_help=False, allow_abbrev=False)
     p_init.add_argument("--dir")
     p_init.add_argument("--refresh", action="store_true")
     p_init.add_argument("-h", "--help", action="store_true")
+    _add_common(p_init)
     p_init.set_defaults(func=cmd_init)
 
     p_start = sub.add_parser("start", add_help=False, allow_abbrev=False)
@@ -2099,12 +2615,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_start.add_argument("--label")
     p_start.add_argument("--no-service", action="store_true")
     p_start.add_argument("-h", "--help", action="store_true")
+    _add_common(p_start)
     p_start.set_defaults(func=cmd_start)
 
     p_stop = sub.add_parser("stop", add_help=False, allow_abbrev=False)
     p_stop.add_argument("--dir")
     p_stop.add_argument("--label")
     p_stop.add_argument("-h", "--help", action="store_true")
+    _add_common(p_stop)
     p_stop.set_defaults(func=cmd_stop)
 
     p_restart = sub.add_parser("restart", add_help=False, allow_abbrev=False)
@@ -2113,18 +2631,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_restart.add_argument("--label")
     p_restart.add_argument("--no-service", action="store_true")
     p_restart.add_argument("-h", "--help", action="store_true")
+    _add_common(p_restart)
     p_restart.set_defaults(func=cmd_restart)
 
     p_status = sub.add_parser("status", add_help=False, allow_abbrev=False)
     p_status.add_argument("--dir")
     p_status.add_argument("--port")
     p_status.add_argument("-h", "--help", action="store_true")
+    _add_common(p_status)
     p_status.set_defaults(func=cmd_status)
 
     p_doctor = sub.add_parser("doctor", add_help=False, allow_abbrev=False)
     p_doctor.add_argument("--dir")
     p_doctor.add_argument("--port")
     p_doctor.add_argument("-h", "--help", action="store_true")
+    _add_common(p_doctor)
     p_doctor.set_defaults(func=cmd_doctor)
 
     p_logs = sub.add_parser("logs", add_help=False, allow_abbrev=False)
@@ -2132,12 +2653,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_logs.add_argument("-n", "--lines", type=int, default=50)
     p_logs.add_argument("--stdout", action="store_true")
     p_logs.add_argument("-h", "--help", action="store_true")
+    _add_common(p_logs)
     p_logs.set_defaults(func=cmd_logs)
 
     p_key = sub.add_parser("key", add_help=False, allow_abbrev=False)
     p_key.add_argument("--dir")
     p_key.add_argument("--raw", action="store_true")
     p_key.add_argument("-h", "--help", action="store_true")
+    _add_common(p_key)
     p_key.set_defaults(func=cmd_key)
 
     p_uninstall = sub.add_parser("uninstall", add_help=False, allow_abbrev=False)
@@ -2146,6 +2669,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_uninstall.add_argument("--label")
     p_uninstall.add_argument("--purge", action="store_true")
     p_uninstall.add_argument("-h", "--help", action="store_true")
+    _add_common(p_uninstall)
     p_uninstall.set_defaults(func=cmd_uninstall)
 
     p_check = sub.add_parser("check-plugin", add_help=False, allow_abbrev=False)
@@ -2160,7 +2684,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.set_defaults(func=cmd_serve)
 
     def _refuse(message: str) -> None:
-        raise CliError("命令行参数有误：%s" % message, hints=["运行 paihuo --help 查看支持的命令与选项。"])
+        raise CliError(
+            "命令行参数有误：%s" % message,
+            hints=["运行 paihuo --help 查看支持的命令与选项。"],
+            code="invalid_args",
+        )
 
     parser.error = _refuse  # type: ignore[method-assign]
     for subparser in sub.choices.values():
@@ -2169,39 +2697,93 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    args_list = list(sys.argv[1:] if argv is None else argv)
-    if not args_list:
-        say(HELP_TEXT.rstrip())
-        return 0
-    if args_list[0] in ("-h", "--help", "help"):
-        say(HELP_TEXT.rstrip())
-        return 0
+def _guess_command(argv: Sequence[str]) -> str:
+    for item in argv:
+        if not item.startswith("-"):
+            return item
+    return ""
 
-    parser = build_parser()
-    verbose = "--verbose" in args_list
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    global JSON_MODE
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    prev_json_mode = JSON_MODE
+    JSON_MODE = ("--json" in args_list) or _env_truthy("PAIHUO_JSON")
+    cmd_name = _guess_command(args_list)
     try:
-        args = parser.parse_args(args_list)
-        if getattr(args, "help", False):
-            say(HELP_TEXT.rstrip())
+        if not args_list:
+            if JSON_MODE:
+                emit_json({"ok": True, "command": "help", "usage": HELP_TEXT.rstrip()})
+            else:
+                say(HELP_TEXT.rstrip())
             return 0
-        func = getattr(args, "func", None)
-        if func is None:
-            say(HELP_TEXT.rstrip())
+        if args_list[0] in ("-h", "--help", "help"):
+            if JSON_MODE:
+                emit_json({"ok": True, "command": "help", "usage": HELP_TEXT.rstrip()})
+            else:
+                say(HELP_TEXT.rstrip())
             return 0
-        return int(func(args))
-    except CliError as exc:
-        err_say(format_cli_error(exc))
-        return 1
-    except KeyboardInterrupt:
-        err_say("操作已取消。")
-        return 130
-    except Exception as exc:
-        if verbose:
-            raise
-        err_say("[失败] 发生未预期错误：%s" % exc)
-        err_say("建议：运行 paihuo doctor 排查；如需完整堆栈请加 --verbose。")
-        return 1
+
+        parser = build_parser()
+        verbose = "--verbose" in args_list
+        try:
+            args = parser.parse_args(args_list)
+            JSON_MODE = bool(JSON_MODE or getattr(args, "json", False))
+            if getattr(args, "help", False):
+                if JSON_MODE:
+                    emit_json({"ok": True, "command": "help", "usage": HELP_TEXT.rstrip()})
+                else:
+                    say(HELP_TEXT.rstrip())
+                return 0
+            func = getattr(args, "func", None)
+            if func is None:
+                if JSON_MODE:
+                    emit_json({"ok": True, "command": "help", "usage": HELP_TEXT.rstrip()})
+                else:
+                    say(HELP_TEXT.rstrip())
+                return 0
+            return int(func(args))
+        except CliError as exc:
+            if JSON_MODE:
+                payload: Dict[str, object] = {
+                    "ok": False,
+                    "command": cmd_name,
+                    "code": exc.code,
+                    "message": exc.message,
+                    "detail": exc.detail,
+                    "hints": exc.hints,
+                }
+                if exc.extra:
+                    payload.update(exc.extra)
+                emit_json(payload)
+            else:
+                err_say(format_cli_error(exc))
+            return 1
+        except KeyboardInterrupt:
+            if JSON_MODE:
+                emit_json({"ok": False, "command": cmd_name, "code": "cancelled", "message": "操作已取消。", "hints": []})
+            else:
+                err_say("操作已取消。")
+            return 130
+        except Exception as exc:
+            if verbose:
+                raise
+            if JSON_MODE:
+                emit_json(
+                    {
+                        "ok": False,
+                        "command": cmd_name,
+                        "code": "unexpected_error",
+                        "message": str(exc),
+                        "hints": ["运行 paihuo doctor --json 排查；如需堆栈请加 --verbose。"],
+                    }
+                )
+            else:
+                err_say("[失败] 发生未预期错误：%s" % exc)
+                err_say("建议：运行 paihuo doctor 排查；如需完整堆栈请加 --verbose。")
+            return 1
+    finally:
+        JSON_MODE = prev_json_mode
 
 
 if __name__ == "__main__":
