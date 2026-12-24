@@ -13,6 +13,7 @@ import hmac
 import http.client
 import io
 import importlib.util
+import inspect
 import ipaddress
 import json
 import math
@@ -2145,6 +2146,24 @@ def remove_logs(sid, entry):
         except OSError as exc:
             gone = False
             sys.stderr.write("cannot remove old log: %s\n" % exc)
+    images_root = os.path.join(LOGS_DIR, "images")
+    if (
+        isinstance(sid, str)
+        and sid not in ("", ".", "..")
+        and os.path.basename(sid) == sid
+        and not os.path.islink(images_root)
+    ):
+        img_dir = os.path.join(images_root, sid)
+        if os.path.isdir(img_dir) and not os.path.islink(img_dir):
+            try:
+                for name in os.listdir(img_dir):
+                    child = os.path.join(img_dir, name)
+                    if not os.path.isdir(child) or os.path.islink(child):
+                        os.unlink(child)
+                os.rmdir(img_dir)
+            except OSError as exc:
+                gone = False
+                sys.stderr.write("cannot remove old image dir: %s\n" % exc)
     return gone
 
 
@@ -2463,7 +2482,14 @@ def local_show_stdout(sid, limit, offset):
         if not items:
             items.append({"text": text})
     items = slice_items(items, limit, offset)
-    return fit_show_json({"sid": real, "markdown": text, "items": items})
+    data = {"sid": real, "markdown": text, "items": items}
+    entry = registry_session(real) or {}
+    files = entry.get("files")
+    if isinstance(files, list) and files:
+        data["files"] = [p for p in files if isinstance(p, str) and p]
+        if not data["files"]:
+            del data["files"]
+    return fit_show_json(data)
 
 
 def acp_next_turn(sid, text):
@@ -3066,6 +3092,7 @@ def begin_bridge_turn(sid, kind, live, lock):
             "result": "",
             "settled": False,
             "duration_sec": None,
+            "files": [],
         }
         return change_entry(data, sid, fields), None
 
@@ -3279,6 +3306,23 @@ def grokbot_stop(sid):
     return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
 
+def gemini_image_dir(sid):
+    custom = (os.environ.get("GEMINI_IMAGES_DIR") or "").strip()
+    if custom:
+        return os.path.abspath(os.path.expanduser(custom))
+    return os.path.join(LOGS_DIR, "images", sid)
+
+
+def _gemini_run_turn_accepts_image_dir(fn):
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "image_dir" in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
     with GEMINI_LIVE_LOCK:
         job = GEMINI_LIVE[sid]
@@ -3301,15 +3345,17 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
 
     try:
         try:
-            result = gemini_web.run_turn(
-                prompt,
-                target_id=target_id,
-                tab_url=tab_url,
-                create_new=create_new,
-                timeout=GEMINI_TURN_HARD_SEC,
-                on_started=on_started,
-                stop_event=job["stop_event"],
-            )
+            turn_kwargs = {
+                "target_id": target_id,
+                "tab_url": tab_url,
+                "create_new": create_new,
+                "timeout": GEMINI_TURN_HARD_SEC,
+                "on_started": on_started,
+                "stop_event": job["stop_event"],
+            }
+            if _gemini_run_turn_accepts_image_dir(gemini_web.run_turn):
+                turn_kwargs["image_dir"] = gemini_image_dir(sid)
+            result = gemini_web.run_turn(prompt, **turn_kwargs)
         except Exception as exc:
             error = exc
         job["duration"] = time_spent(began)
@@ -3322,11 +3368,13 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
                 fields = {
                     "activity": "failed" if reason else "done",
                     "result": "FAIL " + reason if reason else FAIL_STOPPED,
+                    "files": [],
                 }
             else:
                 fields = {
                     "activity": "failed",
                     "result": "FAIL " + clip(" ".join(str(error).split())),
+                    "files": [],
                 }
         else:
             extra_fields = {}
@@ -3335,6 +3383,10 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
                     extra_fields["target_id"] = result["target_id"]
                 if result.get("url"):
                     extra_fields["tab_url"] = result["url"]
+                raw_files = [
+                    p for p in (result.get("files") or []) if isinstance(p, str) and p
+                ]
+                extra_fields["files"] = [] if stopped else raw_files
             text, fields = _bridge_outcome(
                 stopped, reason, result, GEMINI_TURN_HARD_SEC, extra_fields, prompt
             )
@@ -4094,13 +4146,19 @@ def exec_show_extract_result(sid):
         found = state["result"]
         if state["activity"] == "processing" and not unfinished:
             found = extract_result_from_text(read_acp_log(local_sid))
-        return 200, {
+        payload = {
             "exit_code": 0,
             "found": found is not None,
             "result": found if found is not None else "",
             "stderr": "",
             **details(state),
         }
+        files = entry.get("files")
+        if isinstance(files, list) and files and state["activity"] != "processing":
+            clean_files = [p for p in files if isinstance(p, str) and p]
+            if clean_files:
+                payload["files"] = clean_files
+        return 200, payload
     problem = local_sid_error(sid)
     if problem is not None:
         return problem

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -43,6 +44,7 @@ POLL_TRIES = 5  # so many failed polls in a row end the turn
 SEND_CHECK_SEC = 8
 STOP_TRY_SEC = 4  # less than paihuo waits for the end of a turn
 STOP_AGAIN_SEC = 0.3
+WS_MAX_BYTES = 100 * 1024 * 1024  # upper bound for a single CDP WebSocket message
 DEVTOOLS_ACTIVE_PORT_PATHS = (
     os.path.expanduser("~/Library/Application Support/Google/Chrome/DevToolsActivePort"),
     os.path.expanduser("~/.config/google-chrome/DevToolsActivePort"),
@@ -241,7 +243,7 @@ class _WS(object):
             )
             if accept not in header:
                 raise GeminiWebError("CDP websocket accept mismatch")
-            self._rx = rest
+            self._rx = bytearray(rest)
         except Exception:
             self.close()
             raise
@@ -270,9 +272,9 @@ class _WS(object):
             chunk = self.sock.recv(max(4096, n - len(self._rx)))
             if not chunk:
                 raise GeminiWebError("CDP websocket closed")
-            self._rx += chunk
-        out = self._rx[:n]
-        self._rx = self._rx[n:]
+            self._rx.extend(chunk)
+        out = bytes(self._rx[:n])
+        del self._rx[:n]
         return out
 
     def wait(self, timeout):
@@ -280,18 +282,22 @@ class _WS(object):
         if not self._rx:
             self.sock.settimeout(timeout)
             try:
-                self._rx = self.sock.recv(4096)
+                chunk = self.sock.recv(4096)
             except socket.timeout:
                 return False
-            if not self._rx:
+            if not chunk:
                 raise GeminiWebError("CDP websocket closed")
+            self._rx.extend(chunk)
         return True
 
     def recv_text(self, timeout=None):
         if timeout is not None:
             self.sock.settimeout(timeout)
+        fragments = None
+        frag_size = 0
         while True:
             hdr = self._read_exact(2)
+            fin = bool(hdr[0] & 0x80)
             opcode = hdr[0] & 0x0F
             masked = hdr[1] & 0x80
             n = hdr[1] & 0x7F
@@ -299,6 +305,8 @@ class _WS(object):
                 n = struct.unpack("!H", self._read_exact(2))[0]
             elif n == 127:
                 n = struct.unpack("!Q", self._read_exact(8))[0]
+            if n > WS_MAX_BYTES:
+                raise GeminiWebError("CDP websocket message exceeds size limit")
             mask = self._read_exact(4) if masked else b""
             payload = self._read_exact(n)
             if masked:
@@ -308,8 +316,20 @@ class _WS(object):
             if opcode == 0x9:
                 self._send_pong(payload)
                 continue
+            if opcode == 0xA:
+                continue
             if opcode in (0x1, 0x2):
-                return payload.decode("utf-8", "replace")
+                if fin:
+                    return payload.decode("utf-8", "replace")
+                fragments = [payload]
+                frag_size = len(payload)
+            elif opcode == 0x0 and fragments is not None:
+                frag_size += len(payload)
+                if frag_size > WS_MAX_BYTES:
+                    raise GeminiWebError("CDP websocket message exceeds size limit")
+                fragments.append(payload)
+                if fin:
+                    return b"".join(fragments).decode("utf-8", "replace")
 
     def _send_pong(self, payload):
         payload = payload[:125]
@@ -451,6 +471,8 @@ def _url_to_open(target_id, tab_url, create_new):
 
 def connect_tab(target_id=None, tab_url=None, create_new=False, port=None, stop_event=None):
     """Connect to the tab of a conversation, or open one, via HTTP or browser WS."""
+    if tab_url and not _on_gemini(tab_url):
+        raise GeminiWebError("tab URL must be on %s" % urlparse(GEMINI_URL).netloc)
     port = CDP_PORT if port is None else port
     st = cdp_status(port)
     if not st.get("ok"):
@@ -560,14 +582,41 @@ def _snapshot_responses(cdp):
           const extractNode = (el) => {
             const md = el.querySelector(".markdown, message-content, .model-response-text");
             const text = ((md ? md.innerText : el.innerText) || "").trim();
-            const imgs = [...el.querySelectorAll("img")]
-              .filter((img) => {
-                const src = img.getAttribute("src") || "";
-                const w = img.naturalWidth || img.width || 0;
-                return (src.startsWith("http") || src.startsWith("data:")) && w >= 128;
-              })
-              .map((img) => img.getAttribute("src") || "");
-            return { text, images: [...new Set(imgs)] };
+            const imgBoxSel = "generated-image, single-image, .generated-image, .image-container, response-element";
+            const imgEls = [...el.querySelectorAll("img")];
+            let imagesLoading = false;
+            const imgs = [];
+            for (const img of imgEls) {
+              const src = img.currentSrc || img.getAttribute("src") || img.src || "";
+              if (!src) continue;
+              const lower = src.toLowerCase();
+              const isDataImg = lower.startsWith("data:image/") && !lower.startsWith("data:image/svg+xml");
+              const isHttp = lower.startsWith("http://") || lower.startsWith("https://");
+              const isBlob = lower.startsWith("blob:");
+              if (!isHttp && !isDataImg && !isBlob) continue;
+              const inBox = !!img.closest(imgBoxSel);
+              let isGoogleHost = false;
+              if (isHttp) {
+                try {
+                  const host = new URL(src, location.href).hostname.toLowerCase();
+                  isGoogleHost = host === "googleusercontent.com" || host.endsWith(".googleusercontent.com");
+                } catch (_err) {
+                  isGoogleHost = false;
+                }
+              }
+              const isGoogleImg = isGoogleHost || isBlob;
+              if (!img.complete) {
+                if (inBox || isGoogleImg) imagesLoading = true;
+                continue;
+              }
+              const rect = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+              const w = img.naturalWidth || img.width || rect.width || 0;
+              const h = img.naturalHeight || img.height || rect.height || 0;
+              if ((w >= 128 && (h === 0 || h >= 64)) || (inBox && w >= 64)) {
+                imgs.push(src);
+              }
+            }
+            return { text, images: [...new Set(imgs)], imagesLoading };
           };
           const stopBtn = document.querySelector(
             'button[aria-label*="停止"], button[aria-label*="Stop"], button.stop-button, button[mattooltip*="停止"], button[mattooltip*="Stop"]'
@@ -747,6 +796,39 @@ def extract_result(text):
     return found
 
 
+_IMAGE_HELPER = None
+_IMAGE_HELPER_CHECKED = False
+
+
+def _load_image_helper():
+    """Load sibling gemini_web_images.py if present; return None otherwise."""
+    global _IMAGE_HELPER, _IMAGE_HELPER_CHECKED
+    if _IMAGE_HELPER_CHECKED:
+        return _IMAGE_HELPER
+    _IMAGE_HELPER_CHECKED = True
+    path = os.path.join(BASE_DIR, "gemini_web_images.py")
+    if not os.path.exists(path):
+        return None
+    spec = importlib.util.spec_from_file_location("gemini_web_images_helper", path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception as exc:
+        sys.stderr.write("gemini_web_images.py is not used: %s\n" % exc)
+        return None
+    _IMAGE_HELPER = module
+    return module
+
+
+def default_image_dir():
+    custom = (os.environ.get("GEMINI_IMAGES_DIR") or "").strip()
+    if custom:
+        return os.path.abspath(os.path.expanduser(custom))
+    return os.path.join(BASE_DIR, "logs", "images")
+
+
 def _format_reply(resp):
     text = (resp.get("text") or "").strip()
     imgs = [u for u in (resp.get("images") or []) if isinstance(u, str) and u]
@@ -755,6 +837,61 @@ def _format_reply(resp):
         if extra:
             text = (text + "\n\n" + extra).strip() if text else extra
     return text, imgs
+
+
+def _apply_downloaded_images(resps, downloaded, errors):
+    """Rebuild response markdown replacing downloaded URLs with local paths."""
+    url_to_path = {
+        item["url"]: item["path"]
+        for item in (downloaded or [])
+        if isinstance(item, dict) and item.get("url") and item.get("path")
+    }
+    url_to_err = {
+        item["url"]: item.get("error") or "download failed"
+        for item in (errors or [])
+        if isinstance(item, dict) and item.get("url")
+    }
+    parts = []
+    for resp in resps or []:
+        text = (resp.get("text") or "").strip()
+        imgs = [u for u in (resp.get("images") or []) if isinstance(u, str) and u]
+        extras = []
+        for u in imgs:
+            local = url_to_path.get(u)
+            if local:
+                if u in text:
+                    text = text.replace(u, local)
+                elif local not in text:
+                    extras.append("![generated](%s)" % local)
+            else:
+                err = url_to_err.get(u)
+                if u.lower().startswith("data:"):
+                    if err:
+                        extras.append("[image download failed: %s]" % err)
+                else:
+                    if u not in text:
+                        extras.append("![generated](%s)" % u)
+                    if err:
+                        extras.append("[image download failed: %s]" % err)
+        if extras:
+            extra_block = "\n".join(extras)
+            text = (text + "\n\n" + extra_block).strip() if text else extra_block
+        if text:
+            parts.append(text)
+    return "\n\n".join(parts).strip()
+
+
+def _result_with_files(text, files):
+    extracted = extract_result(text)
+    clean_files = [p for p in (files or []) if isinstance(p, str) and p]
+    if not clean_files:
+        return extracted
+    if extracted is None:
+        return ", ".join(clean_files)
+    missing = [p for p in clean_files if p not in extracted]
+    if missing:
+        return "%s | %s" % (extracted, ", ".join(missing))
+    return extracted
 
 
 def _click_stop_button(cdp, tab_url, timeout):
@@ -806,6 +943,8 @@ def run_turn(
     port=None,
     on_started=None,
     stop_event=None,
+    download_images=True,
+    image_dir=None,
 ):
     timeout = TURN_HARD_SEC if timeout is None else timeout
     settle = SETTLE_SEC if settle is None else settle
@@ -814,6 +953,10 @@ def run_turn(
     current_url = tab_url or ""
     last_text = ""
     last_images = []
+    last_resps = []
+    downloaded = []
+    files = []
+    image_errors = []
 
     def outcome(status):
         return {
@@ -822,7 +965,10 @@ def run_turn(
             "url": current_url,
             "text": last_text,
             "images": last_images,
-            "result": extract_result(last_text),
+            "files": files,
+            "downloaded": downloaded,
+            "image_errors": image_errors,
+            "result": _result_with_files(last_text, files),
         }
 
     try:
@@ -859,9 +1005,12 @@ def run_turn(
             new_resps = responses[before_count:] if len(responses) > before_count else []
             text = ""
             imgs = []
+            images_loading = False
             if new_resps:
                 parts = []
                 for r in new_resps:
+                    if r.get("imagesLoading"):
+                        images_loading = True
                     t, im = _format_reply(r)
                     if t:
                         parts.append(t)
@@ -871,14 +1020,33 @@ def run_turn(
             if text != last_text or imgs != last_images:
                 last_text = text
                 last_images = imgs
+                last_resps = new_resps
                 last_change = time.time()
 
-            if snap.get("busy"):
+            if snap.get("busy") or images_loading:
                 last_change = time.time()
             elif last_text:
                 if last_change == 0.0:
                     last_change = time.time()
                 elif (time.time() - last_change) >= settle:
+                    if download_images and last_images:
+                        _still(current_url, tab_url)
+                        helper = _load_image_helper()
+                        if helper is not None:
+                            dl = helper.download_images(
+                                cdp,
+                                last_images,
+                                out_dir=image_dir or default_image_dir(),
+                                stop_event=stop_event,
+                                stopped_cls=Stopped,
+                                deadline=t0 + timeout,
+                            )
+                            downloaded = dl.get("downloaded") or []
+                            files = dl.get("files") or []
+                            image_errors = dl.get("errors") or []
+                            last_text = _apply_downloaded_images(
+                                last_resps, downloaded, image_errors
+                            )
                     return outcome("done")
 
             if (time.time() - t0) >= timeout:
@@ -909,14 +1077,34 @@ def main():
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     if cmd == "run":
-        if len(args) < 2:
-            print("usage: gemini_web.py run <prompt>", file=sys.stderr)
+        rest = args[1:]
+        out_dir = None
+        download = True
+        idx = 0
+        while idx < len(rest):
+            if rest[idx] == "--out-dir":
+                if idx + 1 >= len(rest):
+                    print("usage: gemini_web.py run [--out-dir DIR] [--no-download] <prompt>", file=sys.stderr)
+                    return 2
+                out_dir = rest[idx + 1]
+                idx += 2
+            elif rest[idx] == "--no-download":
+                download = False
+                idx += 1
+            elif rest[idx] == "--":
+                idx += 1
+                break
+            else:
+                break
+        prompt_parts = rest[idx:]
+        if not prompt_parts:
+            print("usage: gemini_web.py run [--out-dir DIR] [--no-download] <prompt>", file=sys.stderr)
             return 2
-        prompt = " ".join(args[1:])
-        res = run_turn(prompt)
+        prompt = " ".join(prompt_parts)
+        res = run_turn(prompt, download_images=download, image_dir=out_dir)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("status") == "done" else 1
-    print("usage: gemini_web.py [check|launch|run <prompt>]", file=sys.stderr)
+    print("usage: gemini_web.py [check|launch|run [--out-dir DIR] [--no-download] <prompt>]", file=sys.stderr)
     return 2
 
 
