@@ -1,6 +1,7 @@
 """grokbot:desktop and gemini:web through a real paihuo, against tests/stub_cdp.py."""
 
 import contextlib
+import functools
 import io
 import json
 import os
@@ -410,6 +411,103 @@ class LaunchTest(PageCase):
         self.everyday_chrome(self.stub.port)
         self.assertEqual(self.gemini.cdp_status()["mode"], "active_port")
         self.assertEqual(self.ends(self.start(GEMINI))[0], "done")
+
+
+class ClosedAppTest(PageCase):
+    """The program is there but not open: paihuo opens it, and that is no fault."""
+
+    def setUp(self):
+        super().setUp()
+        self.gemini.CHROME_BIN = sys.executable
+        self.gemini.CHROME_PROFILE = os.path.join(self.dir, "chrome-profile")
+        os.mkdir(self.gemini.CHROME_PROFILE)  # `gemini_web.py launch` was used before.
+        self.starts = []
+        self.grok._start_app = lambda: self.open_app(self.grok)
+        self.doubao._start_app = lambda *_args: self.open_app(self.doubao)
+        for bridge in (self.grok, self.gemini, self.doubao):
+            bridge.CDP_PORT = free_port()
+
+    def popen(self, args, **options):
+        self.chrome = args, options
+        self.open_app(self.gemini)
+
+    def open_app(self, bridge):
+        """What a start of this program does. Without a stub nothing answers."""
+        self.starts.append(bridge)
+        if self.answers:
+            stub = StubDevTools(bridge.CDP_PORT)
+            self.addCleanup(stub.close)
+            stub.add_grok_bot()
+            stub.add_doubao()
+
+    def turn(self, target):
+        with mock.patch.object(self.gemini.subprocess, "Popen", self.popen):
+            return self.ends(self.start(target))[:2]
+
+    def test_a_closed_program_is_listed_and_opened_for_a_task(self):
+        self.answers = True
+        counts = self.call("GET", "/health")[1]["targets"]
+        self.assertEqual([counts[k] for k in ("grokbot", "gemini", "doubao")], [1, 1, 1])
+        ids = [row["id"] for row in self.rows("/targets")[1]["targets"]]
+        self.assertLessEqual(set(ALL_BRIDGES), set(ids))
+        self.assertEqual(self.starts, [])
+        for target, bridge in zip(ALL_BRIDGES, (self.grok, self.gemini, self.doubao)):
+            self.assertEqual(self.turn(target)[0], "done", target)
+            self.assertEqual(self.starts.pop(), bridge)
+            self.assertEqual(self.starts, [])
+        self.assertEqual(self.turn(GEMINI)[0], "done")
+        self.assertEqual(self.starts, [], "it is open already")
+
+    def test_chrome_gets_no_token_and_outlives_paihuo(self):
+        self.answers = True
+        self.mod.TOKEN_ENV_NAMES.add("PAIHUO_TEST_TOKEN")
+        with mock.patch.dict(os.environ, PAIHUO_TEST_TOKEN="secret"):
+            self.assertEqual(self.turn(GEMINI)[0], "done")
+        args, options = self.chrome
+        self.assertIn("--user-data-dir=" + self.gemini.CHROME_PROFILE, args)
+        self.assertNotIn("PAIHUO_TEST_TOKEN", options["env"])
+        self.assertIs(options["start_new_session"], True)
+
+    def test_chrome_is_opened_only_if_launch_was_used(self):
+        """Nobody is signed in to a new profile, and there is the everyday Chrome."""
+        os.rmdir(self.gemini.CHROME_PROFILE)
+        activity, result = self.turn(GEMINI)
+        self.assertEqual((activity, self.starts), ("failed", []))
+        self.assertIn("gemini_web.py launch", result)
+
+    def test_a_stop_while_chrome_starts(self):
+        self.answers = False
+        with mock.patch.object(self.gemini.subprocess, "Popen", self.popen):
+            sid = self.start(GEMINI)
+            self.until(lambda: self.starts)
+            began = time.monotonic()
+            self.assertEqual(self.post("/stop", sid)[0], 200)
+            self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
+            self.assertLess(time.monotonic() - began, 5)
+
+    def test_the_reason_tells_the_cases_apart(self):
+        self.answers = False
+        for bridge in (self.grok, self.gemini, self.doubao):
+            name = "launch_profile_chrome" if bridge is self.gemini else "launch"
+            short = functools.partial(getattr(bridge, name), timeout=0.1)
+            setattr(bridge, name, short)
+        for target in ALL_BRIDGES:
+            activity, result = self.turn(target)
+            self.assertEqual((activity, len(self.starts)), ("failed", 1), target)
+            self.assertRegex(result, "started but debug port .* never opened")
+            del self.starts[:]
+        self.grok._pgrep_running = lambda: True
+        self.doubao._running_copies = lambda: ["/x/DoubaoWork.app/Contents/MacOS/DoubaoWork"]
+        for target in (GROK, DOUBAO):
+            self.assertRegex(self.turn(target)[1], "without debug port .* Quit it")
+        self.assertEqual(self.starts, [])
+        self.grok.APP_PATH = self.doubao.APP_PATH = self.gemini.CHROME_BIN = "/nonexistent"
+        with mock.patch.dict(os.environ):
+            del os.environ["GEMINI_CDP_PORT"]
+            for target in ALL_BRIDGES:
+                status, payload = self.call("POST", "/start", {"target": target, "text": "x"})
+                self.assertEqual(status, 400)
+                self.assertIn("not found: /nonexistent", payload["error"])
 
 
 class AvailabilityTest(PageCase):

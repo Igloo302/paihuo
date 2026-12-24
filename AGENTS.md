@@ -29,6 +29,7 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 
 - 通用：`ok`（布尔）、`command`、`code`（失败时的稳定错误码）、`message`、`hints`（建议数组）
 - 成功字段：`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`（可直接传给 `/start` 的目标 ID）、`service_mode`、`service_fallback`
+- `island`：`ok`、`missing`（没装，不影响其他目标）、`not_running`（装了没打开：请用户打开 Vibe Island，其他目标照常能用）、`error`（真的出错）。`target_ids` 为空而 `targets` 里有数量时，是 `/targets` 还没回答，稍后再查，不要重装
 - 当 `in_path` 为 `false` 时，直接调用 `bin_path`（通常为 `~/.local/bin/paihuo`），不要依赖当前 shell 的 `PATH`。
 
 ## 4. 常见错误码与处理

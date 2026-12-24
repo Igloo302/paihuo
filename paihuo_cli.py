@@ -29,6 +29,7 @@ LABEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 PATH_BLOCK_START = "# >>> paihuo >>>"
 PATH_BLOCK_END = "# <<< paihuo <<<"
 HEALTH_TIMEOUT_SEC = 15.0
+HEALTH_REPLY_SEC = 12.0  # /health may wait 2 s for ps, 5 s for Vibe Island and 2 s for ps again.
 STOP_TIMEOUT_SEC = 6.0
 
 CONFIG_FILES = (
@@ -908,7 +909,7 @@ def check_port_available_for_start(install_dir: str, port: int, allow_owned: boo
         return
     if allow_owned and is_lock_held(install_dir):
         return
-    health_status, health_data = http_get_json(port, "/health", timeout=1.5)
+    health_status, health_data = http_get_json(port, "/health", timeout=HEALTH_REPLY_SEC)
     holder = describe_port_holder(port)
     alt_port = port + 1 if port < 65535 else port - 1
     extra: Dict[str, object] = {"port": port, "suggested_port": alt_port}
@@ -1566,9 +1567,19 @@ def stop_background(
     return released or stopped
 
 
+def _ask_targets(port: int, api_key: str) -> Tuple[Optional[int], object]:
+    """Query /targets. It waits a minute for a Vibe Island that is silent; /mcp then checks the key."""
+    status, targets = http_get_json(port, "/targets", key=api_key, timeout=2.0)
+    if status is None:
+        status, _ = http_get_json(port, "/mcp", key=api_key, timeout=2.0)
+        if status == 405:  # The answer to every GET with the right key.
+            status = 200
+    return status, targets
+
+
 def _probe_owned_service(install_dir: str, port: int) -> Dict[str, object]:
     lock_held = is_lock_held(install_dir)
-    status, health = http_get_json(port, "/health", timeout=1.5)
+    status, health = http_get_json(port, "/health", timeout=HEALTH_REPLY_SEC)
     health_ok = status == 200 and isinstance(health, dict) and health.get("status") == "ok"
     auth_status: Optional[int] = None
     targets: object = None
@@ -1576,7 +1587,7 @@ def _probe_owned_service(install_dir: str, port: int) -> Dict[str, object]:
     if health_ok:
         try:
             api_key = read_api_key(install_dir)
-            auth_status, targets = http_get_json(port, "/targets", key=api_key, timeout=2.0)
+            auth_status, targets = _ask_targets(port, api_key)
         except CliError as exc:
             key_err = exc.message
     owned = bool(lock_held and health_ok and auth_status == 200)
@@ -1608,7 +1619,7 @@ def wait_until_healthy(
             detail = "\n".join(tail[-5:]) if tail else ""
             raise CliError(reason, hints=hints, detail=detail, code="health_failed")
 
-        req_timeout = min(6.0, max(0.5, deadline - time.monotonic()))
+        req_timeout = min(HEALTH_REPLY_SEC, max(0.5, deadline - time.monotonic()))
         status, health = http_get_json(port, "/health", timeout=req_timeout)
         if status == 200 and isinstance(health, dict) and health.get("status") == "ok":
             if not is_lock_held(install_dir):
@@ -1620,7 +1631,7 @@ def wait_until_healthy(
                     extra={"port": port, "suggested_port": alt_port},
                 )
             api_key = read_api_key(install_dir)
-            auth_status, targets = http_get_json(port, "/targets", key=api_key, timeout=2.0)
+            auth_status, targets = _ask_targets(port, api_key)
             last_auth_status = auth_status
             if auth_status == 200:
                 return health, targets if isinstance(targets, dict) else {}
@@ -1645,6 +1656,14 @@ def wait_until_healthy(
     raise CliError(reason, hints=hints, detail=detail, code="health_failed")
 
 
+def _island_note(health: Dict[str, object]) -> str:
+    if health.get("island") == "not_running":
+        return "（Vibe Island 没有打开，打开它就能用；其他目标不受影响）"
+    if health.get("island") == "error":
+        return "（Vibe Island 响应异常，不影响本地目标）"
+    return ""
+
+
 def _format_target_summary(health: Dict[str, object]) -> str:
     targets = health.get("targets")
     if not isinstance(targets, dict):
@@ -1666,14 +1685,16 @@ def _format_target_summary(health: Dict[str, object]) -> str:
         if isinstance(val, int) and val > 0:
             parts.append("%s:%d" % (label, val))
     island_state = health.get("island")
+    if not parts and island_state == "not_running":
+        return "暂无可用目标（Vibe Island 没有打开，打开它就能用）"
+    if not parts and island_state == "error":
+        return "暂无可用目标（Vibe Island 响应异常）"
     if not parts:
         return "暂无可用目标（可先运行 paihuo init --refresh 或配置目标文件）"
     summary = "、".join(parts)
     if island_state == "missing":
         summary += "（未安装 Vibe Island，已自动跳过）"
-    elif island_state == "error":
-        summary += "（Vibe Island 响应异常，不影响本地目标）"
-    return summary
+    return summary + _island_note(health)
 
 
 def _start_and_verify(
@@ -1789,7 +1810,7 @@ def _format_target_ids_line(target_ids: Sequence[str], health: Dict[str, object]
         shown = "、".join(target_ids[:12])
         if len(target_ids) > 12:
             shown += " 等 %d 个" % len(target_ids)
-        return shown
+        return shown + _island_note(health)
     return _format_target_summary(health)
 
 
@@ -1892,7 +1913,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     say("  [OK] 服务模式：%s" % _mode_label(mode))
 
     say("[4/4] 验证健康与鉴权 ...")
-    say("  [OK] /health 与 /targets 均响应正常")
+    say("  [OK] /health 正常，密钥可用")
     if JSON_MODE:
         emit_json(
             {
@@ -2291,8 +2312,18 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     probe = _probe_owned_service(install_dir, port)
     if probe["owned"]:
         target_ids = list(probe["target_ids"])  # type: ignore[arg-type]
-        ok("service", "服务运行正常，/health 与 /targets 鉴权均通过")
-        say("     目标：%s" % _format_target_ids_line(target_ids, probe["health"] or {}))
+        health = probe["health"] or {}
+        answered = probe["targets"] is not None
+        ok("service", "服务运行正常，/health %s" % ("与 /targets 鉴权均通过" if answered else "和密钥检查通过"))
+        say("     目标：%s" % _format_target_ids_line(target_ids, health))
+        if not answered and health.get("island") == "error":
+            fail(
+                "targets",
+                "/targets 没有马上回答，Vibe Island 响应异常",
+                "退出 Vibe Island 再打开，然后重新运行 paihuo doctor。",
+            )
+        elif not answered:
+            warn("targets", "/targets 没有马上回答：可能在等 Vibe Island 或远端节点，最多要等 1 分钟")
     elif probe["health_ok"] and not probe["lock_held"]:
         fail("service", "端口 %d 被其他目录的 paihuo 占用" % port, "改用其他端口启动，例如 paihuo start --port %d。" % (port + 1 if port < 65535 else port - 1))
     elif probe["lock_held"]:

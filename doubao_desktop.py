@@ -211,10 +211,13 @@ def _line_matches_app(line, binary_hint):
                 return True
         elif line == binary_hint or line.startswith(binary_hint + " "):
             return True
-    for marker in (
+    markers = (
         "DoubaoWork.app/Contents/MacOS/DoubaoWork",
         "Doubao.app/Contents/MacOS/Doubao",
-    ):
+    )
+    # They are two apps: if it is clear which one is used, the other does not matter.
+    own = [marker for marker in markers if os.path.dirname(marker) in binary_hint]
+    for marker in own or markers:
         pos = line.find(marker)
         if pos >= 0:
             end = pos + len(marker)
@@ -299,8 +302,9 @@ def launch(timeout=45, stop_event=None, port=None, profile_dir=None):
     if not own_starting:
         if copies:
             raise DoubaoError(
-                "Doubao Work is already running without debug port %s / dedicated profile. "
-                "Quit it and try again; paihuo then starts it with the debug port" % port
+                "Doubao Work (%s) is already running without debug port %s / dedicated profile. "
+                "Quit it and try again; paihuo then starts it with the debug port"
+                % (APP_PATH, port)
             )
         if _port_is_open(port):
             raise DoubaoError(

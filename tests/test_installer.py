@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import http.server
+import io
 import json
 import os
 import plistlib
@@ -258,6 +260,106 @@ class UnitHelpersTest(unittest.TestCase):
             self.assertIn(expected, msg, line)
             self.assertTrue(hints)
             self.assertEqual(tail, [line])
+
+    def test_the_summary_names_the_state_of_island(self):
+        def summary(state, **targets):
+            return paihuo_cli._format_target_summary({"island": state, "targets": targets})
+
+        for state, words in (
+            ("missing", "未安装 Vibe Island"),
+            ("error", "Vibe Island 响应异常"),
+            ("not_running", "Vibe Island 没有打开，打开它就能用；其他目标不受影响"),
+        ):
+            text = summary(state, island=None, acp=2)
+            self.assertTrue(text.startswith("ACP:2（"), text)
+            self.assertIn(words, text)
+        self.assertEqual(summary("ok", island=3, acp=2), "Island:3、ACP:2")
+        self.assertIn("Vibe Island 没有打开", summary("not_running", island=None, acp=0))
+        self.assertIn("Vibe Island 响应异常", summary("error", island=None, acp=0))
+        self.assertNotIn("Vibe Island", summary("missing", island=None, acp=0))
+
+    def test_the_names_of_the_targets_do_not_hide_a_closed_island(self):
+        for state, words in (("not_running", "没有打开"), ("error", "响应异常"), ("ok", ""), ("missing", "")):
+            line = paihuo_cli._format_target_ids_line(["cli:a", "acp:b"], {"island": state})
+            self.assertTrue(line.startswith("cli:a、acp:b"), line)
+            self.assertEqual("Vibe Island" in line, bool(words), line)
+            self.assertIn(words, line)
+
+    def island_does_not_answer(self, key_status=405, island="not_running"):
+        """A paihuo whose Vibe Island lets every question wait."""
+        health = {"status": "ok", "island": island, "targets": {"acp": 1}}
+
+        def answer(port, path, key=None, timeout=2.0):
+            if path == "/health":  # 5 seconds for Vibe Island, and 2 for ps before and after.
+                return (200, health) if timeout > 9 else (None, None)
+            if key_status == 401 or path == "/mcp":
+                return key_status, {}
+            return None, None  # /targets: after a minute.
+
+        for patch in (
+            mock.patch.object(paihuo_cli, "http_get_json", answer),
+            mock.patch.object(paihuo_cli, "is_lock_held", lambda _dir: True),
+            mock.patch.dict(os.environ, HOME=self.tmp),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        with open(os.path.join(self.tmp, "api-key.txt"), "w") as fh:
+            fh.write("k\n")
+        return health
+
+    def test_an_island_that_does_not_answer_is_no_reason_to_look_dead(self):
+        health = self.island_does_not_answer()
+        self.assertEqual(paihuo_cli.wait_until_healthy(self.tmp, 1)[0], health)
+        for command in ("status", "doctor"):
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                paihuo_cli.main([command, "--dir", self.tmp, "--port", "1"])
+            self.assertIn("ACP:1（Vibe Island 没有打开", said.getvalue())
+            self.assertNotIn("健康检查未通过", said.getvalue())
+
+    def doctor(self):
+        """What it says about the service, and whether it finds a problem there."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            paihuo_cli.main(["doctor", "--dir", self.tmp, "--port", "1"])
+        lines = said.getvalue().splitlines()
+        start = next(n for n, line in enumerate(lines) if "服务运行正常" in line)
+        end = next(n for n, line in enumerate(lines) if "本机可用命令行" in line or "未检测到 claude" in line)
+        about = "\n".join(lines[start:end])
+        return about, "[X]" in about
+
+    def test_doctor_does_not_say_that_targets_has_answered(self):
+        for island, problem in (("not_running", False), ("ok", False), ("error", True)):
+            self.island_does_not_answer(island=island)
+            about, failed = self.doctor()
+            self.assertNotIn("/targets 鉴权均通过", about)
+            self.assertIn("/targets 没有马上回答", about)
+            self.assertEqual(failed, problem, about)
+        self.assertIn("退出 Vibe Island 再打开", about)
+        with mock.patch.object(paihuo_cli, "_ask_targets", lambda *_args: (200, {})):
+            about, failed = self.doctor()
+        self.assertIn("/health 与 /targets 鉴权均通过", about)
+        self.assertNotIn("没有马上回答", about)
+        self.assertFalse(failed)
+
+    def test_the_paihuo_of_another_folder_is_known_then(self):
+        self.island_does_not_answer()
+        for name, value in (
+            ("port_listening", True),
+            ("is_lock_held", False),
+            ("describe_port_holder", ""),
+        ):
+            patch = mock.patch.object(paihuo_cli, name, lambda *_args, value=value: value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        with self.assertRaisesRegex(paihuo_cli.CliError, "另一个目录的 paihuo"):
+            paihuo_cli.check_port_available_for_start(self.tmp, 1)
+
+    def test_a_wrong_key_is_still_found_then(self):
+        self.island_does_not_answer(key_status=401)
+        self.assertFalse(paihuo_cli._probe_owned_service(self.tmp, 1)["owned"])
+        with self.assertRaisesRegex(paihuo_cli.CliError, "密钥不匹配"):
+            paihuo_cli.wait_until_healthy(self.tmp, 1)
 
     def test_http_get_json_ignores_unreachable_proxy(self):
         class Handler(http.server.BaseHTTPRequestHandler):
