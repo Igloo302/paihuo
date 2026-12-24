@@ -129,19 +129,22 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 
 | 命令 / Command | 说明 / Notes |
 | --- | --- |
+| `paihuo setup` | 安装/初始化目录、配置、命令入口与本机服务（支持 `--no-start` / `--no-service` / `--no-path-edit` / `--refresh-targets`） / install or initialize directory, configs, wrapper, and service |
 | `paihuo status` | 查看运行状态与已就绪目标 / show running status and ready targets |
 | `paihuo doctor` | 逐项检查环境、配置、权限和服务健康 / check environment, configs, permissions, and health |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
-| `paihuo logs` | 查看最近日志（`--stdout` 看标准输出） / show recent logs |
+| `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
+| `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） / show recent logs |
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） / show masked key and usage (`--raw` prints full key) |
 | `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
+| `paihuo check-plugin` | 自查插件清单与一轮协议交互（转发到 `paihuo.py --check-plugin`） / check a plugin manifest and one turn via `paihuo.py --check-plugin` |
 | `paihuo uninstall` | 卸载服务和命令入口（加 `--purge` 一并删除数据目录） / remove service and wrapper (`--purge` deletes data) |
 
 ### 给 AI Agent / For AI Agents
 
-AI Agent 可直接传入 `--json`（或环境变量 `PAIHUO_JSON=1`）获得单行、可解析、不含明文密钥的 JSON 输出。详见仓库根目录的 [AGENTS.md](AGENTS.md)。
+AI Agent 可直接传入 `--json`（或环境变量 `PAIHUO_JSON=1`）获得单行、可解析、不含明文密钥的 JSON 输出。详见 [AGENTS.md](AGENTS.md)、[llms.txt](llms.txt) 和线协议规范 [SPEC.md](SPEC.md)。
 
-AI Agents can pass `--json` (or set `PAIHUO_JSON=1`) to get single-line, machine-readable JSON output without printing raw secrets. See [AGENTS.md](AGENTS.md) for the full concise flow.
+AI Agents can pass `--json` (or set `PAIHUO_JSON=1`) to get single-line, machine-readable JSON output without printing raw secrets. See [AGENTS.md](AGENTS.md), [llms.txt](llms.txt), and the wire protocol spec [SPEC.md](SPEC.md).
 
 ```bash
 paihuo status --json || ~/.local/bin/paihuo status --json

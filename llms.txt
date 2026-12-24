@@ -1,0 +1,20 @@
+# paihuo
+
+> A pure-CLI, headless, agent-friendly local multi-agent dispatch router and minimal protocol layer. Default conclusion-only (`RESULT:`) output keeps the calling agent's context clean. No built-in UI; no implicit LLM token consumption in the kernel.
+
+Default loopback endpoint: `http://127.0.0.1:8977` (MCP Streamable HTTP at `/mcp`).
+Core MCP dispatch loop: `targets`, `start`, `wait`, `show` (17 tools total for 1:1 HTTP parity).
+
+## Docs
+
+- [README.md](README.md): Overview, Non-Goals, target tiers (Stable / Standard vs Experimental), HTTP API, MCP endpoint, security boundary, and roadmap (Chinese & English).
+- [SPEC.md](SPEC.md): Language-agnostic minimal wire protocol specification (`targets` / `start` / `wait` / `show`, `RESULT:` extraction, degradation, single-hop forwarding, error codes).
+- [AGENTS.md](AGENTS.md): Non-interactive installation, upgrade, and health-check guide for AI agents (`--json` / `PAIHUO_JSON=1`).
+- [skills/paihuo/SKILL.md](skills/paihuo/SKILL.md): Concise dispatch workflow and error-handling guide for agents that use shell/HTTP instead of MCP.
+- [docs/plugins.md](docs/plugins.md): Out-of-process adapter/plugin specification (ACP v1 subset over stdio JSON-RPC).
+
+## Security Rules
+
+- Connect only to `127.0.0.1` (or a user-provided Tailnet HTTPS address). Never bind `0.0.0.0`.
+- Never read, print, or paste raw API keys (`api-key.txt` or `paihuo key --raw`). Use `paihuo key --json` for masked status and `key_path`.
+- Do not run `uninstall --purge` or delete the data directory while a service is active without explicit user confirmation.
