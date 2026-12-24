@@ -93,6 +93,20 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
 | `paihuo uninstall` | 卸载服务和命令入口（加 `--purge` 一并删除数据目录） / remove service and wrapper (`--purge` deletes data) |
 
+### 给 AI Agent / For AI Agents
+
+AI Agent 可直接传入 `--json`（或环境变量 `PAIHUO_JSON=1`）获得单行、可解析、不含明文密钥的 JSON 输出。详见仓库根目录的 [AGENTS.md](AGENTS.md)。
+
+AI Agents can pass `--json` (or set `PAIHUO_JSON=1`) to get single-line, machine-readable JSON output without printing raw secrets. See [AGENTS.md](AGENTS.md) for the full concise flow.
+
+```bash
+paihuo status --json || ~/.local/bin/paihuo status --json
+curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash -s -- --json
+paihuo doctor --json
+```
+
+关键字段 / Key fields：`ok`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`service_mode`、`service_fallback`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
+
 ### 手动安装 / Manual Install
 
 ```bash
