@@ -44,7 +44,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 | 字段 | 必填 | 写什么 |
 | --- | --- | --- |
 | `api` | 是 | 数字 `1`，这份文档的版本。以后不兼容时会加一；对不上的插件不会加载 |
-| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`grokbot`、`gemini`、`island`、`paihuo` |
+| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`grokbot`、`gemini`、`doubao`、`island`、`paihuo` |
 | `version` | 是 | 你的版本号，最多 40 个字符。会记在用这个插件的会话里 |
 | `about` | 否 | 一句话说明，给人看。只有 `--check-plugin` 会显示它 |
 | `cmd` | 是 | 要启动的程序。直接启动，不经过 shell |
@@ -246,7 +246,7 @@ This one shows every field; the example uses only some of them:
 | Field | Required | What to write |
 | --- | --- | --- |
 | `api` | yes | The number `1`, the version of this page. It goes up when something incompatible changes; a plugin with another number is not loaded |
-| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `grokbot`, `gemini`, `island`, `paihuo` |
+| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `grokbot`, `gemini`, `doubao`, `island`, `paihuo` |
 | `version` | yes | Your version, at most 40 characters. It is noted in every session with the plugin |
 | `about` | no | One line for people. Only `--check-plugin` shows it |
 | `cmd` | yes | The program to start. It is started directly, without a shell |

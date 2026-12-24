@@ -17,6 +17,8 @@ from tests.harness import ServerCase, free_port, http_json, load_module, write_s
 from tests.stub_cdp import GEMINI_START, Dropped, PageError, StubDevTools
 
 GROK, GEMINI = BOTH = ("grokbot:desktop", "gemini:web")
+DOUBAO = "doubao:desktop"
+ALL_BRIDGES = (GROK, GEMINI, DOUBAO)
 OF_THE_USER = GEMINI_START + "/of-the-user"
 
 
@@ -25,13 +27,22 @@ class PageCase(ServerCase):
 
     def setUp(self):
         super().setUp()
-        self.grok, self.gemini = self.mod.grokbot_desktop, self.mod.gemini_web
+        self.grok, self.gemini, self.doubao = (
+            self.mod.grokbot_desktop,
+            self.mod.gemini_web,
+            self.mod.doubao_desktop,
+        )
         self.grok.APP_PATH = self.dir  # Something that exists.
         self.grok._start_app = lambda: self.fail("it would start Grok Bot")
         self.grok._pgrep_running = lambda: False
+        self.doubao.APP_PATH = self.dir  # Something that exists.
+        self.doubao.PROFILE_DIR = os.path.join(self.dir, "doubao-profile")
+        self.doubao._start_app = lambda *_a, **_kw: self.fail("it would start Doubao Work")
+        self.doubao._running_copies = lambda: []
         for bridge in (self.grok, self.gemini):
             bridge.SETTLE_SEC = 0.2
             bridge.POLL_SEC = 0.05
+        self.doubao.POLL_SEC = 0.05
         self.gemini.HISTORY_SETTLE_SEC = 0.5
         self.new_stub()
 
@@ -39,11 +50,12 @@ class PageCase(ServerCase):
         """Another browser in place of the last one."""
         stub = self.stub = StubDevTools()
         self.addCleanup(stub.close)
-        self.grok.CDP_PORT = self.gemini.CDP_PORT = stub.port
+        self.grok.CDP_PORT = self.gemini.CDP_PORT = self.doubao.CDP_PORT = stub.port
         for name, value in settings.items():
             self.assertTrue(hasattr(stub, name), name)
             setattr(stub, name, value)
         stub.add_grok_bot()
+        stub.add_doubao()
         return stub
 
     def until(self, check, limit=15):
@@ -407,6 +419,7 @@ class AvailabilityTest(PageCase):
         counts = self.call("GET", "/health")[1]["targets"]
         self.assertEqual(counts["grokbot"], int(GROK in ids))
         self.assertEqual(counts["gemini"], int(GEMINI in ids))
+        self.assertEqual(counts["doubao"], int(DOUBAO in ids))
         return [target for target in BOTH if target in ids]
 
     def refused(self, target):
@@ -454,6 +467,13 @@ class AvailabilityTest(PageCase):
             self.assertIsNotNone(self.mod.gemini_web)
         self.assertIn("GEMINI_CDP_PORT", self.load(GEMINI_CDP_PORT="abc"))
         self.assertIsNone(self.mod.gemini_web)
+        self.assertIsNotNone(self.mod.doubao_desktop)
+        for value in ("abc", " ", "0", "65536", "127.0.0.1:9334", "-1"):
+            said = self.load(DOUBAO_CDP_PORT=value)
+            self.assertEqual(said.count("\n"), 1, said)
+            self.assertIn("DOUBAO_CDP_PORT", said)
+            self.assertIsNone(self.mod.doubao_desktop)
+            self.assertIsNotNone(self.mod.gemini_web)
         for broken in ("import no_such_module\n", "def broken(:\n"):
             with open(os.path.join(self.dir, "gemini_web.py"), "w") as fh:
                 fh.write(broken)
@@ -552,6 +572,7 @@ class ProcessTest(unittest.TestCase):
         self.stub = StubDevTools()
         self.addCleanup(self.stub.close)
         self.stub.add_grok_bot()
+        self.stub.add_doubao()
         self.stub.answer_sec = None
         # If a bridge did not find its port, it would run these.
         tools = os.path.join(self.dir, "tools")
@@ -569,6 +590,8 @@ class ProcessTest(unittest.TestCase):
             GROKBOT_APP=self.dir,
             GROKBOT_CDP_PORT=str(self.stub.port),
             GEMINI_CDP_PORT=str(self.stub.port),
+            DOUBAO_APP=self.dir,
+            DOUBAO_CDP_PORT=str(self.stub.port),
         )
 
     def boot(self):
@@ -600,15 +623,15 @@ class ProcessTest(unittest.TestCase):
         proc = self.boot()
         for sig, reason, stops in (
             (signal.SIGKILL, "FAIL paihuo restarted", 0),
-            (signal.SIGTERM, "FAIL paihuo stopped", 2),
+            (signal.SIGTERM, "FAIL paihuo stopped", 3),
         ):
             before = len(self.stub.happened("SEND"))
             sids = [
                 self.call("POST", "/start", {"target": target, "text": "x"})["sid"]
-                for target in BOTH
+                for target in ALL_BRIDGES
             ]
             deadline = time.monotonic() + 20
-            while len(self.stub.happened("SEND")) < before + 2:
+            while len(self.stub.happened("SEND")) < before + 3:
                 self.assertLess(time.monotonic(), deadline, self.stub.log)
                 time.sleep(0.02)
             proc.send_signal(sig)
@@ -619,6 +642,119 @@ class ProcessTest(unittest.TestCase):
                 shown = self.call("GET", "/show?extract=result&sid=" + sid)
                 self.assertEqual(shown["result"], reason)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "started")))
+
+
+class DoubaoPageTest(PageCase):
+    """doubao:desktop through a real paihuo against tests/stub_cdp.py."""
+
+    def test_happy_path_and_proxy_ignored(self):
+        proxies = dict.fromkeys(("http_proxy", "HTTP_PROXY"), "http://127.0.0.1:1")
+        with mock.patch.dict(os.environ, proxies):
+            os.environ.pop("no_proxy", None)
+            os.environ.pop("NO_PROXY", None)
+            with mock.patch("urllib.request._opener", None):
+                sid = self.start(DOUBAO, text="line 1\nline 2")
+                self.assertEqual(self.ends(sid)[:2], ("done", "ok %d" % self.stub.count))
+        self.assertEqual(self.stub.happened("SEND"), [("SEND", "line 1\nline 2")])
+        self.assertEqual(self.send(sid, status=400), {"error": "doubao session cannot send"})
+
+    def test_safety_guards_stop_and_fail(self):
+        for settings, expected_part in (
+            ({"doubao_acts": ["运行代码"], "answer_sec": None}, "运行代码"),
+            ({"doubao_runtime": "local", "answer_sec": None}, "local"),
+            ({"doubao_mode": "本地电脑", "doubao_runtime": "", "answer_sec": 0.1}, "本地电脑"),
+            ({"doubao_acts": [], "doubao_runtime": "cloud", "doubao_cloud_ok": False}, "cloud mode switch failed"),
+            ({"doubao_signed_in": False}, "not signed in"),
+            ({"doubao_quota_spent": "本月额度已用完，下个月恢复为你服务。\n升级正式订阅"}, "quota exhausted"),
+        ):
+            with self.subTest(settings=settings):
+                stub = self.new_stub(**settings)
+                sid = self.start(DOUBAO)
+                activity, result, _text = self.ends(sid)
+                self.assertEqual(activity, "failed")
+                self.assertIn(expected_part, result)
+                if settings.get("doubao_acts") or settings.get("doubao_runtime") == "local":
+                    self.assertEqual(len(stub.happened("STOP")), 1)
+                if settings.get("doubao_cloud_ok") is False or settings.get("doubao_signed_in") is False:
+                    self.assertEqual(stub.happened("SEND"), [])
+
+    def test_stop_while_loading_sends_nothing(self):
+        stub = self.new_stub(load_sec=3)
+        sid = self.start(DOUBAO)
+        began = time.monotonic()
+        self.assertEqual(self.post("/stop", sid)[0], 200)
+        self.assertEqual(self.ends(sid), ("done", "FAIL stopped", ""))
+        self.assertLess(time.monotonic() - began, 2.5)
+        time.sleep(3.5)
+        self.assertEqual(stub.happened("SEND"), [])
+
+    def test_stop_timeout_faults_and_lost_prompt(self):
+        self.doubao.SEND_CHECK_SEC = 0.5
+        stub = self.new_stub(sends=False)
+        self.assertEqual(
+            self.ends(self.start(DOUBAO)),
+            ("failed", "FAIL the prompt did not show up in Doubao Work", ""),
+        )
+        self.assertEqual(stub.happened("SEND"), [])
+
+        stub = self.new_stub(types=False)
+        self.assertEqual(
+            self.ends(self.start(DOUBAO)),
+            ("failed", "FAIL the prompt could not be typed into the editor", ""),
+        )
+
+        stub = self.new_stub(answer_sec=None)
+        sid = self.start(DOUBAO)
+        self.until_sent()
+        self.assertEqual(self.post("/stop", sid)[0], 200)
+        self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
+        self.assertEqual(len(stub.happened("STOP")), 1)
+
+        self.mod.DOUBAO_TURN_HARD_SEC = 1
+        stub = self.new_stub(answer_sec=None)
+        sid = self.start(DOUBAO)
+        self.assertEqual(self.ends(sid)[:2], ("failed", "FAIL timeout after 1s"))
+        self.assertEqual(len(stub.happened("STOP")), 1)
+
+        self.mod.DOUBAO_TURN_HARD_SEC = 20
+        stub = self.new_stub(answer_sec=0.5)
+        stub.faults = [Dropped(), PageError("Promise was collected"), Dropped()]
+        self.assertEqual(self.ends(self.start(DOUBAO))[0], "done")
+        self.assertEqual(stub.faults, [])
+
+        stub = self.new_stub(answer_sec=None)
+        sid = self.start(DOUBAO)
+        self.until_sent()
+        stub.faults = [PageError("the page is broken")] * 1000
+        self.assertEqual(self.ends(sid), ("failed", "FAIL the page is broken", ""))
+        self.assertEqual(len(stub.happened("STOP")), 1)
+
+    def test_frozen_page_does_not_hold_up_stop_or_shutdown(self):
+        self.mod.BRIDGE_STOP_WAIT_SEC = 1
+        self.doubao.STOP_TRY_SEC = 2
+        for shutdown in (False, True):
+            stub = self.new_stub(answer_sec=None)
+            sid = self.start(DOUBAO)
+            self.until_sent()
+            stub.frozen = True
+            began = time.monotonic()
+            if shutdown:
+                self.mod.stop_all("paihuo stopped")
+                self.mod.STOPPING.clear()
+            else:
+                self.assertEqual(self.post("/stop", sid)[0], 200)
+            self.assertLess(time.monotonic() - began, 5)
+            reason = "FAIL paihuo stopped" if shutdown else "FAIL stopped"
+            self.assertEqual(self.ends(sid)[1], reason)
+
+    def test_missing_app_not_listed(self):
+        self.doubao.APP_PATH = "/nonexistent/doubao"
+        ids = [row["id"] for row in self.rows("/targets")[1]["targets"]]
+        self.assertNotIn(DOUBAO, ids)
+        self.assertEqual(self.call("GET", "/health")[1]["targets"]["doubao"], 0)
+        status, payload = self.call("POST", "/start", {"target": DOUBAO, "text": "x"})
+        self.assertEqual(status, 400)
+        self.assertIn("/nonexistent/doubao", payload["error"])
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # paihuo
 
-本机 HTTP 桥：把 Vibe Island CLI、ACP agent、headless CLI、A2A agent，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
+本机 HTTP 桥：把 Vibe Island CLI、ACP agent、headless CLI、A2A agent，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`、`doubao:desktop`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
 
-A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs, A2A agents, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
+A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs, A2A agents, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
 
 ---
 
@@ -36,6 +36,7 @@ paihuo  (127.0.0.1:8977)
   |                    <plugin>:<target>
   |-- grokbot:desktop  grokbot_desktop.py -> local CDP (experimental, 1 concurrent)
   |-- gemini:web       gemini_web.py      -> local Chrome CDP (experimental, 1 concurrent)
+  |-- doubao:desktop   doubao_desktop.py  -> local CDP (experimental, unmaintained, 1 concurrent)
   |-- MCP endpoint     POST /mcp (Streamable HTTP, JSON-RPC 2.0)
   +-- local state    api-key.txt
                      registry.json
@@ -44,6 +45,7 @@ paihuo  (127.0.0.1:8977)
                      logs/<sid>.stderr.log
                      workspace/
                      chrome-profile/ (optional, Gemini Web dedicated profile)
+                     doubao-profile/ (optional, Doubao Work dedicated profile)
 ```
 
 `/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，输出边运行边写入 `logs/<sid>.md`，registry 只保留结论行。A2A 目标最多同时运行 4 轮，空闲的会话不占名额，也不会被回收。
@@ -70,9 +72,9 @@ KEY=$(cat api-key.txt)
 curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/targets
 ```
 
-Island 会话需要已安装 Vibe Island CLI。不用 Island 时，配好要用的那类目标即可（`acp-targets.json`、`cli-targets.json`、`a2a-targets.json`、`plugins.json`）：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回本地部分（ACP、CLI、A2A、`grokbot:desktop`、`gemini:web`、插件），并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
+Island 会话需要已安装 Vibe Island CLI。不用 Island 时，配好要用的那类目标即可（`acp-targets.json`、`cli-targets.json`、`a2a-targets.json`、`plugins.json`）：没装 Island 时，`/sessions`、`/pending`、`/targets` 只返回本地部分（ACP、CLI、A2A、`grokbot:desktop`、`gemini:web`、`doubao:desktop`、插件），并带 `"island": "missing"`。Island 装了但出错时带 `"island": "error"`，原因在 `stderr`。
 
-Island sessions need the Vibe Island CLI. Without Island, set up just the kind of target you use (`acp-targets.json`, `cli-targets.json`, `a2a-targets.json` or `plugins.json`): `/sessions`, `/pending` and `/targets` then return the local part (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, plugins) and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
+Island sessions need the Vibe Island CLI. Without Island, set up just the kind of target you use (`acp-targets.json`, `cli-targets.json`, `a2a-targets.json` or `plugins.json`): `/sessions`, `/pending` and `/targets` then return the local part (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`, plugins) and add `"island": "missing"`. If Island is installed but fails, they add `"island": "error"` and the reason is in `stderr`.
 
 用 `npx` 的 ACP 目标首次启动要先下载，可能超过 30 秒的启动时限。先在终端里手动跑一次即可。
 
@@ -196,9 +198,9 @@ To let the paihuo of another machine use this one, see "Several machines".
 
 ### 清理旧会话（可选 / optional）
 
-默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、`grokbot:desktop` 和 `gemini:web` 的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
+默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、`grokbot:desktop` 和 `gemini:web` 的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
 
-By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, `grokbot:desktop` or `gemini:web` counts as over whenever no turn is running, although it could still take a `/send`.
+By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, `grokbot:desktop` or `gemini:web` counts as over whenever no turn is running, although it could still take a `/send`.
 
 ```bash
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py
@@ -247,15 +249,15 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。`run` 可以同时包含本机和各节点的会话。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. A `run` may have sessions of this machine and of nodes. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web`（后两个只在本机能用时列出，见「实验性桥接目标」）+ `<plugin>:<target>`（见「插件」），之后是各节点的 `<node>/<target>` / the last two before the plugins only if this computer can run them, see "Experimental bridge targets"; for `<plugin>:<target>`, see "Plugins"; then `<node>/<target>` of each node |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web` + `doubao:desktop`（后三个只在本机能用时列出，见「实验性桥接目标」）+ `<plugin>:<target>`（见「插件」），之后是各节点的 `<node>/<target>` / the last three before the plugins only if this computer can run them, see "Experimental bridge targets"; for `<plugin>:<target>`, see "Plugins"; then `<node>/<target>` of each node |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 和 A2A 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP and A2A sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` ignores `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 会话返回 400，声明了只做一轮的插件也是，其他都支持。已归档的 `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. A CLI session is 400, and so is one with a plugin that takes a single turn; all others work. An archived `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
-| POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
-| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop` and `gemini:web` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. The session becomes `done`, a failed one stays `failed` |
-| POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web`）返回 400 / local sessions return 400 |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 和 `doubao:desktop` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` and `doubao:desktop` ignore `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 和 `doubao:desktop` 会话返回 400（第一版仅新任务一问一答），声明了只做一轮的插件也是，其他都支持。已归档的 `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. CLI and `doubao:desktop` sessions return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An archived `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
+| POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
+| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` / `doubao:desktop` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop`, `gemini:web` and `doubao:desktop` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. The session becomes `done`, a failed one stays `failed` |
+| POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）返回 400 / local sessions return 400 |
 | POST | `/mcp` | 原生 MCP（Streamable HTTP，JSON-RPC 2.0）入口；`GET /mcp` 返回 405（`Allow: POST, DELETE`），`DELETE /mcp` 返回 204 / native MCP Streamable HTTP (JSON-RPC 2.0) endpoint; `GET /mcp` returns 405 (`Allow: POST, DELETE`), `DELETE /mcp` returns 204 |
 | — | `sid=<node>/<sid>` | `/wait`、`/show`、`/send`、`/stop`、`/archive`、`/resume`、`/restart` 由那台机器回答，见「多台机器」 / `/wait`, `/show`, `/send`, `/stop`, `/archive`, `/resume` and `/restart` are answered by that machine, see "Several machines" |
 | GET | `/a2a/<target>/.well-known/agent-card.json` | 无鉴权，一个 ACP / CLI 目标的 Agent Card，见「A2A 入口」 / no auth, the Agent Card of one ACP or CLI target, see "A2A server" |
@@ -266,7 +268,7 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 The JSON that `/health` returns:
 
 ```json
-{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "a2a": 1, "grokbot": 1, "gemini": 1, "plugins": 2, "nodes": 1}, "island": "ok"}
+{"status": "ok", "version": "0.1.0", "targets": {"island": 3, "acp": 2, "cli": 1, "a2a": 1, "grokbot": 1, "gemini": 1, "doubao": 1, "plugins": 2, "nodes": 1}, "island": "ok"}
 ```
 
 `targets` 只有数量，名字要带密钥查 `/targets`。`plugins` 是能用的插件一共有多少个目标。`nodes` 是配置里节点的数量，不是目标数。最后的 `island` 是 Island 的状态：`ok`、`missing`（没装）或 `error`（出错，或 5 秒内没有回答）；后两种情况下它的目标数是 `null`。
@@ -309,7 +311,7 @@ Every row of `/sessions` and `/pending` has the same fields, whether it comes fr
 | 字段 / Field | 含义 / Meaning |
 | --- | --- |
 | `sid` | 会话编号 / session ID |
-| `kind` | `island`、`acp`、`cli`、`a2a`、`grokbot` 或 `gemini`；插件的会话是 `acp` / `island`, `acp`, `cli`, `a2a`, `grokbot`, or `gemini`; `acp` for a session with a plugin |
+| `kind` | `island`、`acp`、`cli`、`a2a`、`grokbot`、`gemini` 或 `doubao`；插件的会话是 `acp` / `island`, `acp`, `cli`, `a2a`, `grokbot`, `gemini`, or `doubao`; `acp` for a session with a plugin |
 | `target` | `/start` 用的目标，例如 `cli:codex`；不是由 paihuo 启动的 Island 会话是 `null` / the target given to `/start`, such as `cli:codex`; `null` for an Island session that paihuo did not start |
 | `agent` | agent 名称，ACP / CLI / A2A 与 `target` 相同 / name of the agent; for ACP / CLI / A2A the same as `target` |
 | `activity` | 状态：`processing`、`waiting_for_input`、`done`、`failed` 等 / the state: `processing`, `waiting_for_input`, `done`, `failed` and so on |
@@ -389,17 +391,17 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 ## 实验性桥接目标 / Experimental bridge targets
 
-两个桥接模块都是可选的纯标准库文件（`grokbot_desktop.py`、`gemini_web.py`），仅通过本机回环 CDP 通信，不读取浏览器或应用的登录凭据文件；缺失对应文件，或本机没有对应的程序时，对应目标不会出现在 `/targets` 中，`/health` 中计数为 `0`，`/start` 返回 400。文件加载失败（例如端口变量不是 1 到 65535 的数字）时也一样，paihuo 会在 stderr 写一行原因，其他目标照常使用。
+三个桥接模块都是可选的纯标准库文件（`grokbot_desktop.py`、`gemini_web.py`、`doubao_desktop.py`），仅通过本机回环 CDP 通信，不读取浏览器或应用的登录凭据文件；缺失对应文件，或本机没有对应的程序时，对应目标不会出现在 `/targets` 中，`/health` 中计数为 `0`，`/start` 返回 400。文件加载失败（例如端口变量不是 1 到 65535 的数字）时也一样，paihuo 会在 stderr 写一行原因，其他目标照常使用。
 
-Both bridges are optional stdlib-only modules (`grokbot_desktop.py`, `gemini_web.py`) that speak only to local loopback CDP ports without reading login-state files. If a module file or its program is absent, the target is omitted from `/targets` and counted as `0` in `/health`, and `/start` returns 400. The same happens if the file does not load, for example because a port variable is not a number from 1 to 65535: paihuo writes one line with the reason to stderr, and all other targets keep working.
+All three bridges are optional stdlib-only modules (`grokbot_desktop.py`, `gemini_web.py`, `doubao_desktop.py`) that speak only to local loopback CDP ports without reading login-state files. If a module file or its program is absent, the target is omitted from `/targets` and counted as `0` in `/health`, and `/start` returns 400. The same happens if the file does not load, for example because a port variable is not a number from 1 to 65535: paihuo writes one line with the reason to stderr, and all other targets keep working.
 
-**调试端口开着时，本机上的任何程序都能以已登录的账号操作。** 请用单独的账号；用完后关掉那个 Chrome，或退出 Grok Bot。
+**调试端口开着时，本机上的任何程序都能以已登录的账号操作。** 请用单独的账号；用完后关掉那个 Chrome，或退出 Grok Bot / 豆包工作。
 
-**While a debug port is open, any program on this computer can act as the signed-in account.** Use a separate account, and close that Chrome, or quit Grok Bot, when you are done.
+**While a debug port is open, any program on this computer can act as the signed-in account.** Use a separate account, and close that Chrome, or quit Grok Bot / Doubao Work, when you are done.
 
-两个目标都一样：到了时间上限，或发出任务后出错，paihuo 会请对方停下。页面短暂断开时会重新连接。没能发出去的任务很快就会失败，并说明原因。
+这些目标都一样：到了时间上限，或发出任务后出错，paihuo 会请对方停下。页面短暂断开时会重新连接。没能发出去的任务很快就会失败，并说明原因。
 
-For both targets: at the time limit, or after an error once the task was sent, paihuo asks the other side to stop. If the page is gone for a moment, paihuo connects again. A task that could not be sent fails soon, with the reason.
+For all of these targets: at the time limit, or after an error once the task was sent, paihuo asks the other side to stop. If the page is gone for a moment, paihuo connects again. A task that could not be sent fails soon, with the reason.
 
 ### `grokbot:desktop`（实验性 / Experimental）
 
@@ -417,6 +419,16 @@ For both targets: at the time limit, or after an error once the task was sent, p
 - 配套的 `gemini_web_images.py` 复用 `gemini_web.py`，通过回环 CDP（页面资源缓存、`Network.loadNetworkResource` + `IO.read` 或页内 `fetch`/canvas，不读登录态文件、不导 Cookie）将 Gemini 生成的图片下载到本地，并按文件头校验图片格式。`gemini:web` 默认保存到 `logs/images/<sid>/`（可用 `GEMINI_IMAGES_DIR` 覆盖），下载后的本地路径会写入回复正文、`result` 以及 `/show`（含 `extract=result` 和 MCP `show`）的 `files` 字段（仅本轮有文件时出现）。也可以单独运行：`python3 gemini_web_images.py tabs`、`fetch [--target-id ID|--tab-url URL] [--out-dir DIR] [--all] [--full-size]`、`run [--out-dir DIR] <prompt>`。
 - Drives `gemini.google.com` over local Chrome CDP (`GEMINI_CDP_PORT` default `9222`, optional `GEMINI_CDP_WS_URL`, `GEMINI_CHROME_BIN`, `GEMINI_CHROME_PROFILE`, `GEMINI_WEB_URL`). It is listed only if Chrome exists or `GEMINI_CDP_PORT` or `GEMINI_CDP_WS_URL` is set. Concurrency is limited to 1; default turn timeout is 600 seconds. Run `python3 gemini_web.py check` to inspect CDP status or `python3 gemini_web.py launch` to open a dedicated Chrome profile (default `./chrome-profile/`, mode `0700`, gitignored; never touches the default browser profile). `/start` ignores `folder`, `model`, and `effort`. `/send` goes on in the original tab; if that is closed, or shows another site or conversation by now, it opens the conversation again in a new tab and never uses another Gemini tab. If you open another site or conversation in that tab during a turn, the turn fails; what is there is not taken as the result, and paihuo does not press stop there. Also supports `/stop` and `/archive`; after `/archive` the Gemini tab stays open, so close it yourself. If nothing answers on the configured port and your everyday Chrome has remote debugging on (the port in its `DevToolsActivePort` file answers), paihuo uses that Chrome and the account signed in there. `launch` looks only at the configured port. If another program already uses it, for example your everyday Chrome, `launch` fails and says so: set `GEMINI_CDP_PORT` to another port, for paihuo too.
 - The companion script `gemini_web_images.py` reuses `gemini_web.py` to download generated images over loopback CDP (`Page.getResourceContent`, `Network.loadNetworkResource` + `IO.read`, or in-page `fetch`/canvas; no login-state file reads and no cookie export) with magic-byte validation. For `gemini:web`, images are saved to `logs/images/<sid>/` by default (override with `GEMINI_IMAGES_DIR`), and local paths appear in the reply markdown, `result`, and the `files` field of `/show` (including `extract=result` and MCP `show`) whenever the turn downloaded files. It can also be run standalone: `python3 gemini_web_images.py tabs`, `fetch [--target-id ID|--tab-url URL] [--out-dir DIR] [--all] [--full-size]`, and `run [--out-dir DIR] <prompt>`.
+
+### `doubao:desktop`（实验性，不保证维护 / Experimental, unmaintained）
+
+- **实验性、不保证长期维护**：依赖本机豆包工作（`DoubaoWork.app`）或豆包桌面端（`Doubao.app`），非官方本地 API；客户端界面改版可能随时导致失效，失效后可直接删除或停用 `doubao_desktop.py`。
+- 通过本机回环 CDP（默认端口 `9334`，环境变量 `DOUBAO_CDP_PORT`、`DOUBAO_APP`、`DOUBAO_PROFILE`）以独立 profile（默认 `./doubao-profile/`，权限 `0700`，已加入 `.gitignore`）启动并操作 DOM。不读取 vault 或任何登录态文件、不解密、不使用 GUI 坐标点击。
+- 可用 `python3 doubao_desktop.py check` 查看状态、`python3 doubao_desktop.py launch` 拉起并首次手动登录一次、`python3 doubao_desktop.py close` 关闭调试实例。如果已有未开调试端口的豆包工作窗口在运行，paihuo 不会替你退出它，会报错并请你先手动退出再派活。
+- **单轮新任务一问一答**：每次 `/start` 新建工作任务并切换至云端运行/云电脑；切换失败会中止而不发送。回复期间若出现动手执行动作块或切回本地电脑（`runtime_type == 2`），paihuo 会立即请求停止并判定失败，不采用该回复。完整回复写入 `logs/<sid>.md`，`registry.json` 只存 `RESULT:` 结论行。
+- `/start` 忽略 `folder`、`model`、`effort`（列入 `ignored`）。不支持续发：`/send` 返回 400，`/resume` 与 `/restart` 返回 400。最多同时 1 路，单轮默认上限 600 秒。支持 `/stop` 与 `/archive`。
+- **安全提示**：调试端口开着时，本机其他程序都能操作当前已登录账号；请使用单独账号，用完后运行 `python3 doubao_desktop.py close` 或退出豆包工作。
+- **Experimental, unmaintained**: depends on the local `DoubaoWork.app` (or `Doubao.app`) client rather than an official local API. Client UI updates may break it at any time, and long-term maintenance is not guaranteed (remove or disable `doubao_desktop.py` if it breaks). Connects only over loopback CDP (`DOUBAO_CDP_PORT` default `9334`, `DOUBAO_APP`, `DOUBAO_PROFILE` default `./doubao-profile/`, mode `0700`, gitignored) with DOM-only operations: no login-state/vault reading, no decryption, and no GUI coordinate clicks. Run `python3 doubao_desktop.py check` to inspect status, `python3 doubao_desktop.py launch` to open and sign in once, or `python3 doubao_desktop.py close` to stop the debug instance. Never quits an existing user window. One-shot Q&A per `/start`: creates a new work task and switches to Cloud Computer mode (aborts before sending if switching fails); stops and fails the turn immediately without adopting the reply if action blocks appear or runtime switches to local PC (`runtime_type == 2`). Full text goes to `logs/<sid>.md` and `registry.json` stores only the `RESULT:` conclusion line. Ignores `folder`, `model`, and `effort`; `/send`, `/resume`, and `/restart` return 400. Concurrency is 1; default timeout is 600 seconds. Supports `/stop` and `/archive`. While the debug port is open, any local process can drive the signed-in account: use a separate account and close/quit Doubao Work afterwards.
 
 ---
 
@@ -982,10 +994,10 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - Agent Cards need no key: whoever reaches the port can find out whether an ACP or CLI target of a given name exists. A card does not contain the command, its arguments or any folder.
 - 插件以你的用户身份运行，不是沙箱。只有写进 `plugins.json` 的才会启动；只装你信任的。
 - A plugin runs as your user, not in a sandbox. Only those listed in `plugins.json` are ever started; install only what you trust.
-- `registry.json`、`logs/`、`chrome-profile/`、运行日志含会话内容或浏览器状态，同样不要入仓。
-- `registry.json`, `logs/`, `chrome-profile/`, and process logs contain session text or browser state. Keep them out of git.
-- `grokbot:desktop` 和 `gemini:web` 只连接本机回环 CDP 端口，不读取登录凭据文件；不要把 Chrome 或桌面端调试端口暴露到非回环地址。调试端口开着时，本机上的任何程序都能以已登录的账号操作：用单独的账号，用完关掉那个 Chrome 或退出 Grok Bot。
-- `grokbot:desktop` and `gemini:web` connect only to loopback CDP ports and do not read login-state files; never expose remote debugging ports beyond loopback. While a debug port is open, any program on this computer can act as the signed-in account: use a separate account, and close that Chrome, or quit Grok Bot, afterwards.
+- `registry.json`、`logs/`、`chrome-profile/`、`doubao-profile/`、运行日志含会话内容或浏览器状态，同样不要入仓。
+- `registry.json`, `logs/`, `chrome-profile/`, `doubao-profile/`, and process logs contain session text or browser state. Keep them out of git.
+- `grokbot:desktop`、`gemini:web` 和 `doubao:desktop` 只连接本机回环 CDP 端口，不读取登录凭据文件；不要把 Chrome 或桌面端调试端口暴露到非回环地址。调试端口开着时，本机上的任何程序都能以已登录的账号操作：用单独的账号，用完关掉那个 Chrome 或退出 Grok Bot / 豆包工作。
+- `grokbot:desktop`, `gemini:web`, and `doubao:desktop` connect only to loopback CDP ports and do not read login-state files; never expose remote debugging ports beyond loopback. While a debug port is open, any program on this computer can act as the signed-in account: use a separate account, and close that Chrome, or quit Grok Bot / Doubao Work, afterwards.
 - ACP agent 和 CLI 以你的用户身份运行，能读到你能读的文件，包括 `api-key.txt`。不信任的不要接入。
 - ACP agents and CLIs run as your user and can read what you can, `api-key.txt` included. Do not connect one you do not trust.
 - `folder` 的检查和 `PAIHUO_FOLDERS` 只限制任务从哪个目录开始，不是沙箱：agent 和 CLI 启动后，仍能读写你有权限的其他文件。

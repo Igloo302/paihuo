@@ -12,6 +12,7 @@ plugins.json
 logs/
 workspace/
 chrome-profile/
+doubao-profile/
 *.log
 stdout.log
 stderr.log

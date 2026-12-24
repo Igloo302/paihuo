@@ -129,6 +129,7 @@ class Machine(object):
         env.update(HOME=self.home, PAIHUO_PORT=str(self.port))
         env.update(GROKBOT_APP="/nonexistent", GEMINI_CHROME_BIN="/nonexistent")
         env.update(GROKBOT_CDP_PORT="1", GEMINI_CDP_PORT="1")
+        env.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
         env.update(PYTHONDONTWRITEBYTECODE="1")
         # A proxy that is not there: a request that used it would fail.
         for name in ("http_proxy", "https_proxy", "all_proxy"):

@@ -1,4 +1,4 @@
-"""Experimental grokbot:desktop and gemini:web bridges."""
+"""Experimental grokbot:desktop, gemini:web and doubao:desktop bridges."""
 
 import json
 import os
@@ -34,6 +34,7 @@ class BridgeHttpTest(ServerCase):
     def setUp(self):
         super().setUp()
         self.mod.grokbot_desktop.APP_PATH = self.dir  # Something that exists.
+        self.mod.doubao_desktop.APP_PATH = self.dir  # Something that exists.
 
     def listed_sessions(self):
         rows = self.rows("/sessions")[1]["sessions"]
@@ -60,11 +61,13 @@ class BridgeHttpTest(ServerCase):
         targets = [t["id"] for t in self.rows("/targets")[1]["targets"]]
         self.assertIn("grokbot:desktop", targets)
         self.assertIn("gemini:web", targets)
+        self.assertIn("doubao:desktop", targets)
         status, health = self.call("GET", "/health")
         self.assertEqual(status, 200)
         self.assertEqual(health["targets"]["grokbot"], 1)
         self.assertEqual(health["targets"]["gemini"], 1)
-        for bad in ("grokbot:other", "gemini:other"):
+        self.assertEqual(health["targets"]["doubao"], 1)
+        for bad in ("grokbot:other", "gemini:other", "doubao:other"):
             status, payload = self.call("POST", "/start", {"target": bad, "text": "hi"})
             self.assertEqual(status, 400, (bad, payload))
 
@@ -308,9 +311,134 @@ class BridgeHttpTest(ServerCase):
         self.assertEqual(self.call("POST", "/archive", {"sid": sid})[0], 200)
         self.assertNotIn(sid, self.listed_sessions())
 
+    def test_doubao_lifecycle_and_oneshot(self):
+        calls = []
+
+        def fake_run_turn(prompt, timeout=None, on_started=None, stop_event=None, port=None, profile_dir=None):
+            calls.append(prompt)
+            return {
+                "status": "done",
+                "port": 9334,
+                "text": "working\nRESULT: doubao ok",
+                "result": "doubao ok",
+            }
+
+        self.mod.doubao_desktop.run_turn = fake_run_turn
+        status, payload = self.call(
+            "POST",
+            "/start",
+            {
+                "target": "doubao:desktop",
+                "text": "first",
+                "folder": "/tmp",
+                "model": "auto",
+                "effort": "high",
+            },
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["ignored"], ["folder", "model", "effort"])
+        sid = payload["sid"]
+        self.assertEqual(self.wait(sid), "done")
+        self.assertEqual(self.result(sid)["result"], "doubao ok")
+        self.assertIn("working", self.show(sid)["markdown"])
+
+        row = self.listed_sessions()[sid]
+        self.assertEqual((row["kind"], row["target"]), ("doubao", "doubao:desktop"))
+        self.assertEqual(row["result"], "doubao ok")
+        self.assertIsNone(row["process_exit_code"])
+        self.assertIsNotNone(row["duration_sec"])
+        entry = self.mod.load_registry()["sessions"][sid]
+        self.assertEqual(entry["result"], "doubao ok")
+        self.assertNotIn("working", entry["result"])
+        self.assertEqual(calls, ["first"])
+
+        # One-shot Q&A: /send, /resume, /restart refused
+        self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "second"})[0], 400)
+        for route in ("/resume", "/restart"):
+            self.assertEqual(self.call("POST", route, {"sid": sid})[0], 400, route)
+
+        # Archive hides session
+        self.assertEqual(self.call("POST", "/archive", {"sid": sid})[0], 200)
+        self.assertNotIn(sid, self.listed_sessions())
+
+    def test_doubao_outcomes(self):
+        cases = [
+            (
+                {"status": "needs_input", "port": 9334, "text": "q?", "result": None},
+                "waiting_for_input",
+                True,
+                "FAIL needs_input",
+            ),
+            (
+                {"status": "done", "port": 9334, "text": "plain reply", "result": None},
+                "done",
+                False,
+                "",
+            ),
+            (
+                {"status": "done", "port": 9334, "text": "", "result": None},
+                "failed",
+                True,
+                "FAIL extract",
+            ),
+            (
+                {"status": "timeout", "port": 9334, "text": "partial", "result": None},
+                "failed",
+                True,
+                "FAIL timeout after 600s",
+            ),
+        ]
+        for ret, activity, found, expected_result in cases:
+            self.mod.doubao_desktop.run_turn = lambda *_a, _ret=ret, **_kw: _ret
+            sid = self.start("doubao:desktop")
+            self.assertEqual(self.wait(sid), activity, ret)
+            res = self.result(sid)
+            self.assertEqual((res["found"], res["result"]), (found, expected_result), ret)
+            if not found:
+                self.assertEqual(self.show(sid)["markdown"], "plain reply")
+
+        def boom(*_a, **_kw):
+            raise RuntimeError("bridge offline")
+
+        self.mod.doubao_desktop.run_turn = boom
+        sid = self.start("doubao:desktop")
+        self.assertEqual(self.wait(sid), "failed")
+        self.assertEqual(self.result(sid)["result"], "FAIL bridge offline")
+
+    def test_doubao_busy_limit_stop_and_stop_all(self):
+        started = threading.Event()
+
+        def blocking_turn(prompt, timeout=None, on_started=None, stop_event=None, port=None, profile_dir=None):
+            started.set()
+            stop_event.wait(10)
+            return {"status": "stopped", "port": 9334, "text": "", "result": None}
+
+        self.mod.doubao_desktop.run_turn = blocking_turn
+        sid = self.start("doubao:desktop")
+        self.assertTrue(started.wait(5))
+        self.assertEqual(
+            self.call("POST", "/start", {"target": "doubao:desktop", "text": "y"})[0], 429
+        )
+        began = time.monotonic()
+        self.assertEqual(self.call("POST", "/stop", {"sid": sid})[0], 200)
+        self.assertLess(time.monotonic() - began, 4)
+        self.assertEqual(self.wait(sid), "done")
+        self.assertEqual(self.result(sid)["result"], "FAIL stopped")
+
+        started.clear()
+        sid2 = self.start("doubao:desktop")
+        self.assertTrue(started.wait(5))
+        self.mod.stop_all("paihuo stopped")
+        self.assertEqual(self.wait(sid2), "failed")
+        self.assertEqual(self.result(sid2)["result"], "FAIL paihuo stopped")
+
     def test_unknown_ambiguous_sids_and_cleanup(self):
         self.fake_island("print('island was called')\n")
-        for prefix, target in (("grokbot", "grokbot:desktop"), ("gemini", "gemini:web")):
+        for prefix, target in (
+            ("grokbot", "grokbot:desktop"),
+            ("gemini", "gemini:web"),
+            ("doubao", "doubao:desktop"),
+        ):
             for suffix in ("aaaa1", "aaaa2"):
                 self.mod.record_dispatch(
                     "%s-%s" % (prefix, suffix), target, None, {"kind": prefix}
@@ -357,9 +485,16 @@ class BridgeHttpTest(ServerCase):
             "images": [],
             "result": "mcp gem",
         }
+        self.mod.doubao_desktop.run_turn = lambda *_a, **_kw: {
+            "status": "done",
+            "port": 9334,
+            "text": "RESULT: mcp doubao",
+            "result": "mcp doubao",
+        }
         for target, expected in (
             ("grokbot:desktop", "mcp grok"),
             ("gemini:web", "mcp gem"),
+            ("doubao:desktop", "mcp doubao"),
         ):
             is_err, started = self.mcp_tool("start", {"target": target, "text": "hi"})
             self.assertFalse(is_err)
@@ -480,6 +615,68 @@ class BridgeUnitTest(ServerCase):
             with self.assertRaisesRegex(gb.GrokbotError, "never opened"):
                 gb.launch(timeout=0)
             self.assertEqual(commands, ["pgrep", "pgrep", "open"])
+
+    def test_doubao_helpers_and_ws_safety(self):
+        db = self.mod.doubao_desktop
+        self.assertTrue(db.is_chat_url("doubaowork://doubaowork-chat/chat/123"))
+        self.assertTrue(db.is_chat_url("chrome://doubao-chat/chat"))
+        self.assertFalse(db.is_chat_url("https://example.com"))
+        self.assertTrue(db.owns([{"type": "page", "url": "doubaowork://doubaowork-chat/chat"}]))
+        self.assertFalse(db.owns([{"type": "page", "url": "https://example.com"}]))
+        self.assertFalse(db._line_matches_app("/Library/Input Methods/DoubaoIme.app/Contents/MacOS/DoubaoIme", ""))
+        self.assertFalse(db._line_matches_app("/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork --type=renderer", ""))
+        self.assertTrue(db._line_matches_app("/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork --user-data-dir=/tmp/x", ""))
+        self.assertTrue(db._line_matches_app("/Applications/Doubao.app/Contents/MacOS/Doubao", ""))
+        self.assertEqual(db.extract_result("a\nRESULT: first\nRESULT: last\n"), "last")
+        self.assertIsNone(db.extract_result("no marker"))
+        self.assertIsNotNone(db.spent_notice("本月额度已用完，下个月恢复为你服务。\n升级正式订阅"))
+        self.assertIsNone(db.spent_notice("这里只是提到额度已用完，但这是一段正常回复。"))
+
+        profile_dir = tempfile.mkdtemp(prefix="paihuo-db-port-")
+        self.addCleanup(lambda: os.path.isdir(profile_dir) and __import__("shutil").rmtree(profile_dir, True))
+        with open(os.path.join(profile_dir, "DevToolsActivePort"), "w", encoding="utf-8") as fh:
+            fh.write("50707\n/devtools/browser/abc\n")
+        self.assertEqual(db._profile_active_port(profile_dir), 50707)
+
+        ws = db._WS.__new__(db._WS)
+        ws.sock = FakeSocket()
+        ws._send_pong(b"z" * 200)
+        self.assertEqual(ws.sock.sent[1] & 0x7F, 125)
+
+        fake = FakeSocket()
+        with mock.patch.object(db.socket, "create_connection", return_value=fake):
+            with self.assertRaises(db.DoubaoError):
+                db._WS("ws://127.0.0.1:9999/test")
+        self.assertTrue(fake.closed)
+
+        for bad_url in (
+            "wss://127.0.0.1:9999/test",
+            "http://127.0.0.1:9999/test",
+            "ws://example.com:9999/test",
+        ):
+            with mock.patch.object(db.socket, "create_connection") as dial:
+                with self.assertRaises(db.DoubaoError):
+                    db._WS(bad_url)
+                dial.assert_not_called()
+
+    def test_an_open_doubao_is_never_quit(self):
+        db = self.mod.doubao_desktop
+        spawned = []
+        with mock.patch.object(db, "APP_PATH", self.dir), mock.patch.object(
+            db, "find_running_port", lambda *_a, **_kw: None
+        ), mock.patch.object(db, "_port_is_open", lambda _p: False), mock.patch.object(
+            db.subprocess, "Popen", lambda args, **_kw: spawned.append(args)
+        ):
+            with mock.patch.object(
+                db, "_running_copies", lambda: ["/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork"]
+            ):
+                with self.assertRaisesRegex(db.DoubaoError, "Quit it and try again"):
+                    db.launch(timeout=0, profile_dir=os.path.join(self.dir, "doubao-profile"))
+            self.assertEqual(spawned, [])
+            with mock.patch.object(db, "_running_copies", lambda: []):
+                with self.assertRaisesRegex(db.DoubaoError, "never opened"):
+                    db.launch(timeout=0, profile_dir=os.path.join(self.dir, "doubao-profile"))
+            self.assertEqual(len(spawned), 1)
 
 
 class GeminiTabTest(ServerCase):

@@ -58,6 +58,12 @@ class StubDevTools(object):
         self.eval_images = {}  # url -> dict returned by in-page fetch/canvas script
         self.fragment_size = 0  # if > 0, split WS frames into fragments with a ping
         self.next_stream = 0
+        self.doubao_signed_in = True
+        self.doubao_cloud_ok = True
+        self.doubao_acts = []
+        self.doubao_runtime = "cloud"
+        self.doubao_mode = "云端运行"
+        self.doubao_quota_spent = ""
         self.count = 0
         self.lock = threading.RLock()
         stub = self
@@ -112,6 +118,10 @@ class StubDevTools(object):
 
     def add_grok_bot(self):
         page = self.pages["grok"] = GrokBot(self)
+        return page
+
+    def add_doubao(self):
+        page = self.pages["doubao"] = DoubaoPage(self)
         return page
 
     def open_tab(self, url):
@@ -247,6 +257,8 @@ class StubDevTools(object):
             handle = params.get("handle")
             self.streams.pop(handle, None)
             self.closed_streams.append(handle)
+            return {}
+        if method == "Browser.close":
             return {}
         page = self.pages.get(where)
         if page is None:
@@ -506,3 +518,86 @@ class GrokBot(Page):
             "found": found,
             "replies": [{"key": t, "streaming": False, "text": t} for t in replies],
         }
+
+
+class DoubaoPage(Page):
+    """One Doubao Work chat page for doubao:desktop tests."""
+
+    def __init__(self, stub):
+        super().__init__(stub, "doubao")
+        self.url = "doubaowork://doubaowork-chat/chat"
+        self.sends = 0
+        self.draft = ""
+        self.stored = []
+
+    def row(self):
+        return {"type": "page", "url": self.url}
+
+    def answers(self):
+        return self.stored
+
+    def evaluate(self, script):
+        if "hasSidebar:" in script:
+            signed_in = self.ready() and self.stub.doubao_signed_in
+            return {
+                "url": self.url,
+                "hasSidebar": True,
+                "loggedOut": not self.stub.doubao_signed_in,
+                "signedIn": signed_in,
+                "input": self.ready(),
+                "hasNewTask": self.ready(),
+                "sends": self.sends,
+            }
+        if "create_office_task_button" in script:
+            self.sends = 0
+            self.draft = ""
+            self.began = None
+            self.stored = []
+            return ""
+        if "no cloud option in the mode menu" in script:
+            if self.stub.doubao_cloud_ok:
+                return ""
+            return "no cloud option in the mode menu"
+        if "ed.chain().clearContent(true).insertContent(" in script:
+            match = re.search(r"const lines = (\[.*?\]);", script, re.S)
+            lines = json.loads(match.group(1)) if match else []
+            if self.stub.types:
+                self.draft = "\n".join(lines)
+                return len(self.draft)
+            self.draft = ""
+            return 0
+        if "chat_input_send_button" in script:
+            if self.stub.sends and self.draft:
+                prompt, self.draft = self.draft, ""
+                self.sends += 1
+                self.begin("doubao", prompt)
+            return True
+        if "const ACTS = " in script:
+            self.stub.fault()
+            busy = self.busy()
+            if self.stub.doubao_quota_spent and not busy and self.stored:
+                text = self.stub.doubao_quota_spent
+            elif busy:
+                text = "half of it"
+            elif self.stored:
+                text = self.stored[-1]
+            else:
+                text = ""
+            finished = bool(not busy and self.stored)
+            return {
+                "sends": self.sends,
+                "reply": bool(text),
+                "acts": list(self.stub.doubao_acts),
+                "mode": self.stub.doubao_mode,
+                "runtime": self.stub.doubao_runtime,
+                "text": text,
+                "reasoning": "",
+                "finished": finished,
+                "status": "",
+                "reason": "succeed" if self.stored else "",
+                "error": "",
+                "url": self.url,
+            }
+        if "chat_input_local_break_button" in script:
+            return self.stop(self.id)
+        raise PageError("unknown script: " + script)

@@ -96,6 +96,7 @@ class CardTest(A2aCase):
             "/a2a/claude/",
             "/a2a/grokbot:desktop/",
             "/a2a/gemini:web/",
+            "/a2a/doubao:desktop/",
             "/a2a/",
             "/a2a/acp:mock/x",
             "/a2a/acp:mock//",

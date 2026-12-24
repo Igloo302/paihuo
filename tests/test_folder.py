@@ -231,6 +231,18 @@ class ListedFolderTest(FolderCase):
                     self.assertNotIn("PAIHUO_FOLDERS", error)
                 self.assertRunsIn("~/code/app", self.at_home("code", "app"))
 
+    def test_the_doubao_profile_is_always_refused(self):
+        self.allow("~")
+        profile = self.at_home("code", "doubao")
+        os.makedirs(os.path.join(profile, "Default"))
+        os.symlink(profile, self.at_home("doubao-link"))
+        for value in (profile, self.at_home("doubao-link"), profile + "/../doubao/"):
+            with mock.patch.dict(os.environ, DOUBAO_PROFILE=value):
+                for folder in ("~/code", "~/code/doubao", "~/code/doubao/Default"):
+                    error = self.assertForbidden(folder)
+                    self.assertNotIn("PAIHUO_FOLDERS", error)
+                self.assertRunsIn("~/code/app", self.at_home("code", "app"))
+
     def test_the_folder_above_paihuo_is_found_through_a_link(self):
         real = os.path.join(self.home, "code", "app", "paihuo")
         shutil.copytree(self.dir, real)

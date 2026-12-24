@@ -116,7 +116,7 @@ def run(proc, folder, base):
     status, reply = wait_until_up(proc, base)
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
-    counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 0, "gemini": 1}
+    counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 0, "gemini": 1, "doubao": 0}
     counts.update(plugins=0, nodes=1)
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
@@ -184,7 +184,7 @@ def write_config(folder, name, *rows):
 def copy_paihuo(folder):
     os.mkdir(folder)
     shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py"):
+    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py"):
         src = os.path.join(ROOT, bridge)
         if os.path.exists(src):
             shutil.copy(src, folder)
@@ -200,6 +200,7 @@ def launch(folder, port):
     # No program is there, and nothing answers on the port.
     env.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
     env.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
+    env.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
     command = [sys.executable, os.path.join(folder, "paihuo.py")]
     return subprocess.Popen(command, cwd=folder, env=env)
 

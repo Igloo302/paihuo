@@ -27,7 +27,7 @@ BAD_FIELDS = (
     ("concurrent", (0, -1, 1.0, True, "1", [1]), "concurrent"),
     ("env", ("A", [5], [""], ["A B"], ["A=1"], ["1A"], {"A": "1"}), "env"),
 )
-RESERVED = ("acp", "cli", "a2a", "grokbot", "gemini", "island", "paihuo")
+RESERVED = ("acp", "cli", "a2a", "grokbot", "gemini", "doubao", "island", "paihuo")
 
 
 class ManifestTest(PluginCase):
