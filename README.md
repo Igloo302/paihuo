@@ -62,7 +62,7 @@ To set accurate expectations, targets are grouped into two tiers:
 | 层级 / Tier | 目标 / Target | 协议与机制 / Transport | 说明 / Notes |
 | --- | --- | --- | --- |
 | 核心 / 标准协议层 (Stable / Standard) | `cli:<name>` | 每轮 argv 启动（无 shell） | `cli-targets.json`；默认超时 600s，最多 4 路并发，部分目标支持 `resume` 续话（如 `claude`、`codex`） |
-| 核心 / 标准协议层 (Stable / Standard) | `acp:<name>` | stdio JSON-RPC (ACP v1) | `acp-targets.json`；多轮会话，最多 4 路并发，空闲 15 分钟回收 |
+| 核心 / 标准协议层 (Stable / Standard) | `acp:<name>` | stdio JSON-RPC (ACP v1) | `acp-targets.json`；多轮会话，最多 4 路并发，空闲 15 分钟结束；agent 支持时，之后还能接着 `/send` |
 | 核心 / 标准协议层 (Stable / Standard) | `a2a:<name>` | HTTP(S) JSON-RPC (A2A 1.0 / 0.3) | `a2a-targets.json`；同时支持作为 A2A 服务端（`/a2a/<target>/`）暴露 ACP/CLI 目标 |
 | 核心 / 标准协议层 (Stable / Standard) | `<plugin>:<target>` | stdio JSON-RPC (ACP v1 子集) | `plugins.json` + `plugins/<name>/`；免改内核接入新目标 |
 | 核心 / 标准协议层 (Stable / Standard) | `<node>/<target>` | HTTP(S) 单跳转发 | `nodes.json`；跨机调用其他 paihuo 实例，禁止二跳防环 |
@@ -92,13 +92,13 @@ paihuo  (127.0.0.1:8977)
       chrome-profile/ (optional) | doubao-profile/ (optional)
 ```
 
-`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标每一轮是一个单独的进程，同时最多 4 个；输出边运行边写入 `logs/<sid>.md`，registry 只保留结论。A2A 目标最多同时运行 4 轮，空闲的会话不占名额，也不会被回收。
+`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后结束，最多同时 4 路；agent 支持时，结束后还能接着 `/send`，见「ACP 配置」。CLI 目标每一轮是一个单独的进程，同时最多 4 个；输出边运行边写入 `logs/<sid>.md`，registry 只保留结论。A2A 目标最多同时运行 4 轮，空闲的会话不占名额，也不会被回收。
 
-`/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. Every turn of a CLI target is a process of its own, at most 4 at once: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion. At most 4 turns of A2A targets run at once; an idle A2A session takes no slot and does not expire.
+`/start` may include `run`; `/wait?run=` then waits for that batch. ACP sessions end after 15 idle minutes, and at most 4 run at once. If the agent can do it, `/send` goes on with one that has ended, see "ACP config". Every turn of a CLI target is a process of its own, at most 4 at once: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion. At most 4 turns of A2A targets run at once; an idle A2A session takes no slot and does not expire.
 
-ACP 一轮默认最长 10 分钟，可用目标的 `timeout` 调整；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI / A2A 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。A2A 会话和能接着说的 CLI 会话在重启后仍可以 `/send`，没跑完的那一轮不会自动重来。
+ACP 一轮默认最长 10 分钟，可用目标的 `timeout` 调整；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI / A2A 会话记为 `failed`；空闲的 ACP 会话记为 `done`。A2A 会话、能接着说的 CLI 会话和能重新打开的 ACP 会话在重启后仍可以 `/send`，没跑完的那一轮不会自动重来。
 
-An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP, CLI and A2A sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`. A2A sessions, and CLI sessions that can go on, still accept `/send` after a restart; an unfinished turn is not repeated by itself.
+An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP, CLI and A2A sessions become `failed`. Idle ACP sessions become `done`. A2A sessions, CLI sessions that can go on, and ACP sessions that can be opened again still accept `/send` after a restart; an unfinished turn is not repeated by itself.
 
 ---
 
@@ -294,9 +294,9 @@ To let the paihuo of another machine use this one, see "Several machines".
 
 ### 清理旧会话（可选 / optional）
 
-默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、能接着说的 CLI 目标、`grokbot:desktop` 和 `gemini:web` 的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
+默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、能接着说的 CLI 目标、`grokbot:desktop` 和 `gemini:web` 的会话，以及能重新打开的 ACP 会话，只要没有在运行，就算已结束，虽然还可以 `/send`。
 
-By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, of a CLI target that can go on, of `grokbot:desktop` or of `gemini:web` counts as over whenever no turn is running, although it could still take a `/send`.
+By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, of a CLI target that can go on, of `grokbot:desktop` or of `gemini:web`, and an ACP session that can be opened again, counts as over whenever no turn is running, although it could still take a `/send`.
 
 ```bash
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py
@@ -332,9 +332,9 @@ Whatever you set, the directory that holds `paihuo.py`, everything in it and eve
 
 ## API
 
-除 `/health` 和 A2A 的 Agent Card 外均需 Bearer。JSON 请求体。默认超时 60 秒；派给别的机器的请求是 90 秒，见「多台机器」。
+除 `/health` 和 A2A 的 Agent Card 外均需 Bearer。JSON 请求体。默认超时 60 秒；重新打开 ACP 会话的 `/send` 最多 75 秒；派给别的机器的请求是 90 秒，见「多台机器」。
 
-All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bodies are JSON. Default timeout is 60 seconds, and 90 for requests that go to another machine, see "Several machines".
+All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bodies are JSON. Default timeout is 60 seconds, 75 for a `/send` that opens an ACP session again, and 90 for requests that go to another machine, see "Several machines".
 
 | 方法 | 路径 | 说明 / Notes |
 | --- | --- | --- |
@@ -350,9 +350,9 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
 | POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 和 `doubao:desktop` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` and `doubao:desktop` ignore `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。没有写 `resume` 的 CLI 目标（见「CLI 配置」）和 `doubao:desktop` 的会话返回 400（仅一问一答），声明了只做一轮的插件也是，其他都支持。已归档的 CLI / `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. Sessions of a CLI target without `resume` (see "CLI config") and of `doubao:desktop` return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An archived CLI, `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。没有写 `resume` 的 CLI 目标（见「CLI 配置」）和 `doubao:desktop` 的会话返回 400（仅一问一答），声明了只做一轮的插件也是，其他都支持。已结束的 ACP 会话会重新打开，agent 不支持时返回 410，见「ACP 配置」。已归档的 ACP / CLI / `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. Sessions of a CLI target without `resume` (see "CLI config") and of `doubao:desktop` return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An ACP session that has ended is opened again; it is 410 if the agent cannot do that, see "ACP config". An archived ACP, CLI, `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
 | POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
-| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` / `doubao:desktop` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。CLI 会话的对话保留时，回答里有 `note`，之后可以接着 `/send`；命令是 paihuo 重启前启动的、停不了时，返回 409。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop`, `gemini:web` and `doubao:desktop` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. If the conversation of a CLI session stays, the answer has a `note`, and `/send` goes on with it; it is 409 if the command was started before paihuo restarted and cannot be stopped. The session becomes `done`, a failed one stays `failed` |
+| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` / `doubao:desktop` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。ACP、CLI 或插件会话的对话保留时，回答里有 `note`，之后可以接着 `/send`；CLI 命令或 ACP agent 是 paihuo 重启前启动的、停不了时，返回 409。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop`, `gemini:web` and `doubao:desktop` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. If the conversation of an ACP, CLI or plugin session stays, the answer has a `note`, and `/send` goes on with it; it is 409 if a CLI command or an ACP agent was started before paihuo restarted and cannot be stopped. The session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）返回 400 / local sessions return 400 |
 | POST | `/mcp` | 原生 MCP（Streamable HTTP，JSON-RPC 2.0）入口；`GET /mcp` 返回 405（`Allow: POST, DELETE`），`DELETE /mcp` 返回 204 / native MCP Streamable HTTP (JSON-RPC 2.0) endpoint; `GET /mcp` returns 405 (`Allow: POST, DELETE`), `DELETE /mcp` returns 204 |
 | — | `sid=<node>/<sid>` | `/wait`、`/show`、`/send`、`/stop`、`/archive`、`/resume`、`/restart` 由那台机器回答，见「多台机器」 / `/wait`, `/show`, `/send`, `/stop`, `/archive`, `/resume` and `/restart` are answered by that machine, see "Several machines" |
@@ -379,9 +379,9 @@ The answer from Island is kept for 30 seconds. The next request after that asks 
 
 When `report` is true, the task text gets a suffix asking the agent to end with `RESULT: <one-line conclusion>` or `RESULT: FAIL <reason>`.
 
-ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`；但 4 个名额用满时，新任务会先结束闲置最久的失败会话；由 A2A 启动、这一轮已经结束的会话也会这样让出名额。
+ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`；但 4 个名额用满时，新任务会先结束一个空闲的会话：先是能重新打开的，它不会丢掉什么；没有时，是失败的，或由 A2A 启动的。几个里面选闲置最久的。
 
-If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again. When all 4 slots are taken, a new task ends the failed session that has been idle for longest. A session started through A2A gives up its slot in the same way as soon as its turn is over.
+If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again. When all 4 slots are taken, a new task ends an idle session: first one that can be opened again, because it loses nothing, else a failed one or one started through A2A. Of several, it is the one that has been idle for longest.
 
 `/wait` 的响应（用 `run=` 时是其中每一行）和 `/show` 的响应带有两个字段：
 
@@ -446,6 +446,7 @@ The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere i
 - `wait` 或 `show` 的结果里有 `attention: "input-required"` 时，A2A 的 agent 在等你回答：用 `show` 看问题，用 `send` 回答，再 `wait`。`attention` 是其他值（例如 `permission`）时，Island 会话在等用户到 Vibe Island 里处理：要告诉用户，不要只是再 `wait`。`pending` 列出所有这样的会话。
 - `usage`、`earlier`、`find`、`tasks`、`inbox` 查的是本机的 Vibe Island，`resume` 和 `restart` 只能用于 Island 会话。没装 Island 时，这 7 个工具返回错误，原因在 `stderr` 里；其他工具不装 Island 也能用。Vibe Island 没有打开时，如果 Island 的命令失败，错误里还有 `"island": "not_running"` 和 `hint`，HTTP 接口也一样，Island 会话的 `start`、`wait`、`show`、`send`、`stop`、`archive` 也一样：请用户打开它再试。`health` 的 `island` 会说明 Island 能不能用。
 - `find` 默认最多搜索 30 秒。和 `wait` 一样，自己写 `timeout` 时，要小于客户端的限制。Island 没有回应时，至少要等 60 秒才会返回错误。
+- `send` 重新打开已结束的 ACP 会话时，最多要 75 秒。客户端先放弃了，就先用 `wait` 看，不要马上重发：消息可能已经发出。
 - 除 `start`、`send`、`stop` 外，工具直接返回内容，不包在 `stdout` 里。`stdout` 里不是完整的 JSON 对象时，返回的和 HTTP 接口一样：例如归档本地会话时它是空的，Island 的输出超过 6000 字符时会被截断，并带 `truncated: true`；`earlier` 和 `inbox` 可以用小一点的 `limit` 再查。`show` 的结果也带 `duration_sec` 和 `process_exit_code`。
 - Island 没装、没有打开或出错时，`targets`、`sessions`、`pending` 照样列出其他目标和会话，用 `island`、`hint`（只在没有打开时有）和 `stderr` 说明原因，不算出错；只有 Island 60 秒没有回应、又不是因为没有打开时才算出错，这时什么都不列出。
 - 每个工具都标明是否只读（`readOnlyHint`）：对应 GET 接口的只读，对应 POST 接口的不是。有的客户端据此决定要不要先问用户。
@@ -459,6 +460,7 @@ What to know when you use it:
 - If the result of `wait` or `show` has `attention: "input-required"`, an A2A agent waits for your answer: read the question with `show`, answer with `send`, then `wait` again. Any other `attention`, such as `permission`, means that an Island session waits for the user in Vibe Island: tell the user instead of only calling `wait` again. `pending` lists all such sessions.
 - `usage`, `earlier`, `find`, `tasks` and `inbox` ask Vibe Island on this machine, and `resume` and `restart` are for Island sessions only. If Island is not installed, these 7 tools return an error with the reason in `stderr`; all others work without Island. If the Island command fails while Vibe Island is not open, the error also has `"island": "not_running"` and `hint`. The HTTP routes do the same, and so do `start`, `wait`, `show`, `send`, `stop` and `archive` for Island sessions: ask the user to open it, then try again. `island` in the result of `health` says whether Island can be used.
 - `find` searches for 30 seconds at most by default. As with `wait`, if you set `timeout` yourself, keep it below the limit of your client. If Island does not answer, the error comes after 60 seconds or more.
+- `send` may take 75 seconds when it opens an ended ACP session again. If your client gives up first, look with `wait` before you send again: the message may be on its way.
 - Except for `start`, `send` and `stop`, the tools return the content itself, not wrapped in `stdout`. If `stdout` holds no complete JSON object, the result is the same as over HTTP: for example, it is empty after a local session was archived, and Island output of more than 6000 characters is cut off, with `truncated: true`; for `earlier` and `inbox`, ask again with a smaller `limit`. The result of `show` also has `duration_sec` and `process_exit_code`.
 - If Island is not installed, not open or fails, `targets`, `sessions` and `pending` still list the other targets and sessions and give the reason in `island`, `hint` (only if it is not open) and `stderr`; that is not an error. Only if Island does not answer within 60 seconds, and not because it is not open, is the call an error, and then nothing is listed.
 - Every tool says whether it only reads (`readOnlyHint`): those of GET routes do, those of POST routes do not. Some clients use this to decide whether to ask the user first.
@@ -628,8 +630,8 @@ The state of a task that is over:
 
 Messages with the same `contextId` belong to one conversation, and each message is a new task:
 
-- ACP agent 记得前面的内容。会话已经结束时（闲置 15 分钟、超时、被取消、让出名额、agent 进程已退出，或 paihuo 重启过），paihuo 会另开一个，并在 `metadata.paihuo.note` 里说明它不记得之前的任务。
-- An ACP agent remembers what came before. If its session is over (idle for 15 minutes, timed out, canceled, its slot given up, the agent process gone, or paihuo restarted), paihuo starts a new one and says in `metadata.paihuo.note` that it does not remember the earlier tasks.
+- ACP agent 记得前面的内容。会话已经结束时（闲置 15 分钟、超时、被取消、让出名额、agent 进程已退出，或 paihuo 重启过），paihuo 会重新打开它，见「ACP 配置」；打开失败时返回错误 `-32603` 和原因，可以再发一次；一直失败时，可能是 agent 已经没有这段对话了，只是没有说清楚：换一个 `contextId`，或用 `/archive` 归档原来的会话。agent 不支持，或回答说没有这段对话时，paihuo 会另开一个，并在 `metadata.paihuo.note` 里说明它不记得之前的任务。
+- An ACP agent remembers what came before. If its session is over (idle for 15 minutes, timed out, canceled, its slot given up, the agent process gone, or paihuo restarted), paihuo opens it again, see "ACP config". If that fails, the answer is error `-32603` with the reason, and you can send the message again. If it keeps failing, the agent may no longer have the conversation without saying so clearly: use another `contextId`, or `/archive` the old session. If the agent cannot do it, or says that it does not have the conversation, paihuo starts a new one and says in `metadata.paihuo.note` that it does not remember the earlier tasks.
 - 写了 `resume` 的 CLI 目标也记得，闲置、被取消或 paihuo 重启之后都能接着说；不能接着说时（例如已归档），同样另开一个并加上说明。任务失败、原因是 `No conversation found` 之类的话时，是 agent 自己没有这段对话了，换一个 `contextId`。没有写的每次都重新开始，不记得前面的内容。
 - A CLI target with `resume` remembers too, also after a long pause, a canceled task or a restart of paihuo. If it cannot go on (the session is archived, for example), paihuo starts a new one with the same note. If a task fails with words like `No conversation found`, the agent itself no longer has the conversation: use another `contextId`. A CLI target without `resume` starts afresh each time and remembers nothing.
 - 同一段对话一次只能有一个任务；还在运行时发来的消息会被拒绝（`-32004`）。
@@ -649,8 +651,8 @@ Messages with the same `contextId` belong to one conversation, and each message 
 - What is written after the end of a task, for example by a background process that a command leaves behind, is not part of the task.
 - 用 `/start` 派的任务在 A2A 里看不到。反过来，A2A 派的任务在 `/sessions` 里能看到。
 - Tasks started with `/start` cannot be seen through A2A. Tasks started through A2A do appear in `/sessions`.
-- 4 个 ACP 名额都在忙，或被 `/start` 的会话占着时，新任务返回错误 `-32603`，内容是 `acp concurrency limit`；CLI 任务同样最多 4 个。
-- If all 4 ACP slots are busy, or held by sessions from `/start`, a new task gets error `-32603` with `acp concurrency limit`. CLI tasks have a limit of 4 as well.
+- 4 个 ACP 名额都在忙，或被 `/start` 的、不能重新打开的会话占着时，新任务返回错误 `-32603`，内容是 `acp concurrency limit`；CLI 任务同样最多 4 个。
+- If all 4 ACP slots are busy, or held by sessions from `/start` that cannot be opened again, a new task gets error `-32603` with `acp concurrency limit`. CLI tasks have a limit of 4 as well.
 - paihuo 不识别重复的消息：同一条消息发两次，就是两条消息，可能运行两次。
 - paihuo does not recognize repeated messages: one that is sent twice counts as two messages and may run twice.
 - 被 `PAIHUO_KEEP_DAYS` 清理掉的任务，查询时返回 `-32001`（没有这个任务）。
@@ -679,6 +681,29 @@ Each entry has `name`, `cmd`, `args` (string array), `permission` (`work` or `re
 `timeout` 是一轮的最长时间，单位为秒，取 1 到 86400 的整数，默认 600。它不改变 120 秒没有输出即失败的规则。值无效的条目会被跳过，与其他字段无效时一样。`/wait` 一次最多等 600 秒，任务更久时再调用一次即可。
 
 `timeout` is the time limit for one turn in whole seconds, from 1 to 86400, 600 by default. It does not change the rule about 120 seconds without output. An entry with a bad value is skipped, as with any other bad field. One `/wait` call lasts at most 600 seconds; for a longer job, call it again.
+
+### 会话结束之后 / After the end of a session
+
+ACP 会话在这些时候结束：空闲 15 分钟、给新任务让出名额、`/stop`、超时、agent 崩溃，或 paihuo 停止。之后能不能接着说，看 agent 自己在 ACP 里报了什么：报了 `sessionCapabilities.resume` 或 `loadSession` 的就能。你照常 `/send`，paihuo 重新启动 agent，让它从自己的存档里打开原来的对话，再开始这一轮；`sid` 不变。
+
+An ACP session ends after 15 idle minutes, when new work takes its slot, with `/stop`, after a timeout, when the agent crashes, and when paihuo stops. Whether it can go on depends on what the agent itself says in ACP: it can with `sessionCapabilities.resume` or `loadSession`. Just use `/send`: paihuo starts the agent again, lets it open the conversation from its own store, and begins the turn. The `sid` stays the same.
+
+- 两样都没报的 agent，以及这个版本之前开始的会话，和以前一样返回 410 `acp session expired`。
+- With an agent that says neither, and for sessions from before this version, the answer is 410 `acp session expired`, as before.
+- `/stop` 的回答里有 `"note": "the conversation stays: send continues it"` 时，对话还在。要彻底结束，用 `/archive`，之后 `/send` 返回 410。
+- If the answer of `/stop` has `"note": "the conversation stays: send continues it"`, the conversation is still there. To end it for good, use `/archive`; `/send` is 410 after that.
+- 启动 agent 和打开对话一共最多 75 秒，`/send` 等它打开才返回。这时再发一条返回 409。`/stop` 会中断它：那条 `/send` 返回 409 `acp session was stopped`，消息没有发出。
+- Starting the agent and opening the conversation may take 75 seconds together, and `/send` answers after that. Another message in the meantime is 409. `/stop` breaks it off: that `/send` is 409 `acp session was stopped`, and its message was not sent.
+- 4 个名额都在忙时，`/send` 返回 429。对话还在，等一个做完再发。
+- While all 4 slots are at work, `/send` is 429. The conversation stays: send again when one is done.
+- 没打开时，上一轮的结论还在。agent 回答说没有这段对话，返回 410；其他原因返回 502 `acp reopen failed`，详情在 `stderr`，可以再试。有些 agent（例如 OpenCode 1.19.6）没有这段对话时也只报一般的错误，同样是 502：再试还是这样，就重新 `/start`。
+- If it does not open, the result of the last turn is still there. The answer is 410 if the agent says that it does not have the conversation, else 502 `acp reopen failed` with the reason in `stderr`, and you can try again. Some agents, such as OpenCode 1.19.6, report only a general error when the conversation is gone, so that is 502 too: if it keeps failing, use `/start` again.
+- 重新打开时，按那时的 `acp-targets.json` 运行：`permission` 改了就用新的，目标删掉了返回 410 `acp target is gone`。目录也重新检查：不在了返回 400，不再允许返回 403。没有结束的会话还是原来的权限；要马上换，先 `/stop`。
+- It is opened with `acp-targets.json` as it is then: a changed `permission` counts, and a target that was deleted is 410 `acp target is gone`. The folder is checked again too: 400 if it is gone, 403 if it is no longer allowed. A session that has not ended keeps the permission it has; to change that at once, use `/stop` first.
+- paihuo 崩溃时，agent 的输入会关闭，它应该自己退出，但可能先把手上那一轮做完；它留在后台的程序（例如开发服务器）也算还没退出。`/send` 最多等它 10 秒，还没退出就返回 409；`/stop` 停不了它，也一样；`/archive` 只把会话隐藏起来，并在 `note` 里说明。要等它做完，或自己结束那个进程。
+- If paihuo crashes, the input of the agent closes, and it should exit by itself, but it may finish its turn first. A program that it left running, such as a dev server, counts as well. `/send` waits up to 10 seconds for it, then the answer is 409. `/stop` cannot end it and does the same; `/archive` only hides the session and says so in `note`. Wait for the agent, or end the process yourself.
+- 用 OpenCode 1.19.6 试过（`"cmd": "opencode", "args": ["acp"]`）：paihuo 重启之后，和一轮中途 `/stop` 之后，它都记得前面的话。其他 agent 还没有试过。
+- Tried with OpenCode 1.19.6 (`"cmd": "opencode", "args": ["acp"]`): it remembered what came before, both after a restart of paihuo and after a `/stop` in the middle of a turn. Other agents have not been tried.
 
 `examples/mock_acp.py` 是无第三方依赖的 ACP v1 假 agent，用来自测权限往返和 `RESULT:` 行。
 
@@ -846,40 +871,36 @@ Vibe Island is optional. Without it, `island` in `/health` is `missing`, and all
 | --- | --- | --- |
 | `auto-claude` | `cli:claude`，`args` 里写上能动手的权限 / `cli:claude`, with the rights to change things in `args` | 在示例配置里 / in the example config |
 | `auto-codex` | `cli:codex`，同上 / `cli:codex`, likewise | 在示例配置里 / in the example config |
-| `antigravity-launch` | `cli:antigravity` | 没有试过，见下文 / not tried, see below |
-| Hermes 的两个目标 / the two of Hermes | `cli:hermes` | 没有试过，见下文 / not tried, see below |
+| `antigravity-launch` | `acp:antigravity` | 没有试过，见下文 / not tried, see below |
+| Hermes 的两个目标 / the two of Hermes | `acp:hermes` | 没有试过，见下文 / not tried, see below |
 
 只有 Island 才有的：`/usage`、`/earlier`、`/find`、`/tasks`、`/inbox`、`/resume`、`/restart`，用 `steer` 在运行中插话，每次任务单独选 `model` 和 `effort`（直接目标要写成两项），能问到你的权限问题，前面各轮的文字（直接目标的 `/show` 只有最近一轮），以及你自己在终端或应用里开始的会话。Island 里的旧对话不会搬到直接目标里。
 
 Only Island has `/usage`, `/earlier`, `/find`, `/tasks`, `/inbox`, `/resume` and `/restart`, `steer` for a word during a turn, `model` and `effort` for a single task (a direct target needs two entries for that), permission questions that reach you, the text of earlier turns (`/show` of a direct target has only the latest), and the sessions that you began yourself in a terminal or an app. Old Island conversations do not move over to the direct targets.
 
-下面两项是照它们的文档写的，**没有试过**，所以不在示例配置里。要用就加进 `cli-targets.json`：
+下面两项是照它们的文档写的，**没有试过**，所以不在示例配置里。要用就加进 `acp-targets.json`：
 
-The next two entries are written from the documentation of these tools and were **not tried**, so they are not in the example config. To use them, add them to `cli-targets.json`:
+The next two entries are written from the documentation of these tools and were **not tried**, so they are not in the example config. To use them, add them to `acp-targets.json`:
 
 ```json
 [
-  {"name": "hermes", "cmd": "hermes",
-   "args": ["chat", "{session}", "-q", "{prompt}", "--format", "stream-json"],
-   "resume": ["--resume", "{id}"], "session_id": "json-field:session_id",
-   "extract": "json-field:text", "error": "json-field:error"},
-  {"name": "antigravity", "cmd": "agy",
-   "args": ["-p", "{prompt}", "{session}", "--mode", "default", "--output-format", "json"],
-   "resume": ["--conversation", "{id}"], "session_id": "json-field:conversation_id",
-   "extract": "json-field:response", "error": "json-field:error"}
+  {"name": "hermes", "cmd": "hermes", "args": ["acp"], "permission": "work"},
+  {"name": "antigravity", "cmd": "agy", "args": ["acp"], "permission": "work"}
 ]
 ```
 
 - 先自己检查一遍：派一句「记住这个词：李子」，重启 paihuo，再 `/send`「是哪个词？」。然后让它运行 `sleep 120`，用 `/stop` 停下，在 `ps` 里看这条命令是不是也结束了。
 - Check each one yourself first: start with "Remember the word plum", restart paihuo, then `/send` "Which word?". After that let it run `sleep 120`, use `/stop`, and look in `ps` whether that command has ended too.
-- 检查它们有什么权限：这两项都没有写明只读。
-- Check what they may do as well: neither entry says that it only reads.
-- Hermes 可能把一句话分成几段输出，`/show` 里就会断成好几行；完整的回答用 `extract=result` 取。
-- Hermes may write one sentence in several pieces, which `/show` then puts on lines of their own. `extract=result` gives the whole answer.
+- `work` 会同意它们的每一个权限请求。只想让它们看，就写 `readonly`，见「权限两档」。
+- `work` agrees to every permission request they send. If they should only read, write `readonly`, see "Two permission tiers".
+- Antigravity 要 `agy` 1.6.1 或更新的版本。
+- Antigravity needs `agy` 1.6.1 or later.
 - 装过旧版桌面应用的 Mac 上，`agy` 可能打开那个应用。先运行 `agy acp --help`，看它是不是命令行程序。
 - On a Mac that had the older desktop app, `agy` may open that app. Run `agy acp --help` first to see whether it is the command-line program.
-- 它们也有 ACP 入口，同样没有试过：在 `acp-targets.json` 里把 `cmd` 和 `args` 写成 `hermes` `["acp"]` 或 `agy` `["acp"]`，`permission` 写 `work`。这样的会话空闲 15 分钟后结束。
-- Both also offer ACP, which was not tried either: in `acp-targets.json`, set `cmd` and `args` to `hermes` `["acp"]` or `agy` `["acp"]`, and `permission` to `work`. Such a session ends after 15 idle minutes.
+- 按文档，两个都能重新打开结束了的会话，见「ACP 配置」。
+- According to the documentation, both can open a session again after its end, see "ACP config".
+- `hermes acp` 只是连到 Hermes 的后台网关，真正做事的是网关。paihuo 崩溃时，做到一半的那一轮会在那里继续，paihuo 看不到：先在 Hermes 里看它结束了没有，再 `/send`。
+- `hermes acp` only connects to the background gateway of Hermes, which does the work. If paihuo crashes, a turn that was under way goes on there, and paihuo does not see it: look in Hermes whether it has ended before you `/send`.
 
 ---
 
@@ -1052,20 +1073,20 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/start \
 
 要知道的：
 
-- **会话。** 插件的会话就是 ACP 会话：`sid` 以 `acp-` 开头，占 ACP 的 4 个名额，空闲 15 分钟后结束，120 秒没有输出算失败。
-- **插件自己的规则。** 有的插件只做一轮，之后 `/send` 返回 400。有的限制同时几个会话，多出来的返回 429 `<插件名> concurrency limit`；空闲的会话也算，用完就 `/stop`。
+- **会话。** 插件的会话就是 ACP 会话：`sid` 以 `acp-` 开头，占 ACP 的 4 个名额，空闲 15 分钟后结束，120 秒没有输出算失败。结束后能不能接着 `/send`，看插件支不支持，见「ACP 配置」。
+- **插件自己的规则。** 有的插件只做一轮，之后 `/send` 返回 400。有的限制同时几个会话，多出来的返回 429 `<插件名> concurrency limit`；空闲的会话也算，能重新打开的除外，所以用完就 `/stop`。
 - **它能得到什么。** 只有任务、目标名，和它声明过的 `folder`、`model`、`effort`。环境变量只有 `PATH`、`HOME` 这类基本的，加上它在 `plugin.json` 的 `env` 里写明的；`a2a-targets.json` 和 `nodes.json` 用的 token 变量不会给它。paihuo 不会把自己的密钥和端口告诉它，但它能自己去读文件。
 - **插件要的环境变量**，要设在启动 paihuo 的环境里，然后重启 paihuo：在终端里写在命令前面，用 launchd 时加进 plist 的 `EnvironmentVariables`，用 systemd 时加一行 `Environment=`。
-- **更新和停用。** paihuo 不下载，也不自动更新。更新就是删掉旧文件夹，复制新的；停用就是从 `plugins.json` 里删掉。正在进行的会话不受影响，要结束就 `/stop`。
+- **更新和停用。** paihuo 不下载，也不自动更新。更新就是删掉旧文件夹，复制新的；停用就是从 `plugins.json` 里删掉。正在进行的会话不受影响，要结束就 `/stop`；已经结束的不能再打开，返回 410 `acp target is gone`。
 - **A2A 入口**只提供 ACP 和 CLI 目标，不提供插件。
 
 Good to know:
 
-- **Sessions.** A session with a plugin is an ACP session: its `sid` begins with `acp-`, it takes one of the 4 ACP slots, it ends after 15 idle minutes, and 120 seconds without output are a failure.
-- **Rules of its own.** Some plugins take a single turn; after that `/send` returns 400. Some limit how many sessions there may be at a time; one more is a 429 `<plugin> concurrency limit`. Idle sessions count too, so `/stop` a session when you are done.
+- **Sessions.** A session with a plugin is an ACP session: its `sid` begins with `acp-`, it takes one of the 4 ACP slots, it ends after 15 idle minutes, and 120 seconds without output are a failure. Whether `/send` can go on after the end depends on the plugin, see "ACP config".
+- **Rules of its own.** Some plugins take a single turn; after that `/send` returns 400. Some limit how many sessions there may be at a time; one more is a 429 `<plugin> concurrency limit`. Idle sessions count too, unless they can be opened again, so `/stop` a session when you are done.
 - **What it gets.** Only the task, the name of the target, and those of `folder`, `model` and `effort` that it declares. Of the environment it gets basic variables such as `PATH` and `HOME`, and those that its `plugin.json` names in `env`; never the token variables of `a2a-targets.json` and `nodes.json`. paihuo does not tell it its own key or port, but the plugin can read files by itself.
 - **Variables that a plugin needs** have to be set in the environment that paihuo is started with; then restart paihuo. In a terminal, write them in front of the command; with launchd, add them to `EnvironmentVariables` in the plist; with systemd, add a line `Environment=`.
-- **Update and disable.** paihuo downloads nothing and updates nothing. To update, delete the old folder and copy the new one; to disable, delete the entry in `plugins.json`. Running sessions go on; `/stop` ends them.
+- **Update and disable.** paihuo downloads nothing and updates nothing. To update, delete the old folder and copy the new one; to disable, delete the entry in `plugins.json`. Running sessions go on; `/stop` ends them. One that has ended cannot be opened again: 410 `acp target is gone`.
 - **The A2A server** offers ACP and CLI targets only, no plugins.
 
 检查一个插件，不用启用它，也不用启动 paihuo（插件的程序会运行）：

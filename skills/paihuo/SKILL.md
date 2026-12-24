@@ -88,7 +88,8 @@ paihuo '/show?sid=<sid>&extract=result'
 | 接着说（一部分 `cli:` 目标和插件不行，返回 400，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等。先取好上一轮的结论：新的一轮开始后，旧的就查不到了 |
 | 一次派几个 | 每个 `/start` 都加上同一个 `"run": "<自己取的名字>"`，再用 `paihuo '/wait?run=<名字>&timeout=100'` 一起等 |
 | 看所有的活 | `paihuo /sessions`，结论在 `result`，`mine` 是 `true` 的是经 paihuo 派的 |
-| 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'`。`cli:` 会话的回答里有 `note` 时，对话还在，可以接着说；没有就要重新派 |
+| 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'`。`acp:`、`cli:` 和插件会话的回答里有 `note` 时，对话还在，可以接着说；没有就要重新派 |
+| 彻底结束，并从列表里去掉 | `paihuo /archive -d '{"sid": "<sid>"}'`。之后不能再接着说，日志还在。只归档自己派的，或用户点名的 |
 
 ## 出错时
 
@@ -97,12 +98,13 @@ paihuo '/show?sid=<sid>&extract=result'
 | 401 `unauthorized` | 密钥不对 | 检查 `PAIHUO_DIR` |
 | 400 `unknown … target` | 没有这个目标 | 用 `/targets` 里的 `id` |
 | 400、403，提到 `folder` | 目录不存在，或不允许使用 | 告诉用户，由用户决定是否放行。不要自己换一个目录 |
-| 409 `… turn in progress` | 上一轮还没做完 | 先 `/wait`。已经是 `failed`、再发还是 409 时，同下一行 |
-| 409 `the command still runs …` | paihuo 重启前启动的命令还在跑，它停不了 | 告诉用户，不要重派 |
-| 410 `… session expired` | 会话已经结束 | 重新 `/start`，把前情写进 `text` |
-| 410 `a2a target is gone` | 配置里已经没有这个目标 | 告诉用户 |
-| 429 `… concurrency limit` | 同时做的活太多，做完但没结束的会话也算 | 自己派的、不再接着说的会话，先 `/stop`；还不行就等一个做完再派 |
-| 502 `… start failed` | 对方没能启动 | 把 `stderr` 告诉用户 |
+| 409 `… turn in progress` | 上一轮还没做完，或刚发的一条还在重新打开会话 | 先 `/wait`。已经是 `failed`、再发还是 409 时，同下一行 |
+| 409 `the command still runs …` | paihuo 重启前启动的命令，或它留在后台的程序，还在跑，paihuo 停不了 | 告诉用户，不要重派 |
+| 409 `acp session was stopped` | 正在重新打开时被 `/stop` 停下了，消息没有发出 | 不是自己停的，就先问用户 |
+| 410 `… session expired` | 会话已经结束，对方不能再打开它 | 重新 `/start`，把前情写进 `text` |
+| 410 `… target is gone` | 配置里已经没有这个目标 | 告诉用户 |
+| 429 `… concurrency limit` | 同时做的活太多，做完但没结束的会话也算 | 自己派的、不再接着说的会话，先 `/stop`；还不行就等一个做完再派。`/send` 时遇到，对话还在：等一个做完再发同一条，不要重新派 |
+| 502 `… start failed`、`… reopen failed` | 对方没能启动，或没能打开原来的对话 | 把 `stderr` 告诉用户。`reopen failed` 时对话可能还在：可以再发一次，还是不行就由用户决定要不要重新派 |
 
 ## 红线
 
@@ -116,4 +118,4 @@ paihuo '/show?sid=<sid>&extract=result'
 
 - 地址 `http://127.0.0.1:8977`，路径和参数同上
 - 请求头 `Authorization: Bearer <密钥>`。请用户把密钥填进你的密钥设置，不要让用户发到聊天里
-- `/start`、`/send`、`/stop` 用 POST，正文是 JSON；其他用 GET
+- `/start`、`/send`、`/stop`、`/archive` 用 POST，正文是 JSON；其他用 GET

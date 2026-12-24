@@ -70,7 +70,7 @@ class SkillTest(ServerCase):
         commands = re.findall(r"`(paihuo [^`]+)`", table)
         self.assertEqual(
             [re.search(r"/\w+", command).group() for command in commands],
-            ["/send", "/wait", "/sessions", "/stop"],
+            ["/send", "/wait", "/sessions", "/stop", "/archive"],
         )
         for command in commands:
             command = command.replace("<sid>", sid).replace("<名字>", "batch")
@@ -82,7 +82,7 @@ class SkillTest(ServerCase):
         with open(os.path.join(ROOT, "paihuo.py"), encoding="utf-8") as fh:
             code = fh.read()
         messages = re.findall(r"^\| \d+ `([^`]+)`", table, re.M)
-        self.assertEqual(len(messages), 8)
+        self.assertEqual(len(messages), 9)
         for message in messages:
             for part in message.split("…"):
                 self.assertIn(part.strip(), code)

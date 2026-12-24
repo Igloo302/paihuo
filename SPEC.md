@@ -156,6 +156,7 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 ## 6. Adapter & External Protocol Boundaries
 
 - **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`). Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
+- **ACP targets and plugins after the end of a session:** An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability the answer is `410`. `/stop` returns a `note` when the conversation stays; `/archive` ends it for good.
 - **A2A Server (`/a2a/<target>/`):** Exposes ACP and CLI targets over A2A 1.0 (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`) and 0.3 (`message/send`, `tasks/get`, `tasks/cancel`).
 - **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S) with Bearer token loaded from `token_file` or `token_env` (never inline).
 - **Experimental bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`):** Loopback CDP only, concurrency `1`, optional. Omitted from `/targets` when absent or unusable.
@@ -170,8 +171,8 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 | `401` | Missing or invalid Bearer key |
 | `403` | Disallowed `folder` or rejected `Origin` header |
 | `404` | Unknown `sid` or `run` |
-| `409` | Turn already in progress (or pre-restart CLI still running) |
-| `410` | Expired/stopped session, removed `a2a:` target, or removed node |
+| `409` | Turn already in progress, a command or agent from before a restart still running, or a session stopped while it was being reopened |
+| `410` | Session that is archived or cannot go on, removed target, or removed node |
 | `429` | Concurrency limit reached (default `4` for ACP/plugins, CLI, and A2A turns) |
-| `502` | Start failed or peer unreachable/invalid response |
+| `502` | Start or reopening failed, or peer unreachable/invalid response |
 | `504` | Upstream timeout (Island 60s or peer node 90s) |
