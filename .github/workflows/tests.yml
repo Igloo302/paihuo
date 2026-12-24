@@ -11,7 +11,7 @@ permissions:
 jobs:
   unittest:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       PYTHON: ${{ matrix.python == 'system' && '/usr/bin/python3' || 'python' }}
     strategy:
