@@ -1,23 +1,48 @@
 # paihuo
 
-> A pure-CLI, headless, agent-friendly local multi-agent dispatch router and minimal protocol layer. Default conclusion-only (`RESULT:`) output keeps the calling agent's context clean. No built-in UI; no implicit LLM token consumption in the kernel.
+> Pure-CLI, headless, agent-friendly local multi-agent dispatch router and minimal protocol layer. Default conclusion-only (`RESULT:`) output keeps the calling agent's context clean. No built-in UI; no implicit LLM calls in the kernel.
 
-Default loopback endpoint: `http://127.0.0.1:8977` (MCP Streamable HTTP at `/mcp`).
-Core MCP dispatch loop: `targets`, `start`, `wait`, `show` (17 tools total for 1:1 HTTP parity).
+Repo: `https://github.com/Igloo302/paihuo`
+Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977/mcp` | Python 3.9+ stdlib only.
+
+## Self-Install & Setup (Non-Interactive)
+
+1. **Check existing install** (skip step 2 if `ok: true` and `state: "running"`):
+   `paihuo status --json || ~/.local/bin/paihuo status --json`
+2. **Install or upgrade** (preserves existing key & configs; writes `~/.paihuo`):
+   `curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash -s -- --json`
+   Optional flags: `--port <PORT>`, `--no-service`, `--no-path-edit`, `--from <local-path>`.
+   If `in_path` is `false`, invoke `bin_path` directly (usually `~/.local/bin/paihuo`).
+3. **Verify health & targets**:
+   `<bin_path> doctor --json`
+   Key JSON fields: `ok`, `code`, `http_url`, `mcp_url`, `key_path`, `bin_path`, `in_path`, `target_ids`, `island`, `hints`.
+   Note: `island: "missing"` or `"not_running"` does not block other targets (if `not_running`, ask the user to open Vibe Island). If `target_ids` is empty while `targets` has counts, wait briefly and re-check; do not reinstall.
+4. **Connect an MCP client** (Streamable HTTP, JSON-RPC 2.0):
+   - URL: `<mcp_url>` (default `http://127.0.0.1:8977/mcp`)
+   - Header: `Authorization: Bearer <contents of key_path>` (never put key in URL query)
+   - Core dispatch tools: `targets` -> `start(target, text, folder?, report=true)` -> `wait(sid|run)` -> `show(sid, extract="result")` (17 tools total for 1:1 HTTP parity).
+   - No MCP? Follow `skills/paihuo/SKILL.md` with HTTP/curl using the same routes.
+   - To add CLIs later: `<bin_path> init --refresh`.
+
+## Common Error Codes
+
+- `port_in_use_by_other_paihuo`: Ask user whether to reuse the existing service or install with `--port <suggested_port>`.
+- `port_in_use`: Retry with `--port <suggested_port>` or after freeing the port.
+- `python_missing` / `python_too_old`: Requires Python 3.9+; forward `hints` verbatim to the user.
+- `service_conflict`: Existing launchd/systemd service points elsewhere; ask user or pass `--label <name>`.
+- Other failures: Run `<bin_path> doctor --json` and `<bin_path> logs --json`.
+
+## Hard Security Rules
+
+- Loopback only (`127.0.0.1` or user-provided Tailnet HTTPS). Never bind `0.0.0.0`.
+- Never read, print, or paste raw secrets (`api-key.txt`, `paihuo key --raw`). `paihuo key --json` returns masked status and `key_path`.
+- Never run `uninstall --purge` or delete the data directory of an active service without explicit user confirmation.
 
 ## Docs
 
-- [README.md](README.md): Full bilingual reference — overview, Non-Goals, target tiers (Stable / Standard vs Experimental), HTTP API, MCP endpoint, security boundary, and roadmap.
-- [README_zh.md](README_zh.md): Concise standalone Chinese guide.
-- [SPEC.md](SPEC.md): Language-agnostic minimal wire protocol specification (`targets` / `start` / `wait` / `show`, `RESULT:` extraction, degradation, single-hop forwarding, error codes).
-- [AGENTS.md](AGENTS.md): Non-interactive installation, upgrade, and health-check guide for AI agents (`--json` / `PAIHUO_JSON=1`).
-- [CLAUDE.md](CLAUDE.md): Repository guidance for coding agents working on `paihuo`.
-- [CONTRIBUTING.md](CONTRIBUTING.md): Contribution guidelines, adapter layering, and test commands.
-- [skills/paihuo/SKILL.md](skills/paihuo/SKILL.md): Concise dispatch workflow and error-handling guide for agents that use shell/HTTP instead of MCP.
-- [docs/plugins.md](docs/plugins.md): Out-of-process adapter/plugin specification (ACP v1 subset over stdio JSON-RPC).
-
-## Security Rules
-
-- Connect only to `127.0.0.1` (or a user-provided Tailnet HTTPS address). Never bind `0.0.0.0`.
-- Never read, print, or paste raw API keys (`api-key.txt` or `paihuo key --raw`). Use `paihuo key --json` for masked status and `key_path`.
-- Do not run `uninstall --purge` or delete the data directory while a service is active without explicit user confirmation.
+- `AGENTS.md`: Full non-interactive install/upgrade contract and JSON error handling.
+- `SPEC.md`: Language-agnostic wire protocol (`targets` / `start` / `wait` / `show`, `RESULT:` rules, errors).
+- `README.md` / `README_zh.md`: Overview, Non-Goals, target tiers, HTTP/MCP/A2A/nodes reference.
+- `skills/paihuo/SKILL.md`: Dispatch workflow for shell/HTTP agents without MCP.
+- `docs/plugins.md`: Out-of-process adapter/plugin spec (ACP v1 subset).
+- `CLAUDE.md` / `CONTRIBUTING.md`: Repo conventions and test commands.
