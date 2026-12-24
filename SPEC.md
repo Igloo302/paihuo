@@ -38,7 +38,9 @@ For 1:1 parity with HTTP routes, the MCP server exposes 13 additional management
 
 ### 2.1 `targets`
 
-Returns available targets (local targets first, then configured peer nodes if any). Must not fail the whole call solely because an optional bridge (such as Vibe Island) is missing or closed; report degradation inline (see Section 5).
+Returns available targets (local standard targets first, then local experimental targets, then configured peer nodes if any). Every target row includes `"tier": "standard"` or `"tier": "experimental"` (for peer nodes, a valid `tier` returned by the peer is preserved; otherwise it is inferred from the target ID).
+
+Must not fail the whole call solely because an optional bridge (such as Vibe Island) is missing or closed, or because an experimental adapter fails to load, crashes, or hangs during probing. Experimental adapters can be toggled via `PAIHUO_EXPERIMENTAL` (unset/`1`/`true`/`all` enables all; `0`/`false`/`no`/`off`/`none` disables all; comma-separated adapter kinds such as `gemini` enable a subset; unknown tokens emit a one-time warning to `stderr`). When an experimental adapter encounters an actual fault (`load failed`, `probe failed`, or `probe timed out`), the response includes an inline `"experimental"` map (`{<kind>: <reason>}`) while keeping standard targets and healthy experimental targets available; the `"experimental"` key is omitted when no faults occur (including when bridges are absent, missing, or disabled).
 
 ### 2.2 `start`
 
@@ -159,7 +161,7 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 - **ACP targets and plugins after the end of a session:** An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability the answer is `410`. `/stop` returns a `note` when the conversation stays; `/archive` ends it for good.
 - **A2A Server (`/a2a/<target>/`):** Exposes ACP and CLI targets over A2A 1.0 (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`) and 0.3 (`message/send`, `tasks/get`, `tasks/cancel`).
 - **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S) with Bearer token loaded from `token_file` or `token_env` (never inline).
-- **Experimental bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`):** Loopback CDP only, concurrency `1`, optional. Omitted from `/targets` when absent or unusable.
+- **Experimental bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`):** Loopback CDP only, concurrency `1`, optional, tagged `"tier": "experimental"`. Loading and probing are strictly isolated: syntax/import/`SystemExit` errors disable only that adapter, probes run in parallel with a bounded timeout (`1.0s`), in-flight hung probes are reused without spawning duplicate threads, and faults are reported only via authenticated `/targets` (`"experimental"`) and server `stderr` (never leaked via unauthenticated `/health`). Omitted from `/targets` when absent, missing, disabled via `PAIHUO_EXPERIMENTAL`, or faulting.
 
 ---
 
@@ -175,4 +177,5 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 | `410` | Session that is archived or cannot go on, removed target, or removed node |
 | `429` | Concurrency limit reached (default `4` for ACP/plugins, CLI, and A2A turns) |
 | `502` | Start or reopening failed, or peer unreachable/invalid response |
+| `503` | Experimental bridge unavailable (load, probe, or runtime fault) |
 | `504` | Upstream timeout (Island 60s or peer node 90s) |

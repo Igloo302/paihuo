@@ -36,6 +36,7 @@ def _isolated_env(home_dir: str, extra: dict | None = None) -> dict:
         "PAIHUO_PYTHON",
         "PAIHUO_FOLDERS",
         "PAIHUO_KEEP_DAYS",
+        "PAIHUO_EXPERIMENTAL",
         "GROKBOT_APP",
         "GEMINI_CHROME_BIN",
     ):

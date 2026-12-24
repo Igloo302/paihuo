@@ -824,7 +824,7 @@ class WithoutNodesTest(unittest.TestCase):
             )
             for name in names
         ]
-        targets = [dict(row, folder=None) for row in targets]
+        targets = [dict(row, folder=None, tier="standard") for row in targets]
         self.check("GET", "/targets", self.listed(folders=[], targets=targets))
         for path in ("/sessions", "/pending"):
             self.check("GET", path, self.listed(sessions=[]))

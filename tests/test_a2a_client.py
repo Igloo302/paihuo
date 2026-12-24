@@ -31,7 +31,7 @@ class ConfigTest(RemoteCase):
         self.targets({"name": "far", "url": "http://127.0.0.1:9/"})
         rows = [r for r in self.rows("/targets")[1]["targets"] if r["agent"] == "a2a"]
         row = {"id": "a2a:far", "label": "far", "agent": "a2a", "agentKey": "a2a"}
-        self.assertEqual(rows, [dict(row, folder=None)])
+        self.assertEqual(rows, [dict(row, folder=None, tier="standard")])
         health = http_json(self.port, "GET", "/health")[1]
         self.assertEqual(health["targets"]["a2a"], 1)
 

@@ -40,8 +40,40 @@ CONFIG_FILES = (
     "plugins.json",
 )
 
-# The entries for the CLIs that init looks for. They lie next to this file.
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_USAGE = 2
+EXIT_CANCELLED = 130
+USAGE_ERROR_CODES = frozenset(("invalid_args", "invalid_port", "invalid_label"))
+
+# The entries for the CLIs and ACP targets that init/scan look for.
 CLI_EXAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli-targets.example.json")
+ACP_EXAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "acp-targets.example.json")
+
+TARGET_STATUS_LABELS = {
+    "ready": "可用",
+    "needs_login": "缺登录",
+    "not_installed": "未安装",
+    "not_running": "未启动",
+    "needs_config": "未配置",
+    "disabled": "已禁用",
+    "error": "异常",
+}
+CLI_INSTALL_HINTS = {
+    "claude": "安装 Claude Code CLI（如 npm i -g @anthropic-ai/claude-code），完成后运行 paihuo init --refresh。",
+    "codex": "安装 Codex CLI（如 npm i -g @openai/codex），完成后运行 paihuo init --refresh。",
+    "grok": "安装 Grok CLI，完成后运行 paihuo init --refresh。",
+    "opencode": "安装 OpenCode CLI，完成后运行 paihuo init --refresh。",
+}
+EXPERIMENTAL_ENV_DISABLED = ("0", "false", "no", "off", "none")
+EXPERIMENTAL_ENV_ENABLED = ("1", "true", "yes", "on", "all")
+EXPERIMENTAL_KINDS = ("grokbot", "gemini", "doubao")
+DEFAULT_DOUBAO_APPS = (
+    "/Applications/DoubaoWork.app",
+    "~/Applications/DoubaoWork.app",
+    "/Applications/Doubao.app",
+    "~/Applications/Doubao.app",
+)
 
 WRAPPER_MARKER = "# paihuo-cli-wrapper"
 
@@ -49,7 +81,9 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
 
 常用命令：
   paihuo status              查看服务运行状态与已就绪目标
-  paihuo doctor              逐项检查环境、配置、权限和服务健康
+  paihuo doctor              逐项检查环境、配置、权限、服务健康与全机目标状态
+  paihuo scan                一键扫描全机可用目标（可用 / 缺登录 / 未安装）与修复提示
+  paihuo mcp-config          输出 Claude Code / Cursor / 通用 MCP 配置片段
   paihuo start               启动后台服务
   paihuo stop                停止后台服务
   paihuo restart             重启后台服务
@@ -68,6 +102,12 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
   --no-service               不注册开机自启，改为普通后台进程启动
   --json                     输出单行 JSON 结果（适合 AI Agent / 脚本；也可用 PAIHUO_JSON=1）
   --help                     显示本帮助
+
+退出码：
+  0    成功
+  1    运行或检查失败（如服务未运行、端口冲突、缺少密钥、插件自查失败）
+  2    命令行参数无效（如无效端口/选项/参数组合）
+  130  操作被用户中断（Ctrl-C）
 """
 
 JSON_MODE = False
@@ -89,6 +129,7 @@ class CliError(Exception):
         detail: str = "",
         code: str = "error",
         extra: Optional[Dict[str, object]] = None,
+        exit_code: Optional[int] = None,
     ):
         super().__init__(message)
         self.message = message
@@ -96,10 +137,17 @@ class CliError(Exception):
         self.detail = detail
         self.code = code
         self.extra = dict(extra) if extra else {}
+        if exit_code is None:
+            self.exit_code = EXIT_USAGE if code in USAGE_ERROR_CODES else EXIT_ERROR
+        else:
+            self.exit_code = exit_code
 
 
 def emit_json(payload: Dict[str, object]) -> None:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+    out = dict(payload)
+    if "exit_code" not in out:
+        out["exit_code"] = EXIT_OK if out.get("ok") else EXIT_ERROR
+    sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
     sys.stdout.flush()
 
 
@@ -262,6 +310,601 @@ def detect_local_tools(search_path: Optional[str] = None, home: Optional[str] = 
     }
 
 
+def _nonempty_file(path: str, min_bytes: int = 2) -> bool:
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > min_bytes
+    except OSError:
+        return False
+
+
+def _nonempty_dir(path: str) -> bool:
+    try:
+        return os.path.isdir(path) and bool(os.listdir(path))
+    except OSError:
+        return False
+
+
+def _json_file_has_any_key(path: str, keys: Sequence[str]) -> bool:
+    try:
+        if not os.path.isfile(path):
+            return False
+        with open(path, "rb") as fh:
+            raw = fh.read(262_144)
+        data = json.loads(raw.decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and any(bool(data.get(k)) for k in keys)
+
+
+def _check_cli_auth(name: str, home: str) -> Tuple[bool, str, str]:
+    """Read-only auth check without printing or storing any credential value."""
+    if name == "claude":
+        env_keys = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
+        if (
+            any(os.environ.get(k) for k in env_keys)
+            or _nonempty_file(os.path.join(home, ".claude", ".credentials.json"))
+            or _json_file_has_any_key(os.path.join(home, ".claude.json"), ("oauthAccount", "primaryApiKey"))
+        ):
+            return True, "", ""
+        return False, "未检测到登录态或 ANTHROPIC_API_KEY", "运行 claude 登录（或设置 ANTHROPIC_API_KEY），然后重试。"
+    if name == "codex":
+        if (
+            os.environ.get("OPENAI_API_KEY")
+            or os.environ.get("CODEX_API_KEY")
+            or _nonempty_file(os.path.join(home, ".codex", "auth.json"))
+            or _nonempty_file(os.path.join(home, ".config", "codex", "auth.json"))
+        ):
+            return True, "", ""
+        return False, "未检测到登录态或 OPENAI_API_KEY", "运行 codex login 登录（或设置 OPENAI_API_KEY），然后重试。"
+    if name == "grok":
+        if (
+            os.environ.get("XAI_API_KEY")
+            or os.environ.get("GROK_API_KEY")
+            or _nonempty_file(os.path.join(home, ".grok", "user-settings.json"))
+            or _nonempty_file(os.path.join(home, ".config", "grok", "config.json"))
+        ):
+            return True, "", ""
+        return False, "未检测到登录态或 XAI_API_KEY", "设置 XAI_API_KEY 环境变量（或运行 grok 登录）后重试。"
+    if name == "opencode":
+        env_keys = (
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "XAI_API_KEY",
+            "GROQ_API_KEY",
+        )
+        if (
+            any(os.environ.get(k) for k in env_keys)
+            or _nonempty_file(os.path.join(home, ".local", "share", "opencode", "auth.json"))
+            or _nonempty_file(os.path.join(home, ".config", "opencode", "opencode.json"))
+            or _nonempty_file(os.path.join(home, ".opencode.json"))
+        ):
+            return True, "", ""
+        return False, "未检测到登录态或模型 API Key", "运行 opencode auth login（或设置模型提供商 API Key）后重试。"
+    return True, "", ""
+
+
+def _experimental_env_enabled(kind: str) -> bool:
+    raw = os.environ.get("PAIHUO_EXPERIMENTAL")
+    if raw is None or not raw.strip():
+        return True
+    normalized = raw.strip().lower()
+    if normalized in EXPERIMENTAL_ENV_ENABLED:
+        return True
+    if normalized in EXPERIMENTAL_ENV_DISABLED:
+        return False
+    tokens = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
+    if not tokens:
+        return True
+    return kind in tokens
+
+
+def _resolve_cmd_path(cmd: str, install_dir: str, search_path: str) -> Optional[str]:
+    raw = cmd.strip()
+    if not raw:
+        return None
+    expanded = os.path.expanduser(raw)
+    if os.path.isabs(expanded):
+        return expanded if os.path.isfile(expanded) else None
+    looks_like_path = (
+        raw.startswith((".", "~"))
+        or os.sep in raw
+        or (os.altsep is not None and os.altsep in raw)
+        or raw.endswith((".py", ".js", ".mjs", ".cjs", ".sh"))
+    )
+    if looks_like_path and not raw.startswith("@"):
+        candidate = os.path.abspath(os.path.join(install_dir, expanded))
+        return candidate if os.path.isfile(candidate) else None
+    return shutil.which(raw, path=search_path)
+
+
+def _token_source_present(entry: Dict[str, object], install_dir: str) -> Tuple[bool, str]:
+    token_env = entry.get("token_env")
+    if isinstance(token_env, str) and token_env.strip():
+        env_name = token_env.strip()
+        if os.environ.get(env_name):
+            return True, ""
+        return False, "环境变量 %s 未设置" % env_name
+    token_file = entry.get("token_file")
+    if isinstance(token_file, str) and token_file.strip():
+        raw = os.path.expanduser(token_file.strip())
+        path = raw if os.path.isabs(raw) else os.path.abspath(os.path.join(install_dir, raw))
+        try:
+            if os.path.isfile(path):
+                with open(path, "rb") as fh:
+                    if fh.read(4096).strip():
+                        return True, ""
+        except OSError:
+            pass
+        return False, "凭据文件不存在或为空：%s" % path
+    return True, ""
+
+
+def _is_vibe_island_app_running() -> Optional[bool]:
+    if sys.platform != "darwin":
+        return None
+    try:
+        done = subprocess.run(
+            ["/bin/ps", "-axo", "comm="],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0 or not done.stdout:
+        return None
+    pattern = re.compile(r"/Vibe Island\.app/Contents/MacOS/(?!island *$)[^/\n]+$", re.M)
+    return bool(pattern.search(done.stdout))
+
+
+def _safe_cdp_port(env_name: str, default: int) -> Optional[int]:
+    raw = os.environ.get(env_name)
+    if raw is None or not raw.strip():
+        return default
+    text = raw.strip()
+    if text.isascii() and text.isdigit() and 1 <= int(text) <= 65535:
+        return int(text)
+    return None
+
+
+def _load_optional_json_list(path: str) -> Tuple[List[object], str]:
+    if not os.path.exists(path):
+        return [], ""
+    try:
+        return validate_json_list_file(path), ""
+    except CliError as exc:
+        return [], exc.message
+
+
+def _build_scan_summary(items: Sequence[Dict[str, object]]) -> Dict[str, object]:
+    counts: Dict[str, int] = {status: 0 for status in TARGET_STATUS_LABELS}
+    by_tier: Dict[str, Dict[str, int]] = {
+        "standard": {"ready": 0, "total": 0},
+        "experimental": {"ready": 0, "total": 0},
+    }
+    for item in items:
+        status = str(item.get("status") or "error")
+        if status in counts:
+            counts[status] += 1
+        tier = str(item.get("tier") or "standard")
+        if tier not in by_tier:
+            by_tier[tier] = {"ready": 0, "total": 0}
+        by_tier[tier]["total"] += 1
+        if status == "ready":
+            by_tier[tier]["ready"] += 1
+    return {"total": len(items), **counts, "by_tier": by_tier}
+
+
+def scan_all_targets(
+    install_dir: str,
+    port: int,
+    probe: Optional[Dict[str, object]] = None,
+    tools: Optional[Dict[str, object]] = None,
+    search_path: Optional[str] = None,
+    home: Optional[str] = None,
+) -> Dict[str, object]:
+    """Scan local standard and experimental targets without reading or exposing secrets."""
+    del port
+    base_home = home or default_home()
+    tool_info = tools if tools is not None else detect_local_tools(search_path=search_path, home=base_home)
+    path_value = build_service_path(current_path=search_path, home=base_home)
+    if search_path is None and isinstance(tool_info.get("search_path"), str):
+        path_value = str(tool_info["search_path"])
+    npx_path = tool_info.get("npx") if isinstance(tool_info.get("npx"), str) else None
+    island_path = tool_info.get("island") if isinstance(tool_info.get("island"), str) else None
+    examples_error = str(tool_info.get("examples_error") or "")
+
+    live_health: Dict[str, object] = {}
+    live_targets_resp: Dict[str, object] = {}
+    live_exp_errors: Dict[str, str] = {}
+    if isinstance(probe, dict) and probe.get("owned"):
+        if isinstance(probe.get("health"), dict):
+            live_health = probe["health"]  # type: ignore[assignment]
+        if isinstance(probe.get("targets"), dict):
+            live_targets_resp = probe["targets"]  # type: ignore[assignment]
+        if isinstance(probe.get("experimental_errors"), dict):
+            live_exp_errors = probe["experimental_errors"]  # type: ignore[assignment]
+
+    items: List[Dict[str, object]] = []
+
+    def add_target(
+        target_id: str,
+        tier: str,
+        kind: str,
+        status: str,
+        configured: bool,
+        detail: str = "",
+        fix: str = "",
+    ) -> None:
+        items.append(
+            {
+                "id": target_id,
+                "tier": tier,
+                "kind": kind,
+                "status": status,
+                "status_label": TARGET_STATUS_LABELS.get(status, status),
+                "configured": configured,
+                "detail": detail,
+                "fix": fix,
+            }
+        )
+
+    # 1. CLI targets (standard)
+    cli_cfg_raw, cli_cfg_err = _load_optional_json_list(os.path.join(install_dir, "cli-targets.json"))
+    if cli_cfg_err:
+        add_target("config:cli-targets.json", "standard", "config", "error", True, cli_cfg_err, "修正 cli-targets.json 的 JSON 格式后重试。")
+    cli_cfg_by_name: Dict[str, Dict[str, object]] = {}
+    for entry in cli_cfg_raw:
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+            cli_cfg_by_name[entry["name"].strip()] = entry
+    cli_example_by_name: Dict[str, Dict[str, object]] = {}
+    if not examples_error:
+        cli_ex_raw, _ = _load_optional_json_list(CLI_EXAMPLE_PATH)
+        for entry in cli_ex_raw:
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+                cli_example_by_name[entry["name"].strip()] = entry
+    cli_names_ordered: List[str] = list(cli_cfg_by_name.keys())
+    for name in cli_example_by_name:
+        if name not in cli_cfg_by_name:
+            cli_names_ordered.append(name)
+    for name in cli_names_ordered:
+        configured = name in cli_cfg_by_name
+        entry = cli_cfg_by_name.get(name) or cli_example_by_name[name]
+        cmd = entry.get("cmd")
+        if not isinstance(cmd, str) or not cmd.strip():
+            add_target("cli:" + name, "standard", "cli", "error", configured, "配置缺少 cmd 字段", "检查 cli-targets.json 中该条目的 cmd 字段。")
+            continue
+        bin_path = _resolve_cmd_path(cmd, install_dir, path_value)
+        if not bin_path:
+            hint = CLI_INSTALL_HINTS.get(
+                name,
+                "安装命令 %s 并确保其在 PATH 中，完成后运行 paihuo init --refresh。" % cmd.strip(),
+            )
+            add_target("cli:" + name, "standard", "cli", "not_installed", configured, "未找到命令 %s" % cmd.strip(), hint)
+            continue
+        authed, auth_detail, auth_fix = _check_cli_auth(name, base_home)
+        if not authed:
+            fix = auth_fix if configured else auth_fix + " 随后运行 paihuo init --refresh。"
+            add_target("cli:" + name, "standard", "cli", "needs_login", configured, "%s（%s）" % (bin_path, auth_detail), fix)
+            continue
+        if not configured:
+            add_target(
+                "cli:" + name,
+                "standard",
+                "cli",
+                "needs_config",
+                False,
+                bin_path,
+                "运行 paihuo init --refresh 将 cli:%s 加入 cli-targets.json。" % name,
+            )
+            continue
+        add_target("cli:" + name, "standard", "cli", "ready", True, bin_path, "")
+
+    # 2. ACP targets (standard)
+    acp_cfg_raw, acp_cfg_err = _load_optional_json_list(os.path.join(install_dir, "acp-targets.json"))
+    if acp_cfg_err:
+        add_target("config:acp-targets.json", "standard", "config", "error", True, acp_cfg_err, "修正 acp-targets.json 的 JSON 格式后重试。")
+    acp_cfg_by_name: Dict[str, Dict[str, object]] = {}
+    for entry in acp_cfg_raw:
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+            acp_cfg_by_name[entry["name"].strip()] = entry
+    acp_ex_raw, _ = _load_optional_json_list(ACP_EXAMPLE_PATH)
+    acp_ex_by_name: Dict[str, Dict[str, object]] = {}
+    for entry in acp_ex_raw:
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip():
+            acp_ex_by_name[entry["name"].strip()] = entry
+    acp_names_ordered: List[str] = list(acp_cfg_by_name.keys())
+    for name in acp_ex_by_name:
+        if name not in acp_cfg_by_name:
+            acp_names_ordered.append(name)
+    for name in acp_names_ordered:
+        configured = name in acp_cfg_by_name
+        entry = acp_cfg_by_name.get(name) or acp_ex_by_name[name]
+        cmd = entry.get("cmd")
+        if not isinstance(cmd, str) or not cmd.strip():
+            add_target("acp:" + name, "standard", "acp", "error", configured, "配置缺少 cmd 字段", "检查 acp-targets.json 中该条目的 cmd 字段。")
+            continue
+        cmd_str = cmd.strip()
+        if name == "mock":
+            bin_path = _resolve_cmd_path(cmd_str, install_dir, path_value)
+            mock_script = os.path.join(install_dir, "examples", "mock_acp.py")
+            if bin_path and os.path.isfile(mock_script):
+                if configured:
+                    add_target("acp:mock", "standard", "acp", "ready", True, mock_script, "")
+                else:
+                    add_target("acp:mock", "standard", "acp", "needs_config", False, mock_script, "在 acp-targets.json 中加入 mock 条目或运行 paihuo init。")
+            else:
+                add_target("acp:mock", "standard", "acp", "not_installed", configured, "缺少 Python 或 examples/mock_acp.py", "重新运行 install.sh 补齐示例文件。")
+            continue
+        if cmd_str == "npx":
+            if not npx_path:
+                add_target(
+                    "acp:" + name,
+                    "standard",
+                    "acp",
+                    "not_installed",
+                    configured,
+                    "未找到 npx",
+                    "安装 Node.js（提供 npx）后即可使用 acp:%s。" % name,
+                )
+                continue
+            auth_kind = "claude" if name.startswith("claude") else ("codex" if name.startswith("codex") else "")
+            if auth_kind:
+                authed, auth_detail, auth_fix = _check_cli_auth(auth_kind, base_home)
+                if not authed:
+                    add_target("acp:" + name, "standard", "acp", "needs_login", configured, "%s（%s）" % (npx_path, auth_detail), auth_fix)
+                    continue
+            if not configured:
+                add_target(
+                    "acp:" + name,
+                    "standard",
+                    "acp",
+                    "needs_config",
+                    False,
+                    npx_path,
+                    "参考 acp-targets.example.json 将 acp:%s 加入 acp-targets.json。" % name,
+                )
+                continue
+            add_target("acp:" + name, "standard", "acp", "ready", True, npx_path, "")
+            continue
+        bin_path = _resolve_cmd_path(cmd_str, install_dir, path_value)
+        if not bin_path:
+            add_target("acp:" + name, "standard", "acp", "not_installed", configured, "未找到命令 %s" % cmd_str, "安装 %s 并确保其在 PATH 中。" % cmd_str)
+            continue
+        add_target("acp:" + name, "standard", "acp", "ready" if configured else "needs_config", configured, bin_path, "" if configured else "将 acp:%s 加入 acp-targets.json。" % name)
+
+    # 3. Vibe Island bridge (standard)
+    if not island_path:
+        add_target(
+            "island",
+            "standard",
+            "island",
+            "not_installed",
+            False,
+            "未安装 Vibe Island CLI（~/.vibe-island/bin/island）",
+            "可选：安装 Vibe Island 后即可使用 Island 目标（不影响其他目标）。",
+        )
+    else:
+        island_state = live_health.get("island")
+        if island_state == "ok":
+            add_target("island", "standard", "island", "ready", True, island_path, "")
+        elif island_state == "not_running":
+            add_target("island", "standard", "island", "not_running", True, "Vibe Island 应用未打开", "打开 Vibe Island 应用后即可使用（其他目标不受影响）。")
+        elif island_state == "error":
+            add_target("island", "standard", "island", "error", True, "Vibe Island CLI 响应异常", "重启 Vibe Island 应用后重试，或运行 paihuo logs 查看 stderr。")
+        else:
+            running = _is_vibe_island_app_running()
+            if running is False:
+                add_target("island", "standard", "island", "not_running", True, "Vibe Island 应用未打开", "打开 Vibe Island 应用后即可使用（其他目标不受影响）。")
+            else:
+                add_target("island", "standard", "island", "ready", True, island_path, "")
+
+    # 4. Configured A2A targets (standard)
+    a2a_raw, a2a_cfg_err = _load_optional_json_list(os.path.join(install_dir, "a2a-targets.json"))
+    if a2a_cfg_err:
+        add_target("config:a2a-targets.json", "standard", "config", "error", True, a2a_cfg_err, "修正 a2a-targets.json 的 JSON 格式后重试。")
+    for entry in a2a_raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+            continue
+        name = entry["name"].strip()
+        url = entry.get("url")
+        if not isinstance(url, str) or not url.strip():
+            add_target("a2a:" + name, "standard", "a2a", "error", True, "配置缺少 url 字段", "检查 a2a-targets.json 中该条目的 url 字段。")
+            continue
+        has_tok, tok_detail = _token_source_present(entry, install_dir)
+        if not has_tok:
+            add_target("a2a:" + name, "standard", "a2a", "needs_login", True, tok_detail, "配置对应的 token_env 或 token_file 后重试。")
+            continue
+        add_target("a2a:" + name, "standard", "a2a", "ready", True, url.strip(), "")
+
+    # 5. Configured Plugins (standard)
+    plugins_raw, plugins_cfg_err = _load_optional_json_list(os.path.join(install_dir, "plugins.json"))
+    if plugins_cfg_err:
+        add_target("config:plugins.json", "standard", "config", "error", True, plugins_cfg_err, "修正 plugins.json 的 JSON 格式后重试。")
+    live_plugins = live_targets_resp.get("plugins") if isinstance(live_targets_resp.get("plugins"), dict) else {}
+    for entry in plugins_raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+            continue
+        name = entry["name"].strip()
+        live_state = live_plugins.get(name) if isinstance(live_plugins, dict) else None
+        if isinstance(live_state, str) and live_state != "ok":
+            add_target("plugin:" + name, "standard", "plugin", "error", True, live_state, "运行 paihuo check-plugin plugins/%s 排查清单与程序。" % name)
+            continue
+        manifest_path = os.path.join(install_dir, "plugins", name, "plugin.json")
+        if not os.path.isfile(manifest_path):
+            add_target("plugin:" + name, "standard", "plugin", "not_installed", True, "缺少 %s" % manifest_path, "将插件目录放到 plugins/%s 并确保包含 plugin.json。" % name)
+            continue
+        try:
+            with open(manifest_path, "r", encoding="utf-8") as fh:
+                manifest = json.load(fh)
+        except (OSError, ValueError) as exc:
+            add_target("plugin:" + name, "standard", "plugin", "error", True, "plugin.json 无效：%s" % exc, "修正 plugins/%s/plugin.json 后重试。" % name)
+            continue
+        cmd = manifest.get("cmd") if isinstance(manifest, dict) else None
+        if not isinstance(cmd, str) or not cmd.strip():
+            add_target("plugin:" + name, "standard", "plugin", "error", True, "plugin.json 缺少 cmd 字段", "运行 paihuo check-plugin plugins/%s 查看详情。" % name)
+            continue
+        plugin_dir = os.path.join(install_dir, "plugins", name)
+        bin_path = _resolve_cmd_path(cmd, plugin_dir, path_value)
+        if not bin_path:
+            add_target("plugin:" + name, "standard", "plugin", "not_installed", True, "未找到插件命令 %s" % cmd.strip(), "安装该命令或修正 plugins/%s/plugin.json 中的 cmd。" % name)
+            continue
+        add_target("plugin:" + name, "standard", "plugin", "ready", True, bin_path, "")
+
+    # 6. Configured Peer Nodes (standard)
+    nodes_raw, nodes_cfg_err = _load_optional_json_list(os.path.join(install_dir, "nodes.json"))
+    if nodes_cfg_err:
+        add_target("config:nodes.json", "standard", "config", "error", True, nodes_cfg_err, "修正 nodes.json 的 JSON 格式后重试。")
+    live_nodes = live_targets_resp.get("nodes") if isinstance(live_targets_resp.get("nodes"), dict) else {}
+    for entry in nodes_raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"].strip():
+            continue
+        name = entry["name"].strip()
+        url = entry.get("url")
+        if not isinstance(url, str) or not url.strip():
+            add_target("node:" + name, "standard", "node", "error", True, "配置缺少 url 字段", "检查 nodes.json 中该条目的 url 字段。")
+            continue
+        has_tok, tok_detail = _token_source_present(entry, install_dir)
+        if not has_tok:
+            add_target("node:" + name, "standard", "node", "needs_login", True, tok_detail, "配置节点密钥对应的 token_env 或 token_file 后重试。")
+            continue
+        live_state = live_nodes.get(name) if isinstance(live_nodes, dict) else None
+        if isinstance(live_state, str) and live_state != "ok":
+            add_target("node:" + name, "standard", "node", "error", True, live_state, "检查远端节点连通性与密钥配置。")
+            continue
+        add_target("node:" + name, "standard", "node", "ready", True, url.strip(), "")
+
+    # 7. Experimental bridges (loopback CDP / web login state)
+    # grokbot:desktop
+    if not _experimental_env_enabled("grokbot"):
+        add_target("grokbot:desktop", "experimental", "grokbot", "disabled", False, "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。")
+    elif "grokbot" in live_exp_errors:
+        add_target("grokbot:desktop", "experimental", "grokbot", "error", False, live_exp_errors["grokbot"], "查看 paihuo logs 或检查 grokbot_desktop.py（不影响标准目标）。")
+    else:
+        gb_mod = os.path.join(install_dir, "grokbot_desktop.py")
+        gb_app = os.environ.get("GROKBOT_APP") or "/Applications/Grok Bot.app"
+        if not os.path.isfile(gb_mod) or not os.path.exists(gb_app):
+            add_target("grokbot:desktop", "experimental", "grokbot", "not_installed", False, "未安装 Grok Bot 应用或桥接模块（%s）" % gb_app, "可选：安装 Grok Bot 桌面应用后启用（不影响标准目标）。")
+        else:
+            gb_port = _safe_cdp_port("GROKBOT_CDP_PORT", 9333)
+            if gb_port is not None and port_listening(gb_port, timeout=0.15):
+                add_target("grokbot:desktop", "experimental", "grokbot", "ready", True, "本地 CDP 调试端口 %d 已就绪" % gb_port, "")
+            else:
+                add_target("grokbot:desktop", "experimental", "grokbot", "ready", True, "已安装（调用时自动以本地调试端口启动，请确保应用已登录）", "")
+
+    # gemini:web
+    if not _experimental_env_enabled("gemini"):
+        add_target("gemini:web", "experimental", "gemini", "disabled", False, "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。")
+    elif "gemini" in live_exp_errors:
+        add_target("gemini:web", "experimental", "gemini", "error", False, live_exp_errors["gemini"], "查看 paihuo logs 或检查 gemini_web.py（不影响标准目标）。")
+    else:
+        gw_mod = os.path.join(install_dir, "gemini_web.py")
+        chrome_bin = os.environ.get("GEMINI_CHROME_BIN") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        has_cdp_env = bool(os.environ.get("GEMINI_CDP_PORT") or os.environ.get("GEMINI_CDP_WS_URL"))
+        if not os.path.isfile(gw_mod) or (not os.path.exists(chrome_bin) and not has_cdp_env):
+            add_target("gemini:web", "experimental", "gemini", "not_installed", False, "未找到 Chrome 或 gemini_web.py（%s）" % chrome_bin, "可选：安装 Google Chrome 或设置 GEMINI_CDP_PORT / GEMINI_CDP_WS_URL。")
+        else:
+            gw_port = _safe_cdp_port("GEMINI_CDP_PORT", 9222)
+            gw_profile = os.environ.get("GEMINI_CHROME_PROFILE") or os.path.join(install_dir, "chrome-profile")
+            gw_ready = (
+                bool(os.environ.get("GEMINI_CDP_WS_URL"))
+                or (gw_port is not None and port_listening(gw_port, timeout=0.15))
+                or _nonempty_dir(gw_profile)
+            )
+            if gw_ready:
+                add_target("gemini:web", "experimental", "gemini", "ready", True, "已检测到 Chrome CDP 或登录配置目录", "")
+            else:
+                add_target(
+                    "gemini:web",
+                    "experimental",
+                    "gemini",
+                    "needs_login",
+                    False,
+                    "未检测到已初始化的 Chrome 登录目录（%s）" % gw_profile,
+                    "运行 python3 %s launch 打开专用 Chrome 并登录 gemini.google.com。" % gw_mod,
+                )
+
+    # doubao:desktop
+    if not _experimental_env_enabled("doubao"):
+        add_target("doubao:desktop", "experimental", "doubao", "disabled", False, "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。")
+    elif "doubao" in live_exp_errors:
+        add_target("doubao:desktop", "experimental", "doubao", "error", False, live_exp_errors["doubao"], "查看 paihuo logs 或检查 doubao_desktop.py（不影响标准目标）。")
+    else:
+        db_mod = os.path.join(install_dir, "doubao_desktop.py")
+        env_db_app = os.environ.get("DOUBAO_APP")
+        if env_db_app:
+            db_app_found = env_db_app if os.path.exists(env_db_app) else ""
+        else:
+            db_app_found = ""
+            for candidate in DEFAULT_DOUBAO_APPS:
+                expanded = os.path.expanduser(candidate)
+                if os.path.exists(expanded):
+                    db_app_found = expanded
+                    break
+        if not os.path.isfile(db_mod) or not db_app_found:
+            add_target("doubao:desktop", "experimental", "doubao", "not_installed", False, "未安装豆包桌面应用或 doubao_desktop.py", "可选：安装豆包工作/桌面端后启用（实验性目标，不保证长期维护）。")
+        else:
+            db_port = _safe_cdp_port("DOUBAO_CDP_PORT", 9334)
+            db_profile = os.environ.get("DOUBAO_PROFILE") or os.path.join(install_dir, "doubao-profile")
+            db_ready = (db_port is not None and port_listening(db_port, timeout=0.15)) or _nonempty_dir(db_profile)
+            if db_ready:
+                add_target("doubao:desktop", "experimental", "doubao", "ready", True, "已检测到调试端口或配置目录", "")
+            else:
+                add_target(
+                    "doubao:desktop",
+                    "experimental",
+                    "doubao",
+                    "needs_login",
+                    False,
+                    "未检测到豆包桌面端登录配置目录（%s）" % db_profile,
+                    "首次使用请先打开豆包桌面端并登录账号（实验性目标，不保证长期维护）。",
+                )
+
+    return {"targets": items, "summary": _build_scan_summary(items)}
+
+
+def _print_scan_targets(scan_result: Dict[str, object]) -> None:
+    targets = scan_result.get("targets")
+    summary = scan_result.get("summary")
+    if not isinstance(targets, list):
+        return
+    for tier, heading in (("standard", "[Standard 标准目标]"), ("experimental", "[Experimental 实验性目标]")):
+        group = [item for item in targets if isinstance(item, dict) and item.get("tier") == tier]
+        if not group:
+            continue
+        say(heading)
+        for item in group:
+            label = str(item.get("status_label") or item.get("status") or "")
+            tid = str(item.get("id") or "")
+            detail = str(item.get("detail") or "")
+            fix = str(item.get("fix") or "")
+            line = "  [%s] %s" % (label, tid)
+            if detail:
+                line += "  %s" % detail
+            say(line)
+            if fix:
+                say("      修复：%s" % fix)
+    if isinstance(summary, dict):
+        say(
+            "汇总：共 %d 项（可用 %d / 缺登录 %d / 未安装 %d / 未启动 %d / 未配置 %d / 已禁用 %d / 异常 %d）"
+            % (
+                int(summary.get("total") or 0),
+                int(summary.get("ready") or 0),
+                int(summary.get("needs_login") or 0),
+                int(summary.get("not_installed") or 0),
+                int(summary.get("not_running") or 0),
+                int(summary.get("needs_config") or 0),
+                int(summary.get("disabled") or 0),
+                int(summary.get("error") or 0),
+            )
+        )
+
+
 def open_private(path: str, flags: int):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | flags, 0o600)
     try:
@@ -403,7 +1046,10 @@ def http_get_json(
                 pass
 
 
-def extract_target_ids(targets_payload: object) -> List[str]:
+EXPERIMENTAL_TARGET_PREFIXES = ("grokbot:", "gemini:", "doubao:")
+
+
+def _parse_targets_items(targets_payload: object) -> List[Dict[str, object]]:
     if not isinstance(targets_payload, dict):
         return []
     raw_stdout = targets_payload.get("stdout")
@@ -420,13 +1066,43 @@ def extract_target_ids(targets_payload: object) -> List[str]:
     items = parsed.get("targets")
     if not isinstance(items, list):
         return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def extract_target_ids(targets_payload: object) -> List[str]:
     ids: List[str] = []
-    for item in items:
-        if isinstance(item, dict):
-            tid = item.get("id")
-            if isinstance(tid, str) and tid:
-                ids.append(tid)
+    for item in _parse_targets_items(targets_payload):
+        tid = item.get("id")
+        if isinstance(tid, str) and tid:
+            ids.append(tid)
     return ids
+
+
+def extract_targets_by_tier(targets_payload: object) -> Dict[str, List[str]]:
+    grouped: Dict[str, List[str]] = {"standard": [], "experimental": []}
+    for item in _parse_targets_items(targets_payload):
+        tid = item.get("id")
+        if not isinstance(tid, str) or not tid:
+            continue
+        tier = item.get("tier")
+        if tier not in ("standard", "experimental"):
+            bare_id = tid.split("/", 1)[1] if "/" in tid else tid
+            tier = "experimental" if bare_id.startswith(EXPERIMENTAL_TARGET_PREFIXES) else "standard"
+        grouped[str(tier)].append(tid)
+    return grouped
+
+
+def extract_experimental_errors(targets_payload: object) -> Dict[str, str]:
+    if not isinstance(targets_payload, dict):
+        return {}
+    raw = targets_payload.get("experimental")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        k: v
+        for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, str) and k and v
+    }
 
 
 def describe_port_holder(port: int) -> str:
@@ -1593,6 +2269,8 @@ def _probe_owned_service(install_dir: str, port: int) -> Dict[str, object]:
         "auth_status": auth_status,
         "targets": targets if isinstance(targets, dict) else None,
         "target_ids": extract_target_ids(targets),
+        "targets_by_tier": extract_targets_by_tier(targets),
+        "experimental_errors": extract_experimental_errors(targets),
         "key_error": key_err,
         "owned": owned,
     }
@@ -1669,9 +2347,9 @@ def _format_target_summary(health: Dict[str, object]) -> str:
         ("cli", "CLI"),
         ("a2a", "A2A"),
         ("plugins", "插件"),
-        ("grokbot", "GrokBot"),
-        ("gemini", "GeminiWeb"),
-        ("doubao", "Doubao"),
+        ("grokbot", "GrokBot(实验)"),
+        ("gemini", "GeminiWeb(实验)"),
+        ("doubao", "Doubao(实验)"),
         ("nodes", "远端节点"),
     )
     for key, label in labels:
@@ -2154,30 +2832,36 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     if probe["owned"]:
         health = probe["health"] or {}
+        exp_errors: Dict[str, str] = probe["experimental_errors"]  # type: ignore[assignment]
         if JSON_MODE:
-            emit_json(
-                {
-                    "ok": True,
-                    "command": "status",
-                    "state": "running",
-                    "install_dir": install_dir,
-                    "bin_path": meta.get("bin_path"),
-                    "port": port,
-                    "http_url": "http://127.0.0.1:%d" % port,
-                    "mcp_url": "http://127.0.0.1:%d/mcp" % port,
-                    "key_path": key_path,
-                    "service_mode": mode,
-                    "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
-                    "target_ids": probe["target_ids"],
-                    "island": health.get("island"),
-                }
-            )
+            status_payload: Dict[str, object] = {
+                "ok": True,
+                "command": "status",
+                "state": "running",
+                "install_dir": install_dir,
+                "bin_path": meta.get("bin_path"),
+                "port": port,
+                "http_url": "http://127.0.0.1:%d" % port,
+                "mcp_url": "http://127.0.0.1:%d/mcp" % port,
+                "key_path": key_path,
+                "service_mode": mode,
+                "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
+                "target_ids": probe["target_ids"],
+                "targets_by_tier": probe["targets_by_tier"],
+                "island": health.get("island"),
+            }
+            if exp_errors:
+                status_payload["experimental"] = exp_errors
+            emit_json(status_payload)
             return 0
         say("[OK] 运行中：http://127.0.0.1:%d" % port)
         say("     MCP 地址：http://127.0.0.1:%d/mcp" % port)
         if mode:
             say("     服务模式：%s" % _mode_label(mode))
         say("     已就绪目标：%s" % _format_target_ids_line(probe["target_ids"], health))  # type: ignore[arg-type]
+        if exp_errors:
+            isolated = "、".join("%s (%s)" % (k, v) for k, v in exp_errors.items())
+            say("[!] 已隔离实验性目标异常（不影响其他目标）：%s" % isolated)
         return 0
 
     if probe["health_ok"] and not probe["lock_held"]:
@@ -2245,6 +2929,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     failures = 0
     checks: List[Dict[str, object]] = []
     target_ids: List[str] = []
+    targets_by_tier: Dict[str, List[str]] = {"standard": [], "experimental": []}
+    experimental_errors: Dict[str, str] = {}
 
     def ok(name: str, msg: str) -> None:
         checks.append({"name": name, "status": "ok", "message": msg})
@@ -2306,10 +2992,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     probe = _probe_owned_service(install_dir, port)
     if probe["owned"]:
         target_ids = list(probe["target_ids"])  # type: ignore[arg-type]
+        targets_by_tier = probe["targets_by_tier"]  # type: ignore[assignment]
+        experimental_errors = probe["experimental_errors"]  # type: ignore[assignment]
         health = probe["health"] or {}
         answered = probe["targets"] is not None
         ok("service", "服务运行正常，/health %s" % ("与 /targets 鉴权均通过" if answered else "和密钥检查通过"))
         say("     目标：%s" % _format_target_ids_line(target_ids, health))
+        for exp_name, exp_reason in experimental_errors.items():
+            warn(
+                "experimental:" + exp_name,
+                "实验性目标 %s 异常（已隔离，不影响其他目标）：%s" % (exp_name, exp_reason),
+            )
         if not answered and health.get("island") == "error":
             fail(
                 "targets",
@@ -2357,28 +3050,274 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         warn("path", "当前 PATH 中未找到 paihuo（重新打开终端，或检查 ~/.local/bin 是否在 PATH 中）")
 
+    scan_result = scan_all_targets(
+        install_dir,
+        port,
+        probe=probe if probe["owned"] else None,
+        tools=tools,
+    )
     if JSON_MODE:
-        emit_json(
-            {
-                "ok": failures == 0,
-                "command": "doctor",
-                "install_dir": install_dir,
-                "port": port,
-                "failures": failures,
-                "checks": checks,
-                "target_ids": target_ids,
-                "detected_clis": cli_names,
-                "in_path": in_path,
-            }
-        )
-        return 1 if failures else 0
+        doctor_payload: Dict[str, object] = {
+            "ok": failures == 0,
+            "command": "doctor",
+            "exit_code": EXIT_ERROR if failures else EXIT_OK,
+            "install_dir": install_dir,
+            "port": port,
+            "failures": failures,
+            "checks": checks,
+            "target_ids": target_ids,
+            "targets_by_tier": targets_by_tier,
+            "detected_clis": cli_names,
+            "in_path": in_path,
+            "scanned_targets": scan_result["targets"],
+            "scan_summary": scan_result["summary"],
+        }
+        if experimental_errors:
+            doctor_payload["experimental"] = experimental_errors
+        emit_json(doctor_payload)
+        return EXIT_ERROR if failures else EXIT_OK
 
+    say("")
+    say("目标状态扫描：")
+    _print_scan_targets(scan_result)
     say("")
     if failures:
         say("体检完成：发现 %d 项需要处理的问题（见上方 [X]）。" % failures)
-        return 1
+        return EXIT_ERROR
     say("体检完成：未发现阻塞问题。")
-    return 0
+    return EXIT_OK
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    install_dir = resolve_dir(args.dir)
+    port = effective_port(install_dir, args.port)
+    tier_filter = (args.tier or "all").strip().lower()
+    if tier_filter not in ("all", "standard", "experimental"):
+        raise CliError(
+            "无效的 --tier 参数：%r（可选：all、standard、experimental）。" % (args.tier,),
+            hints=["请使用 --tier all、--tier standard 或 --tier experimental。"],
+            code="invalid_args",
+        )
+    status_filter = (args.status or "all").strip().lower()
+    if status_filter != "all" and status_filter not in TARGET_STATUS_LABELS:
+        raise CliError(
+            "无效的 --status 参数：%r（可选：all 或 %s）。"
+            % (args.status, "、".join(TARGET_STATUS_LABELS.keys())),
+            hints=["示例：paihuo scan --status needs_login --json。"],
+            code="invalid_args",
+        )
+    service_running = is_lock_held(install_dir)
+    probe: Optional[Dict[str, object]] = None
+    if service_running:
+        probed = _probe_owned_service(install_dir, port)
+        if probed.get("owned"):
+            probe = probed
+    scan_result = scan_all_targets(install_dir, port, probe=probe)
+    all_targets = scan_result["targets"] if isinstance(scan_result.get("targets"), list) else []
+    filtered: List[Dict[str, object]] = []
+    for item in all_targets:
+        if not isinstance(item, dict):
+            continue
+        if tier_filter != "all" and item.get("tier") != tier_filter:
+            continue
+        if status_filter != "all" and item.get("status") != status_filter:
+            continue
+        filtered.append(item)
+    summary = _build_scan_summary(filtered)
+    if JSON_MODE:
+        emit_json(
+            {
+                "ok": True,
+                "command": "scan",
+                "exit_code": EXIT_OK,
+                "install_dir": install_dir,
+                "port": port,
+                "service_running": bool(probe),
+                "tier_filter": tier_filter,
+                "status_filter": status_filter,
+                "summary": summary,
+                "targets": filtered,
+            }
+        )
+        return EXIT_OK
+    say("paihuo 全机目标扫描（目录：%s，端口：%d）" % (install_dir, port))
+    say("")
+    if not filtered:
+        say("没有匹配筛选条件的目标。")
+    else:
+        _print_scan_targets({"targets": filtered, "summary": summary})
+    return EXIT_OK
+
+
+def _normalize_mcp_client(raw: Optional[str]) -> str:
+    value = (raw or "all").strip().lower()
+    aliases = {
+        "all": "all",
+        "claude-code": "claude-code",
+        "claude": "claude-code",
+        "cursor": "cursor",
+        "generic": "generic",
+        "http": "generic",
+    }
+    if value not in aliases:
+        raise CliError(
+            "无效的 --client 参数：%r（可选：all、claude-code、cursor、generic）。" % (raw,),
+            hints=["示例：paihuo mcp-config --client claude-code。"],
+            code="invalid_args",
+        )
+    return aliases[value]
+
+
+def _validate_mcp_server_name(raw: Optional[str]) -> str:
+    text = (raw or "paihuo").strip()
+    if not text or text.startswith("-") or not LABEL_RE.match(text) or ".." in text:
+        raise CliError(
+            "无效的 --name 参数：%r。" % (raw,),
+            hints=["只能包含字母、数字、点、短横线或下划线（1 到 64 个字符，不能以短横线开头）。"],
+            code="invalid_args",
+        )
+    return text
+
+
+def build_mcp_client_configs(
+    server_name: str,
+    mcp_url: str,
+    key_path: str,
+    token_value: str,
+    include_token: bool,
+) -> Dict[str, Dict[str, object]]:
+    auth_header = "Bearer " + token_value
+    curl_auth = (
+        "Authorization: Bearer %s" % token_value
+        if include_token
+        else "Authorization: Bearer $(cat %s)" % shlex.quote(key_path)
+    )
+    if include_token:
+        claude_cmd = (
+            "claude mcp add --transport http %s %s --header %s"
+            % (
+                shlex.quote(server_name),
+                shlex.quote(mcp_url),
+                shlex.quote("Authorization: Bearer " + token_value),
+            )
+        )
+    else:
+        # Use double quotes so $(cat ...) expands in the user's shell when pasted.
+        claude_cmd = (
+            'claude mcp add --transport http %s %s --header "Authorization: Bearer $(cat %s)"'
+            % (shlex.quote(server_name), shlex.quote(mcp_url), shlex.quote(key_path))
+        )
+    curl_header = (
+        shlex.quote(curl_auth)
+        if include_token
+        else '"Authorization: Bearer $(cat %s)"' % shlex.quote(key_path)
+    )
+    curl_check = (
+        "curl -sS -X POST %s -H %s -H 'Content-Type: application/json' "
+        "-d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"targets\",\"arguments\":{}}}'"
+        % (shlex.quote(mcp_url), curl_header)
+    )
+    return {
+        "claude-code": {
+            "label": "Claude Code",
+            "config_file": ".mcp.json（项目级）或 ~/.claude.json（用户级）",
+            "cli_command": claude_cmd,
+            "config": {
+                "mcpServers": {
+                    server_name: {
+                        "type": "http",
+                        "url": mcp_url,
+                        "headers": {"Authorization": auth_header},
+                    }
+                }
+            },
+        },
+        "cursor": {
+            "label": "Cursor",
+            "config_file": "~/.cursor/mcp.json（全局）或 .cursor/mcp.json（项目级）",
+            "config": {
+                "mcpServers": {
+                    server_name: {
+                        "url": mcp_url,
+                        "headers": {"Authorization": auth_header},
+                    }
+                }
+            },
+        },
+        "generic": {
+            "label": "通用 MCP (Streamable HTTP)",
+            "config_file": "通用 MCP Streamable HTTP 客户端配置文件",
+            "config": {
+                "mcpServers": {
+                    server_name: {
+                        "transport": "streamable-http",
+                        "url": mcp_url,
+                        "headers": {"Authorization": auth_header},
+                    }
+                }
+            },
+            "curl_check": curl_check,
+        },
+    }
+
+
+def cmd_mcp_config(args: argparse.Namespace) -> int:
+    if args.mask and args.include_token:
+        raise CliError(
+            "不能同时使用 --mask 和 --include-token/--raw。",
+            hints=["请只保留其中一个选项。"],
+            code="invalid_args",
+        )
+    client = _normalize_mcp_client(args.client)
+    server_name = _validate_mcp_server_name(args.name)
+    install_dir = resolve_dir(args.dir)
+    port = effective_port(install_dir, args.port)
+    key = read_api_key(install_dir)
+    key_path = os.path.join(install_dir, "api-key.txt")
+    http_url = "http://127.0.0.1:%d" % port
+    mcp_url = http_url + "/mcp"
+    if JSON_MODE:
+        include_token = bool(args.include_token)
+    else:
+        include_token = not bool(args.mask)
+    token_value = key if include_token else "<PAIHUO_API_KEY>"
+    all_clients = build_mcp_client_configs(server_name, mcp_url, key_path, token_value, include_token)
+    selected_clients = all_clients if client == "all" else {client: all_clients[client]}
+
+    if JSON_MODE:
+        payload: Dict[str, object] = {
+            "ok": True,
+            "command": "mcp-config",
+            "exit_code": EXIT_OK,
+            "install_dir": install_dir,
+            "port": port,
+            "http_url": http_url,
+            "mcp_url": mcp_url,
+            "key_path": key_path,
+            "key_masked": mask_key(key),
+            "token_included": include_token,
+            "server_name": server_name,
+            "client": client,
+            "clients": selected_clients,
+        }
+        if client != "all":
+            payload["config"] = selected_clients[client]["config"]
+        emit_json(payload)
+        return EXIT_OK
+
+    for idx, (_key_name, spec) in enumerate(selected_clients.items()):
+        if idx > 0:
+            say("")
+        say("=== %s ===" % spec["label"])
+        say("配置文件：%s" % spec["config_file"])
+        if spec.get("cli_command"):
+            say("一键命令：%s" % spec["cli_command"])
+        say(json.dumps(spec["config"], ensure_ascii=False, indent=2))
+        if spec.get("curl_check"):
+            say("连通检查：%s" % spec["curl_check"])
+    if include_token:
+        err_say("[!] 以上配置包含本机 Bearer Token，请勿提交到 Git 或公开分享；加 --mask 可输出占位符。")
+    return EXIT_OK
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
@@ -2576,10 +3515,111 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 
 
 def cmd_check_plugin(args: argparse.Namespace) -> int:
+    global JSON_MODE
     install_dir = resolve_dir(args.dir)
     _require_paihuo_py(install_dir)
+    raw_args = list(args.plugin_args)
+    forwarded: List[str] = []
+    positionals = 0
+    expect_value = False
+    after_double_dash = False
+    wants_help = bool(getattr(args, "help", False))
+    for item in raw_args:
+        if expect_value:
+            forwarded.append(item)
+            expect_value = False
+            continue
+        if after_double_dash:
+            positionals += 1
+            if positionals > 1:
+                raise CliError(
+                    "插件检查只能指定一个目录参数。",
+                    hints=["用法：paihuo check-plugin <目录> [--target <目标>] [--prompt <文本>] [--json]"],
+                    code="invalid_args",
+                )
+            forwarded.append(item)
+            continue
+        if item == "--":
+            after_double_dash = True
+            forwarded.append(item)
+            continue
+        if item == "--json":
+            JSON_MODE = True
+            continue
+        if item == "--verbose":
+            continue
+        if item in ("-h", "--help"):
+            wants_help = True
+            continue
+        if item in ("--target", "--prompt"):
+            forwarded.append(item)
+            expect_value = True
+            continue
+        if item.startswith(("--target=", "--prompt=")):
+            forwarded.append(item)
+            continue
+        if item.startswith("-"):
+            raise CliError(
+                "不支持的插件检查选项：%s" % item,
+                hints=["用法：paihuo check-plugin <目录> [--target <目标>] [--prompt <文本>] [--json]"],
+                code="invalid_args",
+            )
+        positionals += 1
+        if positionals > 1:
+            raise CliError(
+                "插件检查只能指定一个目录参数。",
+                hints=["用法：paihuo check-plugin <目录> [--target <目标>] [--prompt <文本>] [--json]"],
+                code="invalid_args",
+            )
+        forwarded.append(item)
+    if wants_help:
+        if JSON_MODE:
+            emit_json({"ok": True, "command": "check-plugin", "exit_code": EXIT_OK, "usage": HELP_TEXT.rstrip()})
+        else:
+            say(HELP_TEXT.rstrip())
+        return EXIT_OK
+    if expect_value:
+        raise CliError(
+            "选项 %s 缺少参数值。" % forwarded[-1],
+            hints=["用法：paihuo check-plugin <目录> [--target <目标>] [--prompt <文本>] [--json]"],
+            code="invalid_args",
+        )
+    if positionals == 0:
+        raise CliError(
+            "请指定插件目录路径，例如：paihuo check-plugin examples/plugin-echo。",
+            hints=["用法：paihuo check-plugin <目录> [--target <目标>] [--prompt <文本>]"],
+            code="invalid_args",
+        )
     python_bin = default_python_bin()
-    cmd = [python_bin, os.path.join(install_dir, "paihuo.py"), "--check-plugin"] + list(args.plugin_args)
+    cmd = [python_bin, os.path.join(install_dir, "paihuo.py"), "--check-plugin"] + forwarded
+    if JSON_MODE:
+        done = subprocess.run(cmd, cwd=install_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        stdout_lines = done.stdout.splitlines()
+        stderr_lines = done.stderr.splitlines()
+        failures = [line for line in stdout_lines if line.startswith("FAIL")]
+        if done.returncode == 0:
+            rc = EXIT_OK
+        elif done.returncode == 2 or any(line.startswith("usage: paihuo.py") for line in stderr_lines):
+            rc = EXIT_USAGE
+        else:
+            rc = EXIT_ERROR
+        payload: Dict[str, object] = {
+            "ok": rc == EXIT_OK,
+            "command": "check-plugin",
+            "exit_code": rc,
+            "install_dir": install_dir,
+            "args": forwarded,
+            "passed": rc == EXIT_OK,
+            "failures": failures,
+            "stdout_lines": stdout_lines,
+            "stderr_lines": stderr_lines,
+        }
+        if rc != EXIT_OK:
+            payload["code"] = "invalid_args" if rc == EXIT_USAGE else "plugin_check_failed"
+            payload["message"] = failures[0] if failures else (stderr_lines[0] if stderr_lines else "插件自查未通过。")
+            payload["hints"] = ["请根据 failures 或 stdout_lines 修正插件清单与程序后重试。"]
+        emit_json(payload)
+        return rc
     done = subprocess.run(cmd, cwd=install_dir)
     return done.returncode
 
@@ -2592,11 +3632,42 @@ def cmd_serve(args: argparse.Namespace) -> int:
     env = dict(os.environ)
     env["PAIHUO_PORT"] = str(port)
     env["PATH"] = build_service_path()
+    cmd = [python_bin, os.path.join(install_dir, "paihuo.py")]
+    if JSON_MODE:
+        done = subprocess.run(cmd, cwd=install_dir, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if done.returncode == 0:
+            emit_json(
+                {
+                    "ok": True,
+                    "command": "serve",
+                    "exit_code": EXIT_OK,
+                    "status": "stopped",
+                    "install_dir": install_dir,
+                    "port": port,
+                }
+            )
+            return EXIT_OK
+        extra_lines = done.stderr.splitlines() or ["paihuo exited with code %d" % done.returncode]
+        reason, hints, tail = diagnose_stderr(install_dir, port, extra_lines=extra_lines)
+        emit_json(
+            {
+                "ok": False,
+                "command": "serve",
+                "exit_code": EXIT_ERROR,
+                "code": "serve_failed",
+                "message": reason,
+                "hints": hints,
+                "stderr_tail": tail[-10:],
+                "install_dir": install_dir,
+                "port": port,
+            }
+        )
+        return EXIT_ERROR
     try:
-        done = subprocess.run([python_bin, os.path.join(install_dir, "paihuo.py")], cwd=install_dir, env=env)
+        done = subprocess.run(cmd, cwd=install_dir, env=env)
         return done.returncode
     except KeyboardInterrupt:
-        return 0
+        return EXIT_OK
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2675,6 +3746,26 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(p_doctor)
     p_doctor.set_defaults(func=cmd_doctor)
 
+    p_scan = sub.add_parser("scan", add_help=False, allow_abbrev=False)
+    p_scan.add_argument("--dir")
+    p_scan.add_argument("--port")
+    p_scan.add_argument("--tier", default="all")
+    p_scan.add_argument("--status", default="all")
+    p_scan.add_argument("-h", "--help", action="store_true")
+    _add_common(p_scan)
+    p_scan.set_defaults(func=cmd_scan)
+
+    p_mcp = sub.add_parser("mcp-config", add_help=False, allow_abbrev=False)
+    p_mcp.add_argument("--dir")
+    p_mcp.add_argument("--port")
+    p_mcp.add_argument("--client", default="all")
+    p_mcp.add_argument("--name", default="paihuo")
+    p_mcp.add_argument("--mask", action="store_true")
+    p_mcp.add_argument("--include-token", "--raw", dest="include_token", action="store_true")
+    p_mcp.add_argument("-h", "--help", action="store_true")
+    _add_common(p_mcp)
+    p_mcp.set_defaults(func=cmd_mcp_config)
+
     p_logs = sub.add_parser("logs", add_help=False, allow_abbrev=False)
     p_logs.add_argument("--dir")
     p_logs.add_argument("-n", "--lines", type=int, default=50)
@@ -2701,6 +3792,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_check = sub.add_parser("check-plugin", add_help=False, allow_abbrev=False)
     p_check.add_argument("--dir")
+    p_check.add_argument("-h", "--help", action="store_true")
+    _add_common(p_check)
     p_check.add_argument("plugin_args", nargs=argparse.REMAINDER)
     p_check.set_defaults(func=cmd_check_plugin)
 
@@ -2708,6 +3801,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--dir")
     p_serve.add_argument("--port")
     p_serve.add_argument("-h", "--help", action="store_true")
+    _add_common(p_serve)
     p_serve.set_defaults(func=cmd_serve)
 
     def _refuse(message: str) -> None:
@@ -2775,6 +3869,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 payload: Dict[str, object] = {
                     "ok": False,
                     "command": cmd_name,
+                    "exit_code": exc.exit_code,
                     "code": exc.code,
                     "message": exc.message,
                     "detail": exc.detail,
@@ -2785,13 +3880,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 emit_json(payload)
             else:
                 err_say(format_cli_error(exc))
-            return 1
+            return exc.exit_code
         except KeyboardInterrupt:
             if JSON_MODE:
-                emit_json({"ok": False, "command": cmd_name, "code": "cancelled", "message": "操作已取消。", "hints": []})
+                emit_json(
+                    {
+                        "ok": False,
+                        "command": cmd_name,
+                        "exit_code": EXIT_CANCELLED,
+                        "code": "cancelled",
+                        "message": "操作已取消。",
+                        "hints": [],
+                    }
+                )
             else:
                 err_say("操作已取消。")
-            return 130
+            return EXIT_CANCELLED
         except Exception as exc:
             if verbose:
                 raise
@@ -2800,6 +3904,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     {
                         "ok": False,
                         "command": cmd_name,
+                        "exit_code": EXIT_ERROR,
                         "code": "unexpected_error",
                         "message": str(exc),
                         "hints": ["运行 paihuo doctor --json 排查；如需堆栈请加 --verbose。"],
@@ -2808,7 +3913,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             else:
                 err_say("[失败] 发生未预期错误：%s" % exc)
                 err_say("建议：运行 paihuo doctor 排查；如需完整堆栈请加 --verbose。")
-            return 1
+            return EXIT_ERROR
     finally:
         JSON_MODE = prev_json_mode
 

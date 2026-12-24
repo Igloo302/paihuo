@@ -15,6 +15,7 @@ import uuid
 
 os.environ.pop("PAIHUO_PORT", None)  # Tests pick their own port.
 os.environ.pop("PAIHUO_FOLDERS", None)  # And their own folders.
+os.environ.pop("PAIHUO_EXPERIMENTAL", None)  # Default experimental policy.
 # And they never reach the real Grok Bot, Chrome or Doubao Work.
 os.environ.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
 os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")

@@ -13,11 +13,12 @@ Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977
    `curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash -s -- --json`
    Optional flags: `--port <PORT>`, `--no-service`, `--no-path-edit`, `--from <local-path>`.
    If `in_path` is `false`, invoke `bin_path` directly (usually `~/.local/bin/paihuo`).
-3. **Verify health & targets**:
-   `<bin_path> doctor --json`
-   Key JSON fields: `ok`, `code`, `http_url`, `mcp_url`, `key_path`, `bin_path`, `in_path`, `target_ids`, `island`, `hints`.
+3. **Verify health & scan targets**:
+   `<bin_path> doctor --json` (or `<bin_path> scan --json` for readiness: `ready` / `needs_login` / `not_installed` + fix hints)
+   Key JSON fields: `ok`, `exit_code`, `code`, `http_url`, `mcp_url`, `key_path`, `bin_path`, `in_path`, `target_ids`, `targets_by_tier` (`status`/`doctor`), `island`, `hints`. Exit codes: `0` OK, `1` operational/check error, `2` invalid args, `130` cancelled.
    Note: `island: "missing"` or `"not_running"` does not block other targets (if `not_running`, ask the user to open Vibe Island). If `target_ids` is empty while `targets` has counts, wait briefly and re-check; do not reinstall.
 4. **Connect an MCP client** (Streamable HTTP, JSON-RPC 2.0):
+   - Generate snippet: `<bin_path> mcp-config --client claude-code --json` (safe template by default; `--client cursor` / `generic` / `all`)
    - URL: `<mcp_url>` (default `http://127.0.0.1:8977/mcp`)
    - Header: `Authorization: Bearer <contents of key_path>` (never put key in URL query)
    - Core dispatch tools: `targets` -> `start(target, text, folder?, report=true)` -> `wait(sid|run)` -> `show(sid, extract="result")` (17 tools total for 1:1 HTTP parity).
