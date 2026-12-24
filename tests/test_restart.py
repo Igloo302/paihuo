@@ -22,13 +22,13 @@ class RestartTest(unittest.TestCase):
         write_state_dir(self.dir)
         self.port = free_port()
 
-    def boot(self):
+    def boot(self, sigint="default_int_handler"):
         code = (
             # nohup and a shell with "&" start the tests with these ignored.
             "import signal; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
-            "signal.signal(signal.SIGINT, signal.default_int_handler); "
+            "signal.signal(signal.SIGINT, signal.%s); "
             "import paihuo; paihuo.PORT = %d; paihuo.WAIT_POLL_SEC = 0.05; "
-            "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % self.port
+            "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % (sigint, self.port)
         )
         proc = subprocess.Popen(
             [sys.executable, "-c", code],

@@ -108,6 +108,31 @@ class UnitHelpersTest(unittest.TestCase):
         self.assertIsNotNone(tools["npx"])
         self.assertIsNotNone(tools["island"])
 
+    def test_a_missing_or_bad_example_only_means_no_new_entries(self):
+        fake_bin = os.path.join(self.tmp, "tools")
+        _create_fake_cli(fake_bin, "claude")
+        path = os.path.join(self.tmp, "example.json")
+        good = {"name": "claude", "cmd": "claude"}
+        with mock.patch("paihuo_cli.CLI_EXAMPLE_PATH", path):
+            for text, names in (
+                (None, []),
+                ("{", []),
+                (json.dumps(["x", {"name": "x"}, {"cmd": "claude"}, good]), ["claude"]),
+            ):
+                if text is not None:
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(text)
+                tools = paihuo_cli.detect_local_tools(search_path=fake_bin, home=self.tmp)
+                self.assertEqual([item["name"] for item in tools["clis"]], names)
+                self.assertEqual(bool(tools["examples_error"]), not names)
+                with mock.patch.object(paihuo_cli, "detect_local_tools", lambda: tools):
+                    said = io.StringIO()
+                    with contextlib.redirect_stdout(said):
+                        paihuo_cli.main(["doctor", "--dir", self.tmp, "--port", "1"])
+                # The programs may well be there: nobody could look for them.
+                self.assertEqual("示例配置不可用" in said.getvalue(), not names)
+                self.assertNotIn("未检测到 claude", said.getvalue())
+
     def test_init_config_creates_preserves_and_refreshes(self):
         install_dir = os.path.join(self.tmp, "app")
         os.makedirs(os.path.join(install_dir, "examples"))
@@ -131,13 +156,15 @@ class UnitHelpersTest(unittest.TestCase):
         self.assertEqual([item["name"] for item in acp], ["mock"])
         with open(os.path.join(install_dir, "cli-targets.json"), encoding="utf-8") as fh:
             clis = json.load(fh)
-        self.assertEqual([item["name"] for item in clis], ["claude"])
+        # Complete, with the fields that let it go on with a conversation.
+        self.assertEqual(clis, [item for item in self.examples() if item["name"] == "claude"])
+        self.assertIn("resume", clis[0])
         for empty_name in ("a2a-targets.json", "nodes.json", "plugins.json"):
             with open(os.path.join(install_dir, empty_name), encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh), [])
 
-        # Customize cli-targets.json and install another CLI.
-        clis[0]["args"] = ["-p", "--custom", "{prompt}"]
+        # Customize cli-targets.json (an entry from before "resume") and install another CLI.
+        clis = [{"name": "claude", "cmd": "claude", "args": ["-p", "--custom", "{prompt}"], "extract": "last-line"}]
         with open(os.path.join(install_dir, "cli-targets.json"), "w", encoding="utf-8") as fh:
             json.dump(clis, fh)
         _create_fake_cli(fake_bin, "grok")
@@ -158,7 +185,11 @@ class UnitHelpersTest(unittest.TestCase):
         with open(os.path.join(install_dir, "cli-targets.json"), encoding="utf-8") as fh:
             refreshed = json.load(fh)
         self.assertEqual([item["name"] for item in refreshed], ["claude", "grok"])
-        self.assertEqual(refreshed[0]["args"], ["-p", "--custom", "{prompt}"])
+        self.assertEqual(refreshed[0], clis[0])
+
+    def examples(self):
+        with open(os.path.join(ROOT, "cli-targets.example.json"), encoding="utf-8") as fh:
+            return json.load(fh)
 
     def test_init_config_reports_broken_json_and_empty_key(self):
         install_dir = os.path.join(self.tmp, "bad")

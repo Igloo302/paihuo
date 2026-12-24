@@ -40,12 +40,8 @@ CONFIG_FILES = (
     "plugins.json",
 )
 
-CLI_CANDIDATES = (
-    {"name": "claude", "cmd": "claude", "args": ["-p", "{prompt}"], "extract": "last-line"},
-    {"name": "codex", "cmd": "codex", "args": ["exec", "{prompt}"], "extract": "last-line"},
-    {"name": "grok", "cmd": "grok", "args": ["-p", "{prompt}"], "extract": "last-line"},
-    {"name": "opencode", "cmd": "opencode", "args": ["run", "{prompt}"], "extract": "last-line"},
-)
+# The entries for the CLIs that init looks for. They lie next to this file.
+CLI_EXAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli-targets.example.json")
 
 WRAPPER_MARKER = "# paihuo-cli-wrapper"
 
@@ -239,24 +235,27 @@ def build_service_path(current_path: Optional[str] = None, home: Optional[str] =
 def detect_local_tools(search_path: Optional[str] = None, home: Optional[str] = None) -> Dict[str, object]:
     base_home = home or default_home()
     path_value = build_service_path(current_path=search_path, home=base_home)
+    examples_error = ""
+    try:
+        examples = validate_json_list_file(CLI_EXAMPLE_PATH)
+    except CliError as exc:
+        # It is only needed to add entries. The rest must go on working.
+        err_say("[!] 示例配置不可用，不会添加新的 CLI 目标：%s" % exc.message)
+        examples_error = exc.message
+        examples = []
     clis: List[Dict[str, object]] = []
-    for item in CLI_CANDIDATES:
-        found = shutil.which(str(item["cmd"]), path=path_value)
+    for item in examples:
+        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("name", "cmd")):
+            continue
+        found = shutil.which(item["cmd"], path=path_value)
         if found:
-            clis.append(
-                {
-                    "name": item["name"],
-                    "cmd": item["cmd"],
-                    "args": list(item["args"]),
-                    "extract": item["extract"],
-                    "path": found,
-                }
-            )
+            clis.append(dict(item, path=found))
     npx_path = shutil.which("npx", path=path_value)
     island_path = os.path.join(base_home, ".vibe-island", "bin", "island")
     island_found = island_path if os.path.exists(island_path) else None
     return {
         "clis": clis,
+        "examples_error": examples_error,
         "npx": npx_path,
         "island": island_found,
         "search_path": path_value,
@@ -705,12 +704,7 @@ def init_config(
             created_files.append("acp-targets.json")
 
         cli_entries = [
-            {
-                "name": item["name"],
-                "cmd": item["cmd"],
-                "args": item["args"],
-                "extract": item["extract"],
-            }
+            {key: value for key, value in item.items() if key != "path"}
             for item in tools["clis"]  # type: ignore[union-attr]
         ]
         cli_path = os.path.join(install_dir, "cli-targets.json")
@@ -2344,6 +2338,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     cli_names = [str(c["name"]) for c in tools["clis"]]  # type: ignore[index]
     if cli_names:
         ok("clis", "本机可用命令行工具：%s" % "、".join(cli_names))
+    elif tools["examples_error"]:
+        warn("clis", "示例配置不可用，没有检查命令行工具：%s" % tools["examples_error"])
     else:
         warn("clis", "未检测到 claude/codex/grok/opencode（不影响 mock 自检；安装后运行 paihuo init --refresh）")
     if tools["npx"]:

@@ -45,7 +45,7 @@ paihuo /targets
 ```bash
 paihuo /start -d @- <<'JSON'
 {"target": "cli:codex", "folder": "~/code/app", "report": true,
- "text": "运行测试，修好失败的用例。只改 src/ 里的文件，不要提交。"}
+ "text": "读一遍 src/ 里的代码，找出没有处理的错误，列出文件和行号。不要改文件。"}
 JSON
 ```
 
@@ -64,7 +64,7 @@ paihuo '/wait?sid=<sid>&timeout=100'
 ```
 
 - `"timed_out": true`：还在做，再执行一次同样的命令。这不是失败，不要重新派
-- `waiting_for_input` 或 `done`：这一轮结束了
+- `waiting_for_input` 或 `done`：这一轮结束了，不等于做成了，要看结论
 - `failed`：没做成
 
 `timeout` 是这次最多等几秒，上限 600。你的命令有时间限制时，要写得更短：限制是 20 秒，就写 `timeout=15`，没等到就再执行一次。
@@ -77,16 +77,18 @@ paihuo '/show?sid=<sid>&extract=result'
 
 `result` 是结论行。以 `FAIL` 开头就是失败，后面是原因：把原因告诉用户，不要自己反复重派。`found` 是 `false` 时没有结论行，去掉 `&extract=result` 看全文。
 
+`cli:` 目标可能只能看、不能改，示例配置里的 `claude` 和 `codex` 就是这样。它问不到人，做不了的步骤会直接跳过，状态照样是 `done`。结论里说缺权限、只读或需要批准时，活没有做成：告诉用户，权限写在 `cli-targets.json` 的 `args` 里，放开之后可以用 `/send` 让它接着做。
+
 把结论原样告诉用户，说明是谁做的。这是对方自己的说法，用户要求确认时，去看实际的文件或测试结果。
 
 ## 其他操作
 
 | 要做什么 | 命令 |
 | --- | --- |
-| 接着说（`cli:` 目标和一部分插件不行，返回 400，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等。先取好上一轮的结论：新的一轮开始后，旧的就查不到了 |
+| 接着说（一部分 `cli:` 目标和插件不行，返回 400，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等。先取好上一轮的结论：新的一轮开始后，旧的就查不到了 |
 | 一次派几个 | 每个 `/start` 都加上同一个 `"run": "<自己取的名字>"`，再用 `paihuo '/wait?run=<名字>&timeout=100'` 一起等 |
 | 看所有的活 | `paihuo /sessions`，结论在 `result`，`mine` 是 `true` 的是经 paihuo 派的 |
-| 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'` |
+| 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'`。`cli:` 会话的回答里有 `note` 时，对话还在，可以接着说；没有就要重新派 |
 
 ## 出错时
 
@@ -95,7 +97,8 @@ paihuo '/show?sid=<sid>&extract=result'
 | 401 `unauthorized` | 密钥不对 | 检查 `PAIHUO_DIR` |
 | 400 `unknown … target` | 没有这个目标 | 用 `/targets` 里的 `id` |
 | 400、403，提到 `folder` | 目录不存在，或不允许使用 | 告诉用户，由用户决定是否放行。不要自己换一个目录 |
-| 409 `… turn in progress` | 上一轮还没做完 | 先 `/wait` |
+| 409 `… turn in progress` | 上一轮还没做完 | 先 `/wait`。已经是 `failed`、再发还是 409 时，同下一行 |
+| 409 `the command still runs …` | paihuo 重启前启动的命令还在跑，它停不了 | 告诉用户，不要重派 |
 | 410 `… session expired` | 会话已经结束 | 重新 `/start`，把前情写进 `text` |
 | 410 `a2a target is gone` | 配置里已经没有这个目标 | 告诉用户 |
 | 429 `… concurrency limit` | 同时做的活太多，做完但没结束的会话也算 | 自己派的、不再接着说的会话，先 `/stop`；还不行就等一个做完再派 |

@@ -2,14 +2,21 @@
   {
     "name": "claude",
     "cmd": "claude",
-    "args": ["-p", "{prompt}"],
+    "args": ["-p", "--permission-mode", "default",
+             "--disallowedTools", "Edit,Write,NotebookEdit,Bash,mcp__*",
+             "{session}", "{prompt}"],
+    "new": ["--session-id", "{id}"],
+    "resume": ["--resume", "{id}"],
     "extract": "last-line"
   },
   {
     "name": "codex",
     "cmd": "codex",
-    "args": ["exec", "{prompt}"],
-    "extract": "last-line"
+    "args": ["exec", "--json", "--sandbox", "read-only", "{session}", "{prompt}"],
+    "resume": ["resume", "{id}"],
+    "session_id": "json-field:thread_id",
+    "extract": "json-field:item.text",
+    "error": "json-field:error.message"
   },
   {
     "name": "grok",

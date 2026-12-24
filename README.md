@@ -1,16 +1,16 @@
 # paihuo
 
-本机 HTTP 桥：把 Vibe Island CLI、ACP agent、headless CLI、A2A agent，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`、`doubao:desktop`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
+本机 HTTP 桥：把 headless CLI、ACP agent、A2A agent、可选的 Vibe Island CLI，以及可选的实验性桌面/网页桥（`grokbot:desktop`、`gemini:web`、`doubao:desktop`）收成一套带 Bearer 密钥的 API，并同时提供原生 MCP（Streamable HTTP）入口。
 
-A local HTTP bridge that exposes the Vibe Island CLI, ACP agents, headless CLIs, A2A agents, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
+A local HTTP bridge that exposes headless CLIs, ACP agents, A2A agents, the optional Vibe Island CLI, and optional experimental desktop/web bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`) behind one Bearer-authenticated API, with a native MCP (Streamable HTTP) endpoint.
 
 ---
 
 ## 是什么 / What it is
 
-**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。Island 目标走 `~/.vibe-island/bin/island`；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；`cli:` 目标把 prompt 填进 argv 后单次拉起本机 CLI；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。别的机器上的 paihuo 也可以接进来，它们的目标写成 `<机器名>/<目标>`，例如 `tokyo/cli:codex`，见下文「多台机器」。别人写的插件可以再加新的目标，写成 `<插件名>:<目标>`，见下文「插件」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
+**中文。** paihuo 在本机 `127.0.0.1:8977` 提供 HTTP API。`cli:` 目标每一轮启动一次本机 CLI，prompt 填进 argv，其中一部分能接着上一轮说，见下文「CLI 配置」；`acp:` 目标走本机 ACP 进程（stdio JSON-RPC）；Island 目标走 `~/.vibe-island/bin/island`，不是必需的，见下文「不用 Vibe Island」；`a2a:` 目标是别的程序用 A2A 协议提供的 agent，可以在本机，也可以在别的机器上，见下文「A2A 目标」。别的机器上的 paihuo 也可以接进来，它们的目标写成 `<机器名>/<目标>`，例如 `tokyo/cli:codex`，见下文「多台机器」。别人写的插件可以再加新的目标，写成 `<插件名>:<目标>`，见下文「插件」。首次启动会在仓库目录生成 `api-key.txt`。反过来，支持 A2A 协议的 agent 也可以直接给 ACP 和 CLI 目标派活，见下文「A2A 入口」。除 `GET /health` 和 A2A 的 Agent Card 外，请求都要带 `Authorization: Bearer <key>`。
 
-**English.** paihuo listens on `127.0.0.1:8977`. Island targets go through `~/.vibe-island/bin/island`. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Targets named `cli:<name>` run a local CLI once, with the prompt inserted into argv. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. The paihuo of another machine can be connected too: its targets are named `<machine>/<target>`, such as `tokyo/cli:codex`; see "Several machines" below. Plugins that others write can add more targets, named `<plugin>:<target>`; see "Plugins" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
+**English.** paihuo listens on `127.0.0.1:8977`. Targets named `cli:<name>` run a local CLI once for every turn, with the prompt inserted into argv; some of them can go on where the last turn ended, see "CLI config" below. Targets named `acp:<name>` spawn a local ACP process over stdio JSON-RPC. Island targets go through `~/.vibe-island/bin/island`; Island is not needed, see "Without Vibe Island" below. Targets named `a2a:<name>` are agents that another program offers over the A2A protocol, on this machine or on another one; see "A2A targets" below. The paihuo of another machine can be connected too: its targets are named `<machine>/<target>`, such as `tokyo/cli:codex`; see "Several machines" below. Plugins that others write can add more targets, named `<plugin>:<target>`; see "Plugins" below. In the other direction, agents that speak A2A can send tasks to ACP and CLI targets directly; see "A2A server" below. The first start writes `api-key.txt` in the repo directory. Every route except `GET /health` and the A2A Agent Cards requires `Authorization: Bearer <key>`.
 
 依赖 / Requirements: macOS 或同类 Unix、Python 3.9 或更新版本（只用标准库 / standard library only）、可选的 Vibe Island CLI、可选的 Node/`npx`（Claude / Codex ACP）、可选的 headless CLI（`claude`、`codex`、`grok`、`opencode`）。
 
@@ -48,13 +48,13 @@ paihuo  (127.0.0.1:8977)
                      doubao-profile/ (optional, Doubao Work dedicated profile)
 ```
 
-`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标是单次进程，输出边运行边写入 `logs/<sid>.md`，registry 只保留结论行。A2A 目标最多同时运行 4 轮，空闲的会话不占名额，也不会被回收。
+`/start` 可带 `run`，之后用 `/wait?run=` 等这一批会话。ACP 会话空闲 15 分钟后回收，最多同时 4 路。CLI 目标每一轮是一个单独的进程，同时最多 4 个；输出边运行边写入 `logs/<sid>.md`，registry 只保留结论。A2A 目标最多同时运行 4 轮，空闲的会话不占名额，也不会被回收。
 
-`/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. A CLI target is a one-shot process: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion line. At most 4 turns of A2A targets run at once; an idle A2A session takes no slot and does not expire.
+`/start` may include `run`; `/wait?run=` then waits for that batch. Idle ACP sessions expire after 15 minutes. At most 4 ACP sessions run at once. Every turn of a CLI target is a process of its own, at most 4 at once: stdout goes to `logs/<sid>.md` while it runs, and the registry keeps only the conclusion. At most 4 turns of A2A targets run at once; an idle A2A session takes no slot and does not expire.
 
-ACP 一轮默认最长 10 分钟，可用目标的 `timeout` 调整；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI / A2A 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。A2A 会话在重启后仍可以 `/send`。
+ACP 一轮默认最长 10 分钟，可用目标的 `timeout` 调整；没有工具在运行时，连续 120 秒没有输出也算失败。paihuo 停止或重启后，没跑完的 ACP / CLI / A2A 会话记为 `failed`；空闲的 ACP 会话记为 `done`，不能再 `/send`。A2A 会话和能接着说的 CLI 会话在重启后仍可以 `/send`，没跑完的那一轮不会自动重来。
 
-An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP, CLI and A2A sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`. A2A sessions still accept `/send` after a restart.
+An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails after 120 seconds without output, unless a tool is running. When paihuo stops or restarts, unfinished ACP, CLI and A2A sessions become `failed`. Idle ACP sessions become `done` and no longer accept `/send`. A2A sessions, and CLI sessions that can go on, still accept `/send` after a restart; an unfinished turn is not repeated by itself.
 
 ---
 
@@ -247,9 +247,9 @@ To let the paihuo of another machine use this one, see "Several machines".
 
 ### 清理旧会话（可选 / optional）
 
-默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、`grokbot:desktop` 和 `gemini:web` 的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
+默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、能接着说的 CLI 目标、`grokbot:desktop` 和 `gemini:web` 的会话只要没有在运行，就算已结束，虽然还可以 `/send`。
 
-By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, `grokbot:desktop` or `gemini:web` counts as over whenever no turn is running, although it could still take a `/send`.
+By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, of a CLI target that can go on, of `grokbot:desktop` or of `gemini:web` counts as over whenever no turn is running, although it could still take a `/send`.
 
 ```bash
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py
@@ -299,13 +299,13 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `run=` `&timeout=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。`run` 可以同时包含本机和各节点的会话。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. A `run` may have sessions of this machine and of nodes. Every session comes with its duration and exit code, see below |
 | GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web` + `doubao:desktop`（后三个只在本机能用时列出，见「实验性桥接目标」）+ `<plugin>:<target>`（见「插件」），之后是各节点的 `<node>/<target>` / the last three before the plugins only if this computer can run them, see "Experimental bridge targets"; for `<plugin>:<target>`, see "Plugins"; then `<node>/<target>` of each node |
-| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP 和 A2A 会话只含最近一轮的文字回复。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP and A2A sessions hold only the text of the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
+| GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP、CLI 和 A2A 会话只含最近一轮。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；能接着说、又输出 JSON 的 CLI 目标只给其中的文字，见「CLI 配置」；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP, CLI and A2A sessions hold only the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For a CLI target that can go on and writes JSON, only the words in it are shown, see "CLI config". A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
 | POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 和 `doubao:desktop` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` and `doubao:desktop` ignore `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。CLI 和 `doubao:desktop` 会话返回 400（第一版仅新任务一问一答），声明了只做一轮的插件也是，其他都支持。已归档的 `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. CLI and `doubao:desktop` sessions return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An archived `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。没有写 `resume` 的 CLI 目标（见「CLI 配置」）和 `doubao:desktop` 的会话返回 400（仅一问一答），声明了只做一轮的插件也是，其他都支持。已归档的 CLI / `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. Sessions of a CLI target without `resume` (see "CLI config") and of `doubao:desktop` return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An archived CLI, `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
 | POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
-| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` / `doubao:desktop` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop`, `gemini:web` and `doubao:desktop` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. The session becomes `done`, a failed one stays `failed` |
+| POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` / `doubao:desktop` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。CLI 会话的对话保留时，回答里有 `note`，之后可以接着 `/send`；命令是 paihuo 重启前启动的、停不了时，返回 409。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop`, `gemini:web` and `doubao:desktop` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. If the conversation of a CLI session stays, the answer has a `note`, and `/send` goes on with it; it is 409 if the command was started before paihuo restarted and cannot be stopped. The session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）返回 400 / local sessions return 400 |
 | POST | `/mcp` | 原生 MCP（Streamable HTTP，JSON-RPC 2.0）入口；`GET /mcp` 返回 405（`Allow: POST, DELETE`），`DELETE /mcp` 返回 204 / native MCP Streamable HTTP (JSON-RPC 2.0) endpoint; `GET /mcp` returns 405 (`Allow: POST, DELETE`), `DELETE /mcp` returns 204 |
 | — | `sid=<node>/<sid>` | `/wait`、`/show`、`/send`、`/stop`、`/archive`、`/resume`、`/restart` 由那台机器回答，见「多台机器」 / `/wait`, `/show`, `/send`, `/stop`, `/archive`, `/resume` and `/restart` are answered by that machine, see "Several machines" |
@@ -583,8 +583,8 @@ Messages with the same `contextId` belong to one conversation, and each message 
 
 - ACP agent 记得前面的内容。会话已经结束时（闲置 15 分钟、超时、被取消、让出名额、agent 进程已退出，或 paihuo 重启过），paihuo 会另开一个，并在 `metadata.paihuo.note` 里说明它不记得之前的任务。
 - An ACP agent remembers what came before. If its session is over (idle for 15 minutes, timed out, canceled, its slot given up, the agent process gone, or paihuo restarted), paihuo starts a new one and says in `metadata.paihuo.note` that it does not remember the earlier tasks.
-- CLI 目标每次都重新开始，不记得前面的内容。
-- A CLI target starts afresh each time and remembers nothing.
+- 写了 `resume` 的 CLI 目标也记得，闲置、被取消或 paihuo 重启之后都能接着说；不能接着说时（例如已归档），同样另开一个并加上说明。任务失败、原因是 `No conversation found` 之类的话时，是 agent 自己没有这段对话了，换一个 `contextId`。没有写的每次都重新开始，不记得前面的内容。
+- A CLI target with `resume` remembers too, also after a long pause, a canceled task or a restart of paihuo. If it cannot go on (the session is archived, for example), paihuo starts a new one with the same note. If a task fails with words like `No conversation found`, the agent itself no longer has the conversation: use another `contextId`. A CLI target without `resume` starts afresh each time and remembers nothing.
 - 同一段对话一次只能有一个任务；还在运行时发来的消息会被拒绝（`-32004`）。
 - A conversation has one task at a time. A message that comes while one is running is refused (`-32004`).
 
@@ -649,13 +649,17 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line` 或 `json-field:<path>`），以及可选的 `timeout`（整个任务的秒数上限，取值规则同 ACP）。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论行。CLI 会话不能 `/send`。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line` or `json-field:<path>`), and an optional `timeout` (the limit for the whole job, with the same values as for ACP). Start with `target` set to `cli:claude`, `cli:codex`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion. CLI sessions cannot `/send`.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
 
-运行中就能用 `/show` 查看已写出的输出，超时或 `/stop` 之后也会保留。命令自己缓冲输出或只在最后打印时，中途看不到内容；`codex exec` 就是这样，它的进度写在 `logs/<sid>.stderr.log`。日志文件打不开时，命令不会启动，会话记为 `failed`。
+`cmd` 和 `args` 里的路径，规则同 ACP：带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.sh` 等结尾的值，相对于 `paihuo.py` 所在目录解析。带 `{prompt}` 的，和 `Bash(./test.sh)`、`Edit(src/**)` 这样的权限规则除外，它们原样传给命令。
 
-`/show` returns what has been written so far while the command runs, and the output is kept after a timeout or `/stop`. A command that buffers its output, or prints only at the end, shows nothing until then. `codex exec` is one of these; its progress is in `logs/<sid>.stderr.log`. If a log file cannot be opened, the command is not started and the session becomes `failed`.
+Paths in `cmd` and `args` follow the rule of ACP: a value that contains `/`, starts with `.` or `~`, or ends in `.py`, `.sh` and so on resolves against the directory that contains `paihuo.py`. A value with `{prompt}`, and a permission rule such as `Bash(./test.sh)` or `Edit(src/**)`, is passed on unchanged.
+
+运行中就能用 `/show` 查看已写出的输出，超时或 `/stop` 之后也会保留。命令自己缓冲输出或只在最后打印时，中途看不到内容；不带 `--json` 的 `codex exec` 就是这样，它的进度写在 `logs/<sid>.stderr.log`。日志文件打不开时，命令不会启动，会话记为 `failed`。
+
+`/show` returns what has been written so far while the command runs, and the output is kept after a timeout or `/stop`. A command that buffers its output, or prints only at the end, shows nothing until then. `codex exec` without `--json` is one of these; its progress is in `logs/<sid>.stderr.log`. If a log file cannot be opened, the command is not started and the session becomes `failed`.
 
 命令退出后，paihuo 最多再等 1 秒，让它的子进程写完最后几行，然后结束会话。留在后台的子进程不会被结束，之后的输出仍可能写进日志，但不会改变结论。
 
@@ -665,9 +669,9 @@ prompt 以 `-` 开头、又放在参数最前面时，paihuo 会在前面补一�
 
 If a prompt begins with `-` and comes first in its argument, paihuo puts a space in front so the CLI does not read it as an option. Arguments such as `--prompt={prompt}` stay as they are.
 
-退出码不为 0 时，结果一定以 `FAIL` 开头。结论本身以 `FAIL` 开头就保留，否则记为 `FAIL exit <退出码>: <原因>`：原因取提取出的结论，没有结论就取 stderr 最后一个非空行，都没有就只写退出码。结果是一行，最多 300 字符。命令无法启动时记为 `FAIL cannot start: <系统错误>`。
+退出码不为 0 时，结果一定以 `FAIL` 开头。结论本身以 `FAIL` 开头就保留，否则记为 `FAIL exit <退出码>: <原因>`：原因先取 `error` 指定的字段（没有写 `error` 就跳过），再取提取出的结论，没有结论就取 stderr 最后一个非空行，都没有就只写退出码。结果是一行，最多 300 字符。命令无法启动时记为 `FAIL cannot start: <系统错误>`。
 
-If the exit code is not 0, the result always begins with `FAIL`. A conclusion that already begins with `FAIL` is kept. Otherwise the result is `FAIL exit <code>: <reason>`, where the reason is the extracted conclusion, else the last non-empty stderr line; with neither, only the code is given. It is one line of at most 300 characters. A command that cannot be started gives `FAIL cannot start: <system error>`.
+If the exit code is not 0, the result always begins with `FAIL`. A conclusion that already begins with `FAIL` is kept. Otherwise the result is `FAIL exit <code>: <reason>`, where the reason is the field named by `error` if the entry has it, else the extracted conclusion, else the last non-empty stderr line; with none of these, only the code is given. It is one line of at most 300 characters. A command that cannot be started gives `FAIL cannot start: <system error>`.
 
 ### 支持的 CLI / Supported CLIs
 
@@ -677,14 +681,158 @@ These are in the example config. The commands come from each tool's `--help`. In
 
 | `target` | 命令 / Command | 说明 / Notes |
 | --- | --- | --- |
-| `cli:claude` | `claude -p` | 等同 `--print` / same as `--print` |
-| `cli:codex` | `codex exec` | 只在最后打印结论，进度在 stderr 日志 / prints only at the end; progress is in the stderr log |
+| `cli:claude` | `claude -p` | 能接着说，只读，见下文「能做什么，怎么放开」；`-p` 等同 `--print` / can go on, only reads, see "What it may do" below; `-p` is the same as `--print` |
+| `cli:codex` | `codex exec --json` | 能接着说，只读。`folder` 不在 Git 仓库里时它拒绝运行，在 `exec` 后面加 `--skip-git-repo-check` 才放行。不写 `folder` 也会这样：快速安装的 `workspace/` 不在仓库里 / can go on, only reads. It refuses to run if `folder` is not in a Git repository; `--skip-git-repo-check` after `exec` allows it. The same happens without `folder`: the `workspace/` of the quick install is not in a repository |
 | `cli:grok` | `grok -p` | 等同 `--single` / same as `--single` |
 | `cli:opencode` | `opencode run` | 不登录时用它自带的免费模型。默认不询问就改文件、跑命令 / uses its own free model without a login. By default it edits files and runs commands without asking |
 
 其他 CLI 只要能单次运行、把结果打印到 stdout，就可以照样加进 `cli-targets.json`。
 
 Any other CLI that can run once and print its answer to stdout can be added to `cli-targets.json` in the same way.
+
+### 接着说 / Going on with a conversation
+
+写了 `resume` 的目标记得前面的对话。每次 `/send`，paihuo 都用 agent 自己给这段对话的编号再启动一次命令，由 agent 从自己的存档里读回前面的内容；`sid` 不变。示例里的 `claude` 和 `codex` 就是这样：
+
+A target with `resume` remembers the conversation. For every `/send`, paihuo starts the command again with the id that the agent itself has for this conversation, and the agent reads what came before from its own store. The `sid` stays the same. `claude` and `codex` in the example work like this:
+
+```json
+[
+  {"name": "claude", "cmd": "claude",
+   "args": ["-p", "--permission-mode", "default",
+            "--disallowedTools", "Edit,Write,NotebookEdit,Bash,mcp__*",
+            "{session}", "{prompt}"],
+   "new": ["--session-id", "{id}"], "resume": ["--resume", "{id}"],
+   "extract": "last-line"},
+  {"name": "codex", "cmd": "codex",
+   "args": ["exec", "--json", "--sandbox", "read-only", "{session}", "{prompt}"],
+   "resume": ["resume", "{id}"], "session_id": "json-field:thread_id",
+   "extract": "json-field:item.text", "error": "json-field:error.message"}
+]
+```
+
+| 字段 / Field | 含义 / Meaning |
+| --- | --- |
+| `{session}` | `args` 里单独的一项，正好出现一次。第一轮换成 `new`，以后每一轮换成 `resume` / one whole item of `args`, exactly once. `new` takes its place in the first turn, `resume` in every later one |
+| `resume` | 以后各轮的参数，其中要有 `{id}` / the arguments for every later turn, with `{id}` in them |
+| `new` | 第一轮的参数，可以不写 / the arguments for the first turn; may be left out |
+| `session_id` | `json-field:<path>`：输出里的哪个字段是编号。`new` 里有 `{id}` 时编号由 paihuo 生成，就不写它；没有时必须写 / `json-field:<path>`: the field of the output that has the id. If `new` has `{id}`, paihuo makes the id: then leave this out. Otherwise it is needed |
+| `error` | 可选，`json-field:<path>`：退出码不为 0 时，哪个字段是原因 / optional, `json-field:<path>`: the field that has the reason when the exit code is not 0 |
+
+写得不对的一项会被跳过，不出现在 `/targets` 里。没有 `resume` 时，另外四个不起作用，会话不能 `/send`。
+
+An entry that breaks these rules is skipped and does not appear in `/targets`. Without `resume` the other four mean nothing, and its sessions cannot `/send`.
+
+- 停止、超时、失败，或 paihuo 重启之后，都可以接着 `/send`。归档之后不行，第一轮的命令没能启动、或还没报出编号就结束的也不行，返回 410。
+- `/send` works after a stop, a timeout, a failure or a restart of paihuo. It is 410 after `/archive`, or if the command of the first turn could not start or ended before it said its id.
+- 编号由 paihuo 生成时（`claude`），paihuo 不知道 agent 有没有存下对话。第一轮很早就结束了（例如参数写错，或马上被停止），或者对话已经被 agent 删掉时，`/send` 照样返回 200，但这一轮会失败，原因是 agent 自己的话，例如 `No conversation found`。这时要重新 `/start`。Claude Code 默认在 30 天后删除对话，由它设置里的 `cleanupPeriodDays` 决定。
+- If paihuo makes the id (`claude`), it does not know whether the agent has stored the conversation. If the first turn ended very early (a wrong argument, or stopped at once), or the agent has deleted the conversation since, `/send` is still 200, but the turn fails with the agent's own words, such as `No conversation found`. Then use `/start` again. Claude Code deletes conversations after 30 days, unless `cleanupPeriodDays` in its settings says otherwise.
+- 每一轮都按现在的 `cli-targets.json` 运行，其余参数和第一轮相同。改了参数，下一轮就生效；目标删掉了或没有 `resume` 了，返回 400。目录也重新检查：不在了返回 400，不再允许返回 403。
+- Every turn runs with `cli-targets.json` as it is now, and with the same other arguments as the first turn. A change counts from the next turn on. If the target or its `resume` is gone, the answer is 400. The folder is checked again too: 400 if it is gone, 403 if it is no longer allowed.
+- `/show` 只有最近一轮。`extract` 是 `json-field:` 时，它按顺序给出每个 JSON 行里这个字段的文字；还没有时，运行中是空的，结束后给原始输出。`logs/<sid>.md` 里一直是原始的 JSON 行。
+- `/show` has only the latest turn. If `extract` is a `json-field:`, it gives the text of this field from every JSON line, in order. If no line has it, the text is empty while the command runs, and the raw output once it is over. `logs/<sid>.md` always holds the raw JSON lines.
+- `/stop` 和超时先发 SIGINT，和按 Ctrl-C 一样，让 agent 存好对话、结束它自己启动的命令；3 秒后还没退出，才用 SIGTERM/SIGKILL。对话会保留，`/stop` 的回答里有 `"note": "the conversation stays: send continues it"`。要彻底结束，用 `/archive`。
+- `/stop` and a timeout send SIGINT first, as Ctrl-C does, so that the agent can save the conversation and end the commands it started itself. If it is still there after 3 seconds, SIGTERM/SIGKILL follow. The conversation stays, and the answer of `/stop` has `"note": "the conversation stays: send continues it"`. To end it for good, use `/archive`.
+- 同一个会话一次只跑一轮，还在跑时返回 409。paihuo 崩溃时，它启动的命令可能还在运行：结束之前 `/send` 也返回 409。`/stop` 停不了它，同样返回 409；`/archive` 只把会话隐藏起来，并在 `note` 里说明。要等它做完，或自己结束那个进程。
+- A session runs one turn at a time; while one runs, the answer is 409. If paihuo crashes, the command it started may go on. Until that ends, `/send` is 409 as well. `/stop` cannot end it and is 409 too; `/archive` only hides the session and says so in `note`. Wait for the command, or end the process yourself.
+- 对话存在 agent 自己的目录里。`/archive` 和 `PAIHUO_KEEP_DAYS` 都不会删除它。
+- The conversation is stored by the agent, in its own folder. Neither `/archive` nor `PAIHUO_KEEP_DAYS` deletes it there.
+
+### 给旧条目加上记忆 / Give an old entry memory
+
+升级和 `paihuo init --refresh` 都不会改动已有的条目。以前装的 `claude` 和 `codex` 照旧能用，只是每次都从头开始。要让它们接着说，在 `cli-targets.json` 里改这几行，改完马上生效：
+
+Neither an update nor `paihuo init --refresh` changes the entries you have. A `claude` or `codex` from before works as it did and starts afresh each time. To let them go on, change these lines in `cli-targets.json`; it counts at once:
+
+| 条目 / Entry | 改哪里 / What to change |
+| --- | --- |
+| `claude` | `args` 里，在 `"{prompt}"` 前面加上 `"{session}"`；加上 `new` 和 `resume` 两行 / in `args`, put `"{session}"` before `"{prompt}"`; add the lines `new` and `resume` |
+| `codex` | `args` 里，在 `"exec"` 后面加上 `"--json"`、`"--sandbox"`、`"read-only"`，在 `"{prompt}"` 前面加上 `"{session}"`；`extract` 换成 `json-field:item.text`；加上 `resume`、`session_id` 和 `error` 三行 / in `args`, put `"--json"`, `"--sandbox"`, `"read-only"` after `"exec"` and `"{session}"` before `"{prompt}"`; change `extract` to `json-field:item.text`; add the lines `resume`, `session_id` and `error` |
+
+照抄上面示例里的写法。你自己加过的参数留着，放在 `"{session}"` 前面。改之前就有的会话没有编号，仍然不能接着说。改完看一眼 `/targets`：目标不在里面，就是这一项有地方写错了。
+
+旧的 `codex` 条目在 Codex 信任的目录里能改文件，写了 `read-only` 就不能了。原来就让它改文件的，这里换成 `workspace-write`，见下一节。`claude` 的权限不变。
+
+Copy them from the example above. Keep the arguments that you added yourself, before `"{session}"`. Sessions from before the change have no id and still cannot go on. Then look at `/targets`: if the target is missing there, something in the entry is wrong.
+
+The old `codex` entry could change files in folders that Codex trusts; with `read-only` it no longer can. If you used it for that, write `workspace-write` here instead, see the next section. The rights of `claude` stay as they were.
+
+### 能做什么，怎么放开 / What it may do, and how to allow more
+
+示例里的 `claude` 和 `codex` 是用来看的：能读文件、回答问题，不能改文件。`codex` 还能运行不改动文件的命令，`claude` 什么命令都不能运行。
+
+`claude` 的 `--disallowedTools` 不能省。只写 `--permission-mode` 时，你自己或项目的 Claude Code 设置里已经放行的操作（`permissions.allow`，例如 `Write` 或 `Bash(*)`），它照样会做。旧的 `claude` 条目也是这样。
+
+要让它们动手，就在 `args` 里换掉权限参数，它要在 `"{session}"` 前面：
+
+`claude` and `codex` in the example are there to look: they can read files and answer questions, but not change files. `codex` may also run commands that change nothing, `claude` no commands at all.
+
+Keep `--disallowedTools` for `claude`. With `--permission-mode` alone it still does what the settings of Claude Code, yours or those of the project, already allow (`permissions.allow`, such as `Write` or `Bash(*)`). The old `claude` entry does so too.
+
+To let them do more, change the arguments for the rights in `args`; they come before `"{session}"`:
+
+| | 只看（示例）/ Only look (example) | 能动手 / May change things |
+| --- | --- | --- |
+| Claude | `"--permission-mode", "default"` 和 / and `"--disallowedTools", "Edit,Write,NotebookEdit,Bash,mcp__*"` | 去掉 `--disallowedTools` 和它后面的值，再换成 `"--permission-mode", "acceptEdits"`：能改、能删 `folder` 里的文件，包括用 `rm`、`mv` 这类命令；再加 `"--allowedTools", "Bash(npm test)"`，还能运行这条命令。或者 `"--permission-mode", "auto"`：由一个分类器决定每一步。你的设置里已经放行的，也都能做 / leave out `--disallowedTools` and its value, and write `"--permission-mode", "acceptEdits"`: it may change and delete files in `folder`, also with commands such as `rm` and `mv`; with `"--allowedTools", "Bash(npm test)"` it may also run this command. Or `"--permission-mode", "auto"`: a classifier decides about each step. It may also do all that your settings already allow |
+| Codex | `"--sandbox", "read-only"` | `"--sandbox", "workspace-write"`：能改 `folder` 里的文件，也能在里面运行命令，这些命令默认不能联网 / it may change files in `folder` and run commands there, without network by default |
+
+- 一轮运行时，agent 想要更多权限也问不到人：问题到不了你这里，`attention` 一直是空的，这一步直接被拒绝。结论里说缺权限时，先改 `args`，再 `/send` 让它接着做。
+- During a turn the agent cannot ask a person for a permission. The question does not reach you, `attention` stays empty, and the step is simply refused. If the result says that a permission is missing, change `args` and tell it to go on with `/send`.
+- 想让有的任务只看、有的能改，就写两项，例如 `claude` 和 `claude-work`。
+- If some tasks should only look and others may change things, write two entries, such as `claude` and `claude-work`.
+- 权限参数一定要写。不写 `--permission-mode`，Claude 就按你的设置或项目设置里的 `defaultMode` 来，那里可能允许改文件；不写 `--sandbox`，Codex 在它信任的目录里就能改文件。
+- Always write the arguments for the rights. Without `--permission-mode`, Claude follows `defaultMode` in your settings or in those of the project, which may allow changes. Without `--sandbox`, Codex may change files in a folder that it trusts.
+- `--allowedTools` 和 `--disallowedTools` 后面可以跟好几个值，所以不要直接放在 `"{prompt}"` 前面，否则 prompt 也会被当成一个值。
+- `--allowedTools` and `--disallowedTools` take several values, so never put them directly before `"{prompt}"`: the prompt would become one of them.
+- `claude -p` 会运行项目里设置的 hooks，即使你从来没有信任过这个目录。只把它派到你信任的项目里。
+- `claude -p` runs the hooks that a project has set up, even in a folder you have never trusted. Send it only to projects that you trust.
+
+---
+
+## 不用 Vibe Island / Without Vibe Island
+
+Vibe Island 不是必需的。没有装它时，`/health` 里的 `island` 是 `missing`，其他目标照常工作。Island 能启动的 agent，paihuo 也可以直接启动：
+
+Vibe Island is optional. Without it, `island` in `/health` is `missing`, and all other targets work as usual. The agents that Island can start can also be started by paihuo directly:
+
+| Island 目标 / Island target | 直接目标 / Direct target | |
+| --- | --- | --- |
+| `auto-claude` | `cli:claude`，`args` 里写上能动手的权限 / `cli:claude`, with the rights to change things in `args` | 在示例配置里 / in the example config |
+| `auto-codex` | `cli:codex`，同上 / `cli:codex`, likewise | 在示例配置里 / in the example config |
+| `antigravity-launch` | `cli:antigravity` | 没有试过，见下文 / not tried, see below |
+| Hermes 的两个目标 / the two of Hermes | `cli:hermes` | 没有试过，见下文 / not tried, see below |
+
+只有 Island 才有的：`/usage`、`/earlier`、`/find`、`/tasks`、`/inbox`、`/resume`、`/restart`，用 `steer` 在运行中插话，每次任务单独选 `model` 和 `effort`（直接目标要写成两项），能问到你的权限问题，前面各轮的文字（直接目标的 `/show` 只有最近一轮），以及你自己在终端或应用里开始的会话。Island 里的旧对话不会搬到直接目标里。
+
+Only Island has `/usage`, `/earlier`, `/find`, `/tasks`, `/inbox`, `/resume` and `/restart`, `steer` for a word during a turn, `model` and `effort` for a single task (a direct target needs two entries for that), permission questions that reach you, the text of earlier turns (`/show` of a direct target has only the latest), and the sessions that you began yourself in a terminal or an app. Old Island conversations do not move over to the direct targets.
+
+下面两项是照它们的文档写的，**没有试过**，所以不在示例配置里。要用就加进 `cli-targets.json`：
+
+The next two entries are written from the documentation of these tools and were **not tried**, so they are not in the example config. To use them, add them to `cli-targets.json`:
+
+```json
+[
+  {"name": "hermes", "cmd": "hermes",
+   "args": ["chat", "{session}", "-q", "{prompt}", "--format", "stream-json"],
+   "resume": ["--resume", "{id}"], "session_id": "json-field:session_id",
+   "extract": "json-field:text", "error": "json-field:error"},
+  {"name": "antigravity", "cmd": "agy",
+   "args": ["-p", "{prompt}", "{session}", "--mode", "default", "--output-format", "json"],
+   "resume": ["--conversation", "{id}"], "session_id": "json-field:conversation_id",
+   "extract": "json-field:response", "error": "json-field:error"}
+]
+```
+
+- 先自己检查一遍：派一句「记住这个词：李子」，重启 paihuo，再 `/send`「是哪个词？」。然后让它运行 `sleep 120`，用 `/stop` 停下，在 `ps` 里看这条命令是不是也结束了。
+- Check each one yourself first: start with "Remember the word plum", restart paihuo, then `/send` "Which word?". After that let it run `sleep 120`, use `/stop`, and look in `ps` whether that command has ended too.
+- 检查它们有什么权限：这两项都没有写明只读。
+- Check what they may do as well: neither entry says that it only reads.
+- Hermes 可能把一句话分成几段输出，`/show` 里就会断成好几行；完整的回答用 `extract=result` 取。
+- Hermes may write one sentence in several pieces, which `/show` then puts on lines of their own. `extract=result` gives the whole answer.
+- 装过旧版桌面应用的 Mac 上，`agy` 可能打开那个应用。先运行 `agy acp --help`，看它是不是命令行程序。
+- On a Mac that had the older desktop app, `agy` may open that app. Run `agy acp --help` first to see whether it is the command-line program.
+- 它们也有 ACP 入口，同样没有试过：在 `acp-targets.json` 里把 `cmd` 和 `args` 写成 `hermes` `["acp"]` 或 `agy` `["acp"]`，`permission` 写 `work`。这样的会话空闲 15 分钟后结束。
+- Both also offer ACP, which was not tried either: in `acp-targets.json`, set `cmd` and `args` to `hermes` `["acp"]` or `agy` `["acp"]`, and `permission` to `work`. Such a session ends after 15 idle minutes.
 
 ---
 
@@ -1025,9 +1173,9 @@ paihuo answers the `session/request_permission` of ACP agents and plugins from t
 
 `readonly` is not a sandbox. It only denies the permission requests an agent sends. paihuo cannot stop an agent that writes files or runs commands without asking, so restrict writes in the agent's own settings too.
 
-没有匹配选项时，结果为 `cancelled`。Island 目标的权限仍由 Island CLI 自己处理，A2A 目标的权限由对方处理。
+没有匹配选项时，结果为 `cancelled`。Island 目标的权限仍由 Island CLI 自己处理，A2A 目标的权限由对方处理，CLI 目标的权限写在它的 `args` 里，见「CLI 配置」。
 
-If no matching option exists, the outcome is `cancelled`. Island targets keep whatever permission model the Island CLI already uses, and A2A targets that of the remote agent.
+If no matching option exists, the outcome is `cancelled`. Island targets keep whatever permission model the Island CLI already uses, and A2A targets that of the remote agent. What a CLI target may do is written in its `args`, see "CLI config".
 
 ---
 
