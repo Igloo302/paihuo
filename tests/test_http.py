@@ -9,11 +9,17 @@ import threading
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 from tests.harness import ServerCase, http_json, load_module
 
 
 class HttpTest(ServerCase):
+    def test_it_starts_without_looking_up_a_host_name(self):
+        """On some Macs this takes half a minute."""
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("a lookup")):
+            self.mod.listen(0).server_close()
+
     def test_health_needs_no_key_and_everything_else_does(self):
         self.assertEqual(http_json(self.port, "GET", "/health")[0], 200)
         self.assertEqual(http_json(self.port, "GET", "/sessions")[0], 401)

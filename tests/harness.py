@@ -21,6 +21,8 @@ os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
 os.environ.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
 for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "DOUBAO_PROFILE"):
     os.environ.pop(name, None)
+# The stub servers look up their host name, which takes half a minute on some Macs.
+socket.getfqdn = lambda name="": name
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")

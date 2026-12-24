@@ -23,6 +23,7 @@ import secrets
 import select
 import signal
 import socket
+import socketserver
 import ssl
 import subprocess
 import sys
@@ -7924,6 +7925,11 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     request_queue_size = 128  # With the default of 5, macOS refuses some of many.
     ending = False
+
+    def server_bind(self):
+        """Without the lookup of the host name, which takes half a minute on some Macs."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
     def service_actions(self):
         """Called between requests.
