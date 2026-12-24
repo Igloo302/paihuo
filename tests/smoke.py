@@ -117,7 +117,7 @@ def run(proc, folder, base):
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
     counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 0, "gemini": 1}
-    counts["nodes"] = 1
+    counts.update(plugins=0, nodes=1)
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
     for path, body in (("/sessions", None), ("/start", {})):

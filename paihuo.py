@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Minimal local HTTP wrapper around the Vibe Island CLI and ACP, CLI and A2A agents.
 
-It can also pass tasks on to the paihuo of other machines.
+It can also pass tasks on to the paihuo of other machines, and to plugins.
 """
 
 from __future__ import annotations
 
+import argparse
 import fcntl
 import hashlib
 import hmac
@@ -24,6 +25,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -80,6 +82,8 @@ ACP_TARGETS_PATH = os.path.join(BASE_DIR, "acp-targets.json")
 CLI_TARGETS_PATH = os.path.join(BASE_DIR, "cli-targets.json")
 A2A_TARGETS_PATH = os.path.join(BASE_DIR, "a2a-targets.json")
 NODES_PATH = os.path.join(BASE_DIR, "nodes.json")
+PLUGINS_PATH = os.path.join(BASE_DIR, "plugins.json")
+PLUGINS_DIR = os.path.join(BASE_DIR, "plugins")
 TARGET_TIMEOUT_MAX_SEC = 86400
 LOGS_DIR = os.path.join(BASE_DIR, "logs")
 WORKSPACE_DIR = os.path.join(BASE_DIR, "workspace")
@@ -105,7 +109,11 @@ STOPPING = threading.Event()
 FAIL_STOPPED = "FAIL stopped"
 
 
-def resolve_acp_exec_path(value):
+def resolve_acp_exec_path(value, folder=None):
+    """A program or file name as it is, a path as an absolute one.
+
+    It is relative to `folder`, or to BASE_DIR without one.
+    """
     if not isinstance(value, str):
         return value
     raw = value.strip()
@@ -121,7 +129,7 @@ def resolve_acp_exec_path(value):
         or raw.endswith((".py", ".js", ".mjs", ".cjs", ".sh"))
     )
     if looks_like_path and not raw.startswith("@"):
-        return os.path.abspath(os.path.join(BASE_DIR, expanded))
+        return os.path.abspath(os.path.join(folder or BASE_DIR, expanded))
     return raw
 
 
@@ -152,7 +160,10 @@ def load_or_create_key():
     return key
 
 
-API_KEY = load_or_create_key()
+# With an argument this is no server but a command, which needs no key and gets
+# none: see check_plugin_command(). A typo must not start a server either.
+CHECKING = __name__ == "__main__" and len(sys.argv) > 1
+API_KEY = "" if CHECKING else load_or_create_key()
 
 
 def clip(text):
@@ -874,7 +885,7 @@ def target_rows(kind, items):
     ]
 
 
-def merge_local_targets_stdout(stdout):
+def merge_local_targets_stdout(stdout, plugins):
     data = json.loads(stdout)
     if not isinstance(data, dict):
         raise ValueError("unexpected targets payload")
@@ -888,6 +899,7 @@ def merge_local_targets_stdout(stdout):
         + target_rows("a2a", load_a2a_targets())
         + grokbot_target_rows()
         + gemini_target_rows()
+        + plugin_target_rows(plugins)
     )
     return json.dumps(data, ensure_ascii=False)
 
@@ -1242,7 +1254,10 @@ def chunk_text(update):
 
 
 def kill_process_group(proc):
-    """SIGTERM the process group, then SIGKILL whatever is left of it."""
+    """SIGTERM the process group, then SIGKILL whatever is left of it.
+
+    Returns whether the SIGTERM was enough.
+    """
 
     def signal_group(signum):
         try:
@@ -1255,13 +1270,14 @@ def kill_process_group(proc):
     deadline = time.monotonic() + 2
     while time.monotonic() < deadline:
         if proc.poll() is not None and not signal_group(0):
-            return
+            return True
         time.sleep(0.02)
     signal_group(signal.SIGKILL)
     try:
         proc.wait(timeout=2)
     except subprocess.TimeoutExpired:
         sys.stderr.write("process %d did not exit\n" % proc.pid)
+    return False
 
 
 class AcpError(RuntimeError):
@@ -1277,6 +1293,8 @@ class AcpError(RuntimeError):
 
 
 class AcpClient(object):
+    stderr_keep = ACP_STDERR_TAIL
+
     def __init__(self, sid, target, cwd):
         self.sid = sid
         self.target = target
@@ -1323,6 +1341,9 @@ class AcpClient(object):
         )
         self.stderr_fh = os.fdopen(fd, "ab")
         cmd = [self.target["cmd"]] + list(self.target["args"])
+        env = child_env()
+        if "plugin" in self.target:
+            env = plugin_env(self.target["env"])
         with self.lock:
             if self.closed:
                 raise RuntimeError("session was stopped before it started")
@@ -1332,7 +1353,7 @@ class AcpClient(object):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=self.cwd,
-                env=child_env(),
+                env=env,
                 start_new_session=True,
                 bufsize=0,
             )
@@ -1349,7 +1370,7 @@ class AcpClient(object):
                 chunk = self.proc.stderr.read(4096)
                 if not chunk:
                     break
-                self.stderr_tail = (self.stderr_tail + chunk)[-ACP_STDERR_TAIL:]
+                self.stderr_tail = (self.stderr_tail + chunk)[-self.stderr_keep :]
                 written += len(chunk)
                 if self.stderr_fh and written <= ACP_STDERR_MAX:
                     self.stderr_fh.write(chunk)
@@ -1619,11 +1640,10 @@ class AcpClient(object):
             raise RuntimeError("agent wants ACP protocol version %s, not 1" % version)
         if isinstance(info.get("authMethods"), list):
             self.auth_methods = info["authMethods"]
-        result = self.request(
-            "session/new",
-            {"cwd": self.cwd, "mcpServers": []},
-            ACP_INIT_TIMEOUT_SEC,
-        )
+        params = {"cwd": self.cwd, "mcpServers": []}
+        if "meta" in self.target:
+            params["_meta"] = self.target["meta"]
+        result = self.request("session/new", params, ACP_INIT_TIMEOUT_SEC)
         if not isinstance(result, dict) or not isinstance(result.get("sessionId"), str):
             raise RuntimeError("session/new missing sessionId")
         self.acp_session_id = result.get("sessionId")
@@ -1686,6 +1706,7 @@ class AcpClient(object):
     def run_prompt(self, text):
         turn_done = self.turn_done
         lost = False
+        over = self.target.get("multi_turn") is False  # No turn comes after it.
         try:
             fields = self._turn_fields(self._prompt_with_timeouts(text))
         except AcpError as exc:
@@ -1697,28 +1718,35 @@ class AcpClient(object):
                 "result": "FAIL " + clip(" ".join(self.describe(exc).split())),
                 "expired": True,
             }
+        if over and not lost:
+            activity = "failed" if fields["activity"] == "failed" else "done"
+            fields.update(activity=activity, expired=True)
+            with self.lock:
+                # A /stop that comes while the process ends changes nothing.
+                self.stop_fields = self.stop_fields or fields
         try:
             if lost:
                 self._cancel()
+            if lost or over:
                 self.kill()
-            self._finish_turn(fields, lost)
-            if self.eof and not lost:
+            self._finish_turn(fields, lost or over)
+            if self.eof and not (lost or over):
                 self.retire()
         finally:
             turn_done.set()
 
-    def _finish_turn(self, fields, lost):
+    def _finish_turn(self, fields, over):
         """Record the outcome, then publish it.
 
         /wait reads self.activity, so the registry has to be written first, and
-        a lost session has to have left its slot.
+        a session that is over has to have left its slot.
         """
         try:
             record_end(self.sid, self._outcome(fields))
         except OSError as exc:
             sys.stderr.write("cannot record %s: %s\n" % (self.sid, exc))
         finally:
-            if lost:
+            if over:
                 drop_live_acp(self.sid)
             with self.lock:
                 # Without its output it takes no more turns, so /send must not
@@ -1778,9 +1806,12 @@ class AcpClient(object):
         except subprocess.TimeoutExpired:
             return message
         self.err_reader.join(1)
-        tail = self.stderr_tail.decode("utf-8", "replace").strip()
+        tail = self.last_errors()
         message = "%s (exit code %s)" % (message, self.proc.returncode)
         return message + "\n" + tail if tail else message
+
+    def last_errors(self):
+        return self.stderr_tail.decode("utf-8", "replace").strip()
 
     def _prompt_with_timeouts(self, text):
         with self.lock:
@@ -1929,26 +1960,46 @@ class AcpClient(object):
             return True
 
 
+def full_acp_limit(target):
+    """(name, live sessions) of a limit that a new session would pass, or None.
+
+    The caller holds ACP_LIVE_LOCK.
+    """
+    live = list(ACP_LIVE.values())
+    most = target.get("concurrent")
+    if most:
+        own = [c for c in live if c.target.get("plugin") == target["plugin"]]
+        if len(own) >= most:
+            # After a limit became lower, one that makes room would not be enough.
+            return target["plugin"], own if len(own) == most else []
+    return ("acp", live) if len(live) >= ACP_MAX_CONCURRENT else None
+
+
 def admit_live_acp(client):
     """Take one of the ACP slots before the slow start, so starts cannot race.
 
     A session whose last turn failed, or a finished one from A2A, can still be
     used, but not at the cost of new work: the one idle for longest makes room.
+    Returns None, or the refusal.
     """
     with ACP_LIVE_LOCK:
         if STOPPING.is_set():
-            return False
+            return no_slot("acp")
         retired = None
-        if len(ACP_LIVE) >= ACP_MAX_CONCURRENT:
-            by_age = sorted(ACP_LIVE.values(), key=lambda c: c.last_active)
+        full = full_acp_limit(client.target)
+        if full:
+            by_age = sorted(full[1], key=lambda c: c.last_active)
             retired = next((c for c in by_age if c.close_for_new_work()), None)
             if retired is None:
-                return False
+                return no_slot(full[0])
             del ACP_LIVE[retired.sid]
         ACP_LIVE[client.sid] = client
     if retired is not None:
-        retired.retire()
-    return True
+        try:
+            retired.retire()
+        except OSError as exc:  # It has ended; the new one must not suffer.
+            sys.stderr.write("cannot record %s: %s\n" % (retired.sid, exc))
+    return None
 
 
 def no_slot(kind):
@@ -2347,20 +2398,27 @@ def start_acp_session(name, text, run, folder, inbound=None):
     target = find_acp_target(name)
     if target is None:
         return 400, {"error": "unknown acp target"}
+    extra = {"inbound": inbound} if inbound else {}
+    return open_acp_session("acp:" + name, target, text, run, folder, extra)
+
+
+def open_acp_session(target_id, target, text, run, folder, extra):
+    """Start an ACP agent and its first turn. `extra` goes into the registry."""
     cwd, refusal = agent_folder(folder)
     if refusal:
         return refusal
     sid = "acp-" + str(uuid.uuid4())
     client = AcpClient(sid, target, cwd)
-    client.yields = inbound is not None
-    if not admit_live_acp(client):
-        return no_slot("acp")
+    client.yields = "inbound" in extra
+    refusal = admit_live_acp(client)
+    if refusal:
+        return refusal
     try:
         client.start_process()
         client.initialize_and_new()
         record_dispatch(
             sid,
-            "acp:" + name,
+            target_id,
             run,
             extra={
                 "kind": "acp",
@@ -2370,13 +2428,15 @@ def start_acp_session(name, text, run, folder, inbound=None):
                 "preview": text[:80],
                 "expired": False,
                 "permission": target["permission"],
-                **({"inbound": inbound} if inbound else {}),
+                **extra,
             },
         )
     except Exception as exc:
-        drop_live_acp(sid)
-        reason = client.describe(exc)
-        client.kill()
+        try:
+            reason = client.describe(exc)
+            client.kill()
+        finally:
+            drop_live_acp(sid)  # Not earlier: the next one may need the same app.
         return 502, {
             "error": "acp start failed",
             "stderr": clip(reason),
@@ -2409,6 +2469,8 @@ def acp_next_turn(sid, text):
     entry = registry_session(real) if real else None
     if not is_acp_entry(entry) and client is None:
         return None
+    if isinstance(entry, dict) and entry.get("multi_turn") is False:
+        return 400, {"error": "acp session cannot send"}, 0
     if client is None or (isinstance(entry, dict) and entry.get("expired")):
         return 410, {"error": "acp session expired"}, 0
     if client.proc is None or client.proc.poll() is not None:
@@ -3388,7 +3450,7 @@ MCP_TOOLS = [
         "name": "targets",
         "description": (
             "List available paihuo execution targets (Vibe Island agents, ACP targets, "
-            "CLI targets, A2A targets, grokbot:desktop, gemini:web) with supported models and reasoning efforts."
+            "CLI targets, A2A targets, grokbot:desktop, gemini:web, plugins) with supported models and reasoning efforts."
         ),
         "inputSchema": {
             "type": "object",
@@ -3508,7 +3570,7 @@ MCP_TOOLS = [
         "description": (
             "Send another message to a session: continue the conversation after its turn, "
             "or answer the question of an A2A agent. Then call wait again. "
-            "CLI sessions take no further messages."
+            "CLI sessions, and those of some plugins, take no further messages."
         ),
         "inputSchema": {
             "type": "object",
@@ -3611,11 +3673,19 @@ def exec_merged(args, empty, merge):
 
 
 def exec_targets(hop=False):
-    def merge(out):
-        return merge_local_targets_stdout(simplify_targets_stdout(out))
+    plugins = load_plugins()
 
-    args, empty = ["start", "--list"], {"targets": []}
-    return with_nodes("/targets", hop, lambda: exec_merged(args, empty, merge))
+    def merge(out):
+        return merge_local_targets_stdout(simplify_targets_stdout(out), plugins)
+
+    def own():
+        status, payload = exec_merged(["start", "--list"], {"targets": []}, merge)
+        if status == 200 and plugins:
+            states = {plugin["name"]: plugin.get("problem", "ok") for plugin in plugins}
+            payload = dict(payload, plugins=states)
+        return status, payload
+
+    return with_nodes("/targets", hop, own)
 
 
 def exec_sessions(hop=False):
@@ -3690,6 +3760,10 @@ def exec_start(body, hop=False):
             return 400, {"error": "unknown gemini target"}
         status, payload = start_gemini_session(text, run)
         return status, name_ignored(payload, body, ("folder", "model", "effort"))
+    name, colon, rest = target.partition(":")
+    plugin = find_plugin(name) if colon else None
+    if plugin:
+        return start_plugin_session(plugin, rest, text, run, body)
     args = ["start", target, text]
     if folder is not None:
         args.extend(["--folder", folder])
@@ -4218,6 +4292,7 @@ def health_payload():
             "a2a": count_targets(A2A_TARGETS_PATH, load_a2a_targets),
             "grokbot": len(grokbot_target_rows()),
             "gemini": len(gemini_target_rows()),
+            "plugins": count_targets(PLUGINS_PATH, plugin_target_rows),
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
         "island": state,
@@ -5080,8 +5155,9 @@ def remote_token(target):
 def without_token(text, token):
     """Clean text to show or to keep. An agent may repeat what it was sent."""
     if token:
-        # The second one is how it looks in JSON.
-        for shape in (token, json.dumps(token)[1:-1]):
+        # The others are how it looks in JSON.
+        in_json = [json.dumps(token, ensure_ascii=way)[1:-1] for way in (True, False)]
+        for shape in [token] + in_json:
             text = text.replace(shape, "[token]")
     return clean_text(text)
 
@@ -5919,6 +5995,535 @@ def withdraw_question(sid, entry):
     except RemoteError:
         pass
     turn.end_log(turn.text, sure)
+
+
+# Plugins: a plugin is a folder with a program that speaks ACP and a manifest that
+# says what it offers. Its sessions are ACP sessions. plugins.json lists the plugins
+# that the user trusts; nothing else in plugins/ is ever started. What an author
+# has to know is in docs/plugins.md.
+PLUGIN_API = 1
+PLUGIN_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
+PLUGIN_NAME_RULE = "1 to 32 of a-z, 0-9 and -, with a letter first"
+PLUGIN_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+PLUGIN_RESERVED = ("acp", "cli", "a2a", "grokbot", "gemini", "island", "paihuo")
+PLUGIN_VERSION_MAX = 40
+PLUGIN_OPTIONS = ("folder", "model", "effort")
+PLUGIN_FIELDS = (
+    "api",
+    "name",
+    "version",
+    "about",
+    "cmd",
+    "args",
+    "targets",
+    "accepts",
+    "multi_turn",
+    "concurrent",
+    "env",
+)
+PLUGINS_PROBLEM = None  # What stderr was last told about plugins.json.
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+PLUGIN_ENV = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "TZ") + (
+    # On Linux they say where the screen and the apps of the user are. Without
+    # them a plugin could not open a window or drive a desktop app.
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+)
+
+
+def plugin_env(declared):
+    """The environment of a plugin: the basic names and those it declares.
+
+    Never a token that child_env() holds back, and no setting of paihuo itself.
+    """
+    wanted = set(PLUGIN_ENV).union(declared)
+    return {
+        name: value
+        for name, value in child_env().items()
+        if (name in wanted or name.startswith("LC_")) and not name.startswith("PAIHUO_")
+    }
+
+
+def is_text(value):
+    """Whether a value can be a program or an argument."""
+    return isinstance(value, str) and "\0" not in value
+
+
+def is_list_of(value, check):
+    """Whether a value is a list without an item that check() refuses, or left out."""
+    return value is None or (isinstance(value, list) and all(map(check, value)))
+
+
+def matches(pattern):
+    return lambda value: isinstance(value, str) and bool(pattern.fullmatch(value))
+
+
+def shown(value):
+    """A value of a manifest for a message."""
+    if isinstance(value, (list, dict)):
+        return "not a number or a text"
+    return "missing" if value is None else json.dumps(value, ensure_ascii=False)[:60]
+
+
+def is_short_text(value):
+    ok = isinstance(value, str) and value.strip() and value.isprintable()
+    return bool(ok) and len(value) <= PLUGIN_VERSION_MAX
+
+
+def are_plugin_targets(value):
+    ok = value is not None and is_list_of(value, matches(PLUGIN_TARGET))
+    return ok and 0 < len(value) == len(set(value))
+
+
+def manifest_problems(data, called=None):
+    """Everything that is wrong with a manifest, in words.
+
+    `called` is the name the plugin has to have, if that is known.
+    """
+    api, name, cmd = (data.get(key) for key in ("api", "name", "cmd"))
+    good_name = matches(PLUGIN_NAME)(name)
+    concurrent = data.get("concurrent")
+    checks = (
+        (
+            type(api) is int and api == PLUGIN_API,
+            "api is %s, but this paihuo knows only %d" % (shown(api), PLUGIN_API),
+        ),
+        (good_name, "name must be " + PLUGIN_NAME_RULE),
+        (name not in PLUGIN_RESERVED, "the name %s is reserved" % shown(name)),
+        (
+            not good_name or called in (None, name),
+            "the name is %s, but its folder is called %s" % (shown(name), called),
+        ),
+        (
+            is_short_text(data.get("version")),
+            "version must be a text of 1 to %d characters" % PLUGIN_VERSION_MAX,
+        ),
+        (isinstance(data.get("about", ""), (str, type(None))), "about must be a text"),
+        (is_text(cmd) and cmd.strip(), "cmd must be the program to start"),
+        (is_list_of(data.get("args"), is_text), "args must be a list of texts"),
+        (
+            are_plugin_targets(data.get("targets")),
+            "targets must be a list of one or more names, all different, each "
+            "1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first",
+        ),
+        (
+            is_list_of(data.get("accepts"), lambda value: value in PLUGIN_OPTIONS),
+            "accepts must be a list of names out of " + ", ".join(PLUGIN_OPTIONS),
+        ),
+        (
+            isinstance(data.get("multi_turn"), (bool, type(None))),
+            "multi_turn must be true or false",
+        ),
+        (
+            concurrent is None or (type(concurrent) is int and concurrent >= 1),
+            "concurrent must be a whole number from 1",
+        ),
+        (
+            is_list_of(data.get("env"), matches(ENV_NAME)),
+            "env must be a list of names of environment variables",
+        ),
+    )
+    return [words for ok, words in checks if not ok]
+
+
+def read_json_file(path):
+    """(data, None), or (None, what is wrong with the file, in words)."""
+    name = os.path.basename(path)
+    if os.path.exists(path) and not os.path.isfile(path):
+        return None, name + " is not a file"  # To open a pipe could take for ever.
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh, parse_int=short_int), None
+    except OSError as exc:
+        return None, "%s cannot be read: %s" % (name, exc.strerror)
+    except (ValueError, RecursionError) as exc:
+        return None, "%s is not valid JSON: %s" % (name, one_line(exc))
+
+
+def read_manifest(folder, shown_as, called=None):
+    """The manifest in a folder, and everything that is wrong with it, in words."""
+    path = os.path.join(folder, "plugin.json")
+    if not os.path.lexists(path):
+        return {}, ["there is no %s" % os.path.join(shown_as, "plugin.json")]
+    data, problem = read_json_file(path)
+    if problem:
+        return {}, [problem]
+    if not isinstance(data, dict):
+        return {}, ["plugin.json has to hold a JSON object"]
+    return data, manifest_problems(data, called)
+
+
+def plugin_config(data, folder, permission, timeout):
+    """What AcpClient and /start need of a manifest without problems."""
+    once = data.get("multi_turn") is False
+    return {
+        "name": data["name"],
+        "plugin": data["name"],
+        "version": data["version"],
+        "cmd": resolve_acp_exec_path(data["cmd"], folder),
+        "args": [resolve_acp_exec_path(a, folder) for a in data.get("args") or []],
+        "targets": data["targets"],
+        "accepts": data.get("accepts") or [],
+        "multi_turn": not once,
+        "concurrent": data.get("concurrent"),
+        "env": data.get("env") or [],
+        "permission": permission,
+        "timeout": timeout,
+    }
+
+
+def load_plugin(name, entry):
+    """A plugin that plugins.json lists, or its name and the `problem` it has."""
+    problems = []
+    permission = entry.get("permission")
+    if permission not in ("work", "readonly"):
+        problems.append("permission in plugins.json must be work or readonly")
+    timeout = parse_target_timeout(entry.get("timeout"), ACP_TURN_HARD_SEC)
+    if timeout is None:
+        problems.append(
+            "timeout in plugins.json must be a whole number of seconds from 1 to %d"
+            % TARGET_TIMEOUT_MAX_SEC
+        )
+    data, folder = {}, os.path.join(PLUGINS_DIR, name)
+    if PLUGIN_NAME.fullmatch(name):
+        data, more = read_manifest(folder, "plugins/" + name, name)
+        problems += more
+    else:
+        problems.append("name in plugins.json must be " + PLUGIN_NAME_RULE)
+    if problems:
+        return {"name": name, "problem": "; ".join(problems)}
+    return plugin_config(data, folder, permission, timeout)
+
+
+def load_plugins():
+    """Every plugin in plugins.json; one that cannot be used has a `problem`.
+
+    stderr is told, once, what is wrong with the list itself.
+    """
+    global PLUGINS_PROBLEM
+    ensure_targets_file(PLUGINS_PATH)
+    entries, problem = read_json_file(PLUGINS_PATH)
+    if not problem and not isinstance(entries, list):
+        entries, problem = None, "plugins.json has to hold a list"
+    out = {}
+    for entry in entries or []:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            problem = 'every entry in plugins.json needs a "name"'
+            continue
+        name = name.strip()
+        if name in out:
+            # Which of the two permissions counts would be a guess.
+            out[name] = {"name": name, "problem": "plugins.json lists it twice"}
+        else:
+            out[name] = load_plugin(name, entry)
+    if problem and problem != PLUGINS_PROBLEM:
+        sys.stderr.write(problem + "\n")
+    PLUGINS_PROBLEM = problem
+    return list(out.values())
+
+
+def find_plugin(name):
+    for plugin in load_plugins():
+        if plugin["name"] == name:
+            return plugin
+    return None
+
+
+def plugin_target_rows(plugins=None):
+    rows = []
+    for plugin in load_plugins() if plugins is None else plugins:
+        items = [{"name": name} for name in plugin.get("targets", ())]
+        rows += target_rows(plugin["name"], items)
+    return rows
+
+
+def plugin_target(plugin, name, options):
+    """One target of a plugin for AcpClient. The options are what a task sets."""
+    return dict(plugin, meta={"paihuo": {"target": name, **options}})
+
+
+def start_plugin_session(plugin, name, text, run, body):
+    """/start with a target of a plugin: an ACP session with a few rules more."""
+    if plugin.get("problem"):
+        problem = clip(plugin["problem"])
+        return 400, {"error": "plugin cannot be used", "stderr": problem}
+    if name not in plugin["targets"]:
+        return 400, {"error": "unknown %s target" % plugin["name"]}
+    options, unused = {}, []
+    for key in PLUGIN_OPTIONS:
+        if key not in plugin["accepts"]:
+            unused.append(key)
+        elif body.get(key):
+            options[key] = body[key]
+    folder = options.pop("folder", None)
+    extra = {"plugin": "%s %s" % (plugin["name"], plugin["version"])}
+    if not plugin["multi_turn"]:
+        extra["multi_turn"] = False
+    target = plugin_target(plugin, name, options)
+    status, payload = open_acp_session(
+        plugin["name"] + ":" + name, target, text, run, folder, extra
+    )
+    return status, name_ignored(payload, body, unused)
+
+
+class PluginCheck(AcpClient):
+    """A session with a plugin that tells its author what goes on.
+
+    The rest is the code of real sessions, so that a check cannot be wrong
+    about what paihuo does.
+    """
+
+    # All of it, so that no value of a variable in it is cut in two: see hide().
+    stderr_keep = ACP_STDERR_MAX
+
+    def __init__(self, target, folder, say):
+        AcpClient.__init__(self, "acp-check", target, folder)
+        self.say = say
+        self.strays = 0  # Lines on stdout that are no messages.
+        self.stop_reason = None
+        self.ended = None  # How: "itself", "asked" or "forced".
+
+    def last_errors(self):
+        return ""  # check_session() says it, once.
+
+    def request(self, method, params, timeout):
+        answer = AcpClient.request(self, method, params, timeout)
+        self.say("ok", "%s: %s" % (method, json.dumps(answer, ensure_ascii=False)))
+        return answer
+
+    def _read_line(self, line):
+        try:
+            is_message = isinstance(json.loads(line.decode("utf-8")), dict)
+        except ValueError:
+            is_message = False
+        if line.strip() and not is_message:
+            self.strays += 1
+        AcpClient._read_line(self, line)
+
+    def _handle_agent_request(self, msg):
+        method = one_line(msg.get("method"))
+        if method == "session/request_permission":
+            self.say("note", "it asks for a permission; the check gives none")
+        else:
+            self.say("note", "it asks for %s, which paihuo does not offer" % method)
+        AcpClient._handle_agent_request(self, msg)
+
+    def _turn_fields(self, result):
+        if isinstance(result, dict):
+            self.stop_reason = result.get("stopReason")
+        return AcpClient._turn_fields(self, result)
+
+    def kill(self):
+        if self.proc is not None and self.ended is None:
+            self._take_over()
+            if self.proc.poll() is not None:
+                self.ended = "itself"
+            else:
+                self.ended = "asked" if kill_process_group(self.proc) else "forced"
+        AcpClient.kill(self)
+
+
+class CheckReport(object):
+    """Prints what a check finds, and counts what has to be fixed."""
+
+    def __init__(self):
+        self.failures = 0
+        self.secrets = []
+
+    def hide(self, names):
+        """Print no value of these variables. A very short one is no secret."""
+        values = [os.environ.get(name) or "" for name in names]
+        # A RESULT: line may have only one line of a value.
+        values += [line for value in values for line in value.splitlines()]
+        values = {value for value in values if len(value) >= 4}
+        # The longest first: a value may be a part of another one.
+        self.secrets = sorted(values, key=len, reverse=True)
+
+    def without_secrets(self, text):
+        for secret in self.secrets:
+            text = without_token(text, secret)
+        return text
+
+    def say(self, mark, text):
+        self.failures += mark == "FAIL"
+        text = self.without_secrets(text)
+        lines = clean_text(clip(text)).splitlines() or [""]
+        print("%-5s %s" % (mark, "\n      ".join(lines)), flush=True)
+
+
+def check_manifest(folder, report):
+    """Say everything about the manifest in a folder and return it."""
+    # Elsewhere the folder may have any name, such as that of a repository.
+    here = same_file(os.path.dirname(folder), PLUGINS_DIR)
+    called = os.path.basename(folder)
+    data, problems = read_manifest(folder, folder, called if here else None)
+    names = data.get("env")
+    names = list(filter(matches(ENV_NAME), names if isinstance(names, list) else []))
+    report.hide(names)
+    for problem in problems:
+        report.say("FAIL", problem)
+    if not problems:
+        about = data["name"], data["version"], ", ".join(data["targets"])
+        words = "plugin.json: %s %s, targets: %s" % about
+        report.say("ok", "\n".join(filter(None, [words, data.get("about")])))
+        for value in data.get("args") or []:
+            path = resolve_acp_exec_path(value, folder)
+            if path != value.strip() and not os.path.exists(path):
+                words = "%s in args is taken for a path, but there is no %s"
+                report.say("note", words % (json.dumps(value, ensure_ascii=False), path))
+    for field in sorted(set(data) - set(PLUGIN_FIELDS)):
+        report.say("note", "%s in plugin.json means nothing to this paihuo" % field)
+    if not problems and called != data["name"]:
+        report.say("note", "in plugins/ its folder has to be called " + data["name"])
+    given = plugin_env(names)
+    for name in names:
+        if name not in os.environ:
+            report.say("note", "%s in env is not set here" % name)
+        elif name not in given:
+            report.say("note", "%s in env is one that no plugin ever gets" % name)
+    return data
+
+
+def check_turn(client, prompt, multi_turn):
+    """One turn, as after /start."""
+    client.run_prompt(prompt)
+    say = client.say
+    text = read_acp_log(client.sid)
+    if text:
+        say("text", text)
+    if client.activity == "failed":
+        say("FAIL", "the turn failed: " + client.result[len("FAIL ") :])
+        return
+    how = "the turn ended with %s after %s s"
+    say("ok", how % (shown(client.stop_reason), client.duration))
+    if client.stop_reason not in ("end_turn", "cancelled") + ACP_CUT_SHORT:
+        say("FAIL", "the answer to session/prompt needs a stopReason, mostly end_turn")
+    cut_short = client.stop_reason in ACP_CUT_SHORT
+    if not text and not cut_short:
+        say("FAIL", "no text came: send it in session/update before that answer")
+    found = extract_result_from_text(text)
+    if found is not None:
+        say("ok", "RESULT: " + found)
+    elif cut_short:
+        say("note", 'no RESULT: line, so the result is "%s"' % client.result)
+    else:
+        say("note", 'no RESULT: line; a task with "report": true asks for one')
+    try:
+        client.proc.wait(timeout=1 if multi_turn else 0)
+    except subprocess.TimeoutExpired:
+        return
+    if multi_turn:
+        say("FAIL", "it ended after the turn; then multi_turn has to be false")
+
+
+def check_session(plugin, name, prompt, folder, report):
+    """Start a plugin in a folder, talk to it as paihuo does, and end it."""
+    # The check ends it, so that it can say how that went.
+    target = dict(plugin_target(plugin, name, {}), multi_turn=True)
+    client = PluginCheck(target, folder, report.say)
+    try:
+        client.start_process()
+        client.initialize_and_new()
+        if prompt is not None:
+            check_turn(client, prompt, plugin["multi_turn"])
+    except KeyboardInterrupt:
+        report.say("FAIL", "the check was ended before it was done")
+        return
+    except Exception as exc:
+        reason = "it did not get ready: " + client.describe(exc)
+        if isinstance(exc, TimeoutError):
+            reason += "; an answer is one line of JSON, and it has to be flushed"
+        report.say("FAIL", reason)
+        return
+    finally:
+        try:
+            client.kill()
+        except KeyboardInterrupt:  # It comes only once: see check_plugin_command().
+            client.kill()
+        for thread in (client.reader, client.err_reader):
+            if thread is not None:
+                thread.join(5)
+        errors = AcpClient.last_errors(client)
+        if errors:
+            errors = report.without_secrets(errors)[-ACP_STDERR_TAIL:]
+            words = "it wrote to stderr, which paihuo keeps in logs/:\n"
+            report.say("note", words + errors)
+    if client.strays:
+        words = "%d lines on stdout were no messages; notes for people go to stderr"
+        report.say("note", words % client.strays)
+    if client.ended == "forced":
+        report.say("FAIL", "it went on after SIGTERM, so that paihuo had to kill it")
+    elif client.ended == "asked":
+        report.say("ok", "the process ended when it was told to stop")
+    elif prompt is None:
+        report.say("FAIL", "it ended by itself before it was given a task")
+
+
+def check_plugin(folder, name=None, prompt=None):
+    """Try a plugin for its author. Returns 0 if it is fine, else 1.
+
+    It needs no key, no plugins.json and no running paihuo, and what a session
+    leaves behind goes away with a temporary folder.
+    """
+    global LOGS_DIR, REGISTRY_PATH
+    report = CheckReport()
+    folder = os.path.abspath(os.path.expanduser(folder))
+    data = check_manifest(folder, report)
+    if not report.failures:
+        # The user has not decided about a permission yet, so it gets none.
+        plugin = plugin_config(data, folder, "readonly", ACP_TURN_HARD_SEC)
+        if name is not None and name not in plugin["targets"]:
+            report.say("FAIL", "plugin.json has no target " + shown(name))
+        else:
+            with tempfile.TemporaryDirectory(prefix="paihuo-check-") as base:
+                base = os.path.realpath(base)
+                LOGS_DIR = os.path.join(base, "logs")
+                REGISTRY_PATH = os.path.join(base, "registry.json")
+                work = os.path.join(base, "workspace")
+                os.mkdir(work)
+                name = name or plugin["targets"][0]
+                check_session(plugin, name, prompt, work, report)
+    if report.failures:
+        print("\nNot ready: %d to fix, see FAIL above." % report.failures)
+        return 1
+    print('\nReady to use. The README says how to enable it, see "Plugins".')
+    return 0
+
+
+def check_plugin_command(args):
+    parser = argparse.ArgumentParser(
+        prog="paihuo.py",
+        allow_abbrev=False,
+        description="Without arguments, paihuo starts its server.",
+    )
+    parser.add_argument(
+        "--check-plugin", metavar="FOLDER", required=True, help="check a plugin instead"
+    )
+    parser.add_argument("--target", help="the target to try; without it, the first one")
+    parser.add_argument("--prompt", help="also do one turn with this text")
+
+    def refuse(message):
+        raise SystemExit(parser.format_usage() + message)
+
+    parser.error = refuse
+    options = parser.parse_args(args)
+    sys.stdout.reconfigure(errors="replace")  # A plugin may say what cannot be shown.
+    signals = end_signals()
+
+    def end(_signum, _frame):
+        # A second one must not disturb the end of the plugin. A window that is
+        # closed can send two.
+        for signum in signals:
+            signal.signal(signum, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    for signum in signals:
+        signal.signal(signum, end)
+    return check_plugin(options.check_plugin, options.target, options.prompt)
 
 
 # Nodes: a node is the paihuo of another machine. A target or a sid with its name
@@ -6885,8 +7490,16 @@ def listen(port):
         raise SystemExit("cannot listen on %s:%s: %s" % (HOST, port, exc.strerror))
 
 
+def end_signals():
+    """The signals that end the program. nohup ignores SIGHUP; that has to stay so."""
+    signals = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
+    return [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
+
+
 def main():
     global FOLDER_ROOTS
+    if CHECKING:
+        raise SystemExit(check_plugin_command(sys.argv[1:]))
     keep_days = read_keep_days()
     port = listen_port()
     FOLDER_ROOTS = read_folder_roots()
@@ -6896,14 +7509,13 @@ def main():
     ensure_targets_file(CLI_TARGETS_PATH)
     load_a2a_targets()  # It creates the file, and warns of tokens in it.
     load_nodes()  # The same.
+    load_plugins()  # It creates the file too, and warns of mistakes in it.
     httpd = listen(port)
     recover_sessions()
     if keep_days:
         remove_old_sessions(keep_days)
     start_acp_reaper(keep_days)
-    # nohup ignores SIGHUP, and that has to stay so.
-    signals = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
-    signals = [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
+    signals = end_signals()
     for signum in signals:
         signal.signal(signum, httpd.end)
     sys.stderr.write("paihuo listening on http://%s:%s\n" % (HOST, port))
