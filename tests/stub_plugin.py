@@ -11,6 +11,13 @@ import os
 import signal
 import sys
 import time
+from urllib.parse import quote
+
+# What it says it can do if its behaviour at the start is called like that.
+CAN = {
+    "resume": {"sessionCapabilities": {"resume": {}}},
+    "load": {"loadSession": True},
+}
 
 
 def send(obj):
@@ -25,6 +32,31 @@ def update(kind, **fields):
 
 def chunk(text):
     update("agent_message_chunk", content={"type": "text", "text": text})
+
+
+def hand_back(uri):
+    link = {"type": "resource_link", "name": "a file", "uri": uri}
+    update("agent_message_chunk", content=link)
+
+
+def do_files(folder, asked):
+    """Make files and links, then hand back addresses. $F is the folder."""
+    for name in asked.get("make", ()):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w"):
+            pass
+    for name, to in asked.get("link", {}).items():
+        os.symlink(to.replace("$F", folder), os.path.join(folder, name))
+    for uri in asked.get("hand", ()):
+        hand_back(uri.replace("$F", folder or "") if isinstance(uri, str) else uri)
+
+
+def replay(folder):
+    """session/load sends the old conversation again, with all its files."""
+    chunk("RESULT: replayed\n")
+    for name in os.listdir(folder):
+        hand_back("file://%s/%s" % (folder, quote(name)))
 
 
 def garbage():
@@ -68,6 +100,8 @@ def say(target, turn, prompt):
         chunk("RESULT: %d\n" % os.getpid())
     elif target in ("mute", "refusal"):
         pass
+    elif target == "files":
+        chunk("RESULT: turn %d\n" % turn)
     elif target == "tell":
         chunk("RESULT: my key is ")
         chunk(os.environ.get("ECHO_TOKEN", "") + "\n")
@@ -90,7 +124,7 @@ def main():
         session["login"] = os.environ.get("ECHO_TOKEN")
         sys.stderr.write("my key is %s\n" % os.environ.get("ECHO_TOKEN"))
         sys.stderr.flush()
-    target, turn, waiting = "plain", 0, None
+    target, turn, waiting, folder = "plain", 0, None, None
     if start.startswith("as-"):
         target = start[3:]
     for line in sys.stdin:
@@ -100,14 +134,25 @@ def main():
         method, params = msg.get("method"), msg.get("params") or {}
         reply = {"jsonrpc": "2.0", "id": msg.get("id")}
         if method == "initialize":
-            version = 2 if start == "v2" else 1
-            send(dict(reply, result={"protocolVersion": version}))
-        elif method == "session/new":
-            target = params.get("_meta", {}).get("paihuo", {}).get("target", target)
+            result = {"protocolVersion": 2 if start == "v2" else 1}
+            if start in CAN:
+                result["agentCapabilities"] = CAN[start]
+            send(dict(reply, result=result))
+        elif method in ("session/new", "session/resume", "session/load"):
+            told = params.get("_meta", {}).get("paihuo", {})
+            target, folder = told.get("target", target), told.get("files")
+            if folder:  # It may keep data of its own there, too.
+                with open(os.path.join(folder, "own.json"), "w") as fh:
+                    fh.write("{}")
+            if method == "session/load":
+                replay(folder)
             send(dict(reply, result=session))
         elif method == "session/prompt":
             turn += 1
-            if target == "hang":
+            text = params["prompt"][0]["text"]
+            asked = json.loads(text) if target == "files" else {}
+            do_files(folder, asked)
+            if target == "hang" or asked.get("hang"):
                 chunk("on it\n")
                 waiting = reply
                 continue
@@ -118,7 +163,7 @@ def main():
             if target == "limit":
                 send(dict(reply, error={"code": -32603, "message": "rate limited"}))
                 continue
-            say(target, turn, params["prompt"][0]["text"])
+            say(target, turn, text)
             reason = "refusal" if target == "refusal" else "end_turn"
             send(dict(reply, result={} if target == "odd" else {"stopReason": reason}))
             if target == "leave":
