@@ -184,7 +184,7 @@ def write_config(folder, name, *rows):
 def copy_paihuo(folder):
     os.mkdir(folder)
     shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py"):
+    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py"):
         src = os.path.join(ROOT, bridge)
         if os.path.exists(src):
             shutil.copy(src, folder)

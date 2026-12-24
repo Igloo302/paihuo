@@ -18,7 +18,7 @@ os.environ.pop("PAIHUO_FOLDERS", None)  # And their own folders.
 # And they never reach the real Grok Bot or Chrome.
 os.environ.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
 os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
-for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL"):
+for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR"):
     os.environ.pop(name, None)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
@@ -72,7 +72,7 @@ MODES = (
 
 def write_state_dir(path):
     shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py"):
+    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py"):
         src = os.path.join(ROOT, bridge)
         if os.path.exists(src):
             shutil.copy(src, path)
