@@ -165,7 +165,12 @@ def cdp_status(port=None):
     return {"ok": False, "mode": "none", "port": port, "ws_url": ""}
 
 
-def launch_profile_chrome(port=None, profile_dir=None, timeout=20):
+def child_env():
+    """The environment for Chrome. paihuo puts its own function here."""
+    return dict(os.environ)
+
+
+def launch_profile_chrome(port=None, profile_dir=None, timeout=20, stop_event=None):
     """Launch a dedicated Chrome instance with a persistent user-data-dir (never touches default profile)."""
     port = CDP_PORT if port is None else port
     profile_dir = CHROME_PROFILE if profile_dir is None else profile_dir
@@ -196,13 +201,28 @@ def launch_profile_chrome(port=None, profile_dir=None, timeout=20):
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=child_env(),
+        start_new_session=True,  # It stays open when paihuo ends.
     )
     deadline = time.time() + timeout
     while time.time() < deadline:
         if get_version(port):
             return {"port": port, "launched": True, "mode": "http"}
-        time.sleep(0.25)
-    raise GeminiWebError("Chrome started but debug port %s never opened" % port)
+        _pause(stop_event, 0.25)
+    raise GeminiWebError(
+        "Chrome started but debug port %s never opened. If a Chrome with the profile "
+        "%s is already open, quit it and try again" % (port, profile_dir)
+    )
+
+
+def _open_own_chrome(port, stop_event):
+    """Start the Chrome of launch_profile_chrome() if no Chrome answers.
+
+    Not before `launch` has been used once: nobody is signed in to a new profile,
+    and the user may want the everyday Chrome for this.
+    """
+    if os.path.isdir(CHROME_PROFILE) and not cdp_status(port)["ok"]:
+        launch_profile_chrome(port, stop_event=stop_event)
 
 
 class _WS(object):
@@ -973,6 +993,7 @@ def run_turn(
 
     try:
         _pause(stop_event)
+        _open_own_chrome(port, stop_event)
         cdp, real_target_id = connect_tab(
             target_id=target_id,
             tab_url=tab_url,

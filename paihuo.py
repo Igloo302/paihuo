@@ -40,6 +40,14 @@ VERSION = "0.1.0"
 HOST = "127.0.0.1"
 PORT = 8977
 ISLAND = os.path.expanduser("~/.vibe-island/bin/island")
+# The app, not its `island` command, which may be a link into it.
+ISLAND_APP = re.compile(r"/Vibe Island\.app/Contents/MacOS/(?!island *$)[^/\n]+$", re.M)
+ISLAND_HINT = (
+    "Vibe Island 没有打开，打开它就能用；其他目标不受影响。 / "
+    "Vibe Island is not open. Open it to use its targets; all others work."
+)
+PS = "/bin/ps"
+PS_SEC = 2
 TIMEOUT_SEC = 60
 MAX_CHARS = 6000
 BODY_MAX = 1_000_000
@@ -60,9 +68,11 @@ WAIT_DONE = ("waiting_for_input", "done", "failed")
 RUN_DONE = WAIT_DONE + ("missing",)
 HEALTH_ISLAND_SEC = 5
 HEALTH_CACHE_SEC = 30
+HEALTH_LOOK_SEC = 2
 HEALTH_OLD_SEC = 60
 HEALTH_LOCK = threading.Lock()
 ISLAND_HEALTH = (float("-inf"), None)  # when Island answered, what it said
+ISLAND_LOOKED = float("-inf")  # when /health last checked on an app that was closed
 SESSIONS_LOCK = threading.Lock()
 ISLAND_SESSIONS = (float("-inf"), float("-inf"), None)  # began, ended, the answer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -213,6 +223,30 @@ def clipped_payload(code, stdout, stderr):
 
 def island_installed():
     return os.path.exists(ISLAND)
+
+
+def running_programs():
+    """The paths of all programs that run, one a line; empty if nobody knows."""
+    if sys.platform != "darwin":  # Elsewhere ps gives no paths, and there is no app.
+        return ""
+    options = {"encoding": "utf-8", "errors": "replace", "timeout": PS_SEC}
+    try:
+        proc = subprocess.run([PS, "-axo", "comm="], capture_output=True, **options)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def island_closed():
+    """Fields for the answer after the command has failed: the app is not open.
+
+    Nothing if it is open, or if that cannot be found out. Only after the
+    command, because perhaps that can start the app by itself.
+    """
+    programs = running_programs() if island_installed() else ""
+    if not programs.strip() or ISLAND_APP.search(programs):
+        return {}
+    return {"island": "not_running", "hint": ISLAND_HINT}
 
 
 TOKEN_ENV_NAMES = set()  # every token_env that a config file has had
@@ -2612,6 +2646,8 @@ gemini_web = _load_bridge_module("gemini_web")
 doubao_desktop = _load_bridge_module("doubao_desktop")
 if grokbot_desktop is not None:
     grokbot_desktop.child_env = child_env
+if gemini_web is not None:
+    gemini_web.child_env = child_env
 if doubao_desktop is not None:
     doubao_desktop.child_env = child_env
 
@@ -4006,7 +4042,8 @@ MCP_TOOLS = [
         "name": "health",
         "description": (
             "Check paihuo itself: its version, the number of targets of each kind, "
-            "and whether Vibe Island is ok, missing (not installed) or in error. "
+            "and whether Vibe Island is ok, missing (not installed), not_running "
+            "(its app is not open: tell the user to open it) or in error. "
             "What it says about Vibe Island may be up to a minute old; targets asks "
             "Vibe Island at once and gives the names of the targets."
         ),
@@ -4056,14 +4093,19 @@ def exec_merged(args, empty, merge):
             "island": "missing",
         }
     code, stdout, stderr, timed_out = run_island(args, clip_output=False)
+    closed = {}
     if timed_out:
-        return 504, {
-            "exit_code": code,
-            "stdout": clip(stdout),
-            "stderr": stderr,
-            "error": "timeout",
-        }
+        closed = island_closed()
+        if not closed:
+            return 504, {
+                "exit_code": code,
+                "stdout": clip(stdout),
+                "stderr": stderr,
+                "error": "timeout",
+            }
+        stdout = ""  # It may be cut off anywhere.
     payload = {"exit_code": code, "stderr": stderr}
+    failed = code != 0
     try:
         payload["stdout"] = merge(stdout)
     except (ValueError, TypeError):
@@ -4071,9 +4113,9 @@ def exec_merged(args, empty, merge):
         if stdout.strip():
             note = "unexpected island output: " + stdout
             payload["stderr"] = clip("\n".join(filter(None, [stderr, note])))
-        payload["island"] = "error"
-    if code != 0:
-        payload["island"] = "error"
+        failed = True
+    if failed:
+        payload.update(closed or island_closed() or {"island": "error"})
     return 200, payload
 
 
@@ -4183,6 +4225,8 @@ def exec_start(body, hop=False):
         args.extend(["--effort", effort])
     code, stdout, stderr, timed_out = run_island(args, clip_output=False)
     payload = clipped_payload(code, stdout, stderr)
+    if code != 0:
+        payload.update(island_closed())
     if timed_out:
         payload["error"] = "timeout"
         return 504, payload
@@ -4208,9 +4252,10 @@ def exec_wait_sid(sid, timeout_s, hop=False):
         if err == "missing":
             return 404, {"error": "sid not found"}
         if err == "timeout":
-            return 504, {"error": "timeout", "stderr": detail}
+            return 504, {"error": "timeout", "stderr": detail, **island_closed()}
         if err:
-            return 502, {"error": "sessions failed", "stderr": clip(detail)}
+            answer = {"error": "sessions failed", "stderr": clip(detail)}
+            return 502, dict(answer, **island_closed())
         last_sid = row.get("sid") or sid
         last_activity = row.get("activity")
         if last_activity in WAIT_DONE:
@@ -4240,7 +4285,8 @@ def own_run_rows(sids, with_island, last_seen, since):
     if with_island:
         code, stdout, stderr, timed_out = island_sessions(since)
         if timed_out:
-            return None, (504, {"error": "timeout", "stderr": stderr})
+            answer = {"error": "timeout", "stderr": stderr}
+            return None, (504, dict(answer, **island_closed()))
         problem = stderr or stdout
         if code == 0:
             problem = "failed to parse sessions"
@@ -4250,7 +4296,8 @@ def own_run_rows(sids, with_island, last_seen, since):
             except (ValueError, json.JSONDecodeError, TypeError):
                 pass
         if problem is not None:
-            return None, (502, {"error": "sessions failed", "stderr": clip(problem)})
+            answer = {"error": "sessions failed", "stderr": clip(problem)}
+            return None, (502, dict(answer, **island_closed()))
     rows = rows + local_session_rows(include_archived=True)
     found = {}
     for sid in sids:
@@ -4338,6 +4385,7 @@ def exec_show_extract_result(sid):
         ["show", sid, "--limit", str(SHOW_EXTRACT_LIMIT)],
         clip_output=False,
     )
+    closed = island_closed() if code != 0 else {}
     if timed_out:
         return 504, {
             "exit_code": code,
@@ -4347,6 +4395,7 @@ def exec_show_extract_result(sid):
             "found": False,
             "result": "",
             **details({}),
+            **closed,
         }
     found = None
     if code == 0:
@@ -4360,6 +4409,7 @@ def exec_show_extract_result(sid):
         "result": found if found is not None else "",
         "stderr": clip(stderr),
         **details({}),
+        **closed,
     }
 
 
@@ -4380,6 +4430,8 @@ def exec_show_response(sid, limit, offset):
         args.extend(["--limit", str(limit + offset)])
     code, stdout, stderr, timed_out = run_island(args, clip_output=False)
     payload = dict(clipped_payload(code, stdout, stderr), **numbers)
+    if code != 0:
+        payload.update(island_closed())
     if timed_out:
         payload["error"] = "timeout"
         return 504, payload
@@ -4418,6 +4470,8 @@ def exec_island(args, timeout=TIMEOUT_SEC):
         args, timeout=timeout, clip_output=False
     )
     payload = clipped_payload(code, stdout, stderr)
+    if code != 0:
+        payload.update(island_closed())
     if timed_out:
         payload["error"] = "timeout"
         return 504, payload
@@ -4736,7 +4790,7 @@ def ask_island_health():
             return "ok", len(data["targets"])
         except (ValueError, TypeError, RecursionError):
             pass
-    return "error", None
+    return island_closed().get("island", "error"), None
 
 
 def island_health():
@@ -4744,9 +4798,10 @@ def island_health():
 
     /health needs no key, so its callers must not start a process each. One of
     them asks Island. The others get the last answer, or wait for the new one
-    if there is none or it is too old to be of use.
+    if there is none or it is too old to be of use. If the app was closed, it may
+    be opened at any moment; to look at that is quick, even if Island hangs.
     """
-    global ISLAND_HEALTH
+    global ISLAND_HEALTH, ISLAND_LOOKED
     if not island_installed():
         return "missing", None
     when, answer = ISLAND_HEALTH
@@ -4755,9 +4810,19 @@ def island_health():
         return answer
     try:
         when, answer = ISLAND_HEALTH
-        if time.monotonic() - when >= HEALTH_CACHE_SEC:
+        now = time.monotonic()
+        renew = now - when >= HEALTH_CACHE_SEC
+        look = now - ISLAND_LOOKED >= HEALTH_LOOK_SEC
+        if (renew or look) and answer == ("not_running", None):
+            ISLAND_LOOKED = now
+            renew = renew or not island_closed()
+        if renew:
             answer = ask_island_health()
-            ISLAND_HEALTH = (time.monotonic(), answer)
+            when = time.monotonic()
+            if answer[0] == "error" and when - ISLAND_LOOKED < HEALTH_CACHE_SEC:
+                # The app was just opened and may need a moment: ask again soon.
+                when -= HEALTH_CACHE_SEC - HEALTH_LOOK_SEC
+            ISLAND_HEALTH = (when, answer)
         return answer
     finally:
         HEALTH_LOCK.release()
@@ -4774,6 +4839,7 @@ def count_targets(path, load):
 def health_payload():
     """Counts only: anyone who reaches the port can read this."""
     state, count = island_health()
+    hint = {"hint": ISLAND_HINT} if state == "not_running" else {}
     return {
         "status": "ok",
         "version": VERSION,
@@ -4789,6 +4855,7 @@ def health_payload():
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
         "island": state,
+        **hint,
     }
 
 

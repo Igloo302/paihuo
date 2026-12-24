@@ -179,6 +179,8 @@ class ServerCase(unittest.TestCase):
         self.mod.WAIT_POLL_SEC = 0.05
         self.mod.ACP_CANCEL_WAIT_SEC = 0.5
         self.mod.ISLAND = os.path.join(self.dir, "no-island")
+        # Whether Vibe Island is open on this computer must not matter: nobody knows.
+        self.mod.running_programs = lambda: ""
         self.mod.ensure_logs_dir()
         self.httpd = self.mod.Server(("127.0.0.1", 0), self.mod.Handler)
         self.port = self.httpd.server_address[1]

@@ -670,13 +670,31 @@ class BridgeUnitTest(ServerCase):
             with mock.patch.object(
                 db, "_running_copies", lambda: ["/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork"]
             ):
-                with self.assertRaisesRegex(db.DoubaoError, "Quit it and try again"):
+                with self.assertRaisesRegex(db.DoubaoError, "Quit it and try again") as raised:
                     db.launch(timeout=0, profile_dir=os.path.join(self.dir, "doubao-profile"))
+                self.assertIn(self.dir, str(raised.exception))  # Which app has to be quit.
             self.assertEqual(spawned, [])
             with mock.patch.object(db, "_running_copies", lambda: []):
                 with self.assertRaisesRegex(db.DoubaoError, "never opened"):
                     db.launch(timeout=0, profile_dir=os.path.join(self.dir, "doubao-profile"))
             self.assertEqual(len(spawned), 1)
+
+    def test_the_other_doubao_app_does_not_matter(self):
+        """Doubao and Doubao Work are two apps, and only one of them is started."""
+        db = self.mod.doubao_desktop
+        work = "/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork"
+        plain = "/Applications/Doubao.app/Contents/MacOS/Doubao"
+        listed = mock.Mock(returncode=0, stdout="/sbin/launchd\n%s\n%s --x\n" % (work, plain))
+        for app, copies in (
+            ("/Applications/DoubaoWork.app", [work]),
+            (work, [work]),
+            ("/Applications/Doubao.app", [plain + " --x"]),
+            ("/opt/other", [work, plain + " --x"]),  # Nobody knows which one that is.
+        ):
+            with mock.patch.object(db, "APP_PATH", app), mock.patch.object(
+                db.subprocess, "run", lambda *_a, **_kw: listed
+            ):
+                self.assertEqual(db._running_copies(), copies, app)
 
 
 class GeminiTabTest(ServerCase):
