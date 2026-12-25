@@ -190,6 +190,19 @@ Response includes `duration_sec`, `process_exit_code` and optional `attention`. 
 
 ---
 
+### 2.5 Control-Plane Gate & Event Stream (`pause`, `unpause`, `events`)
+
+For lightweight local control planes (menu-bar apps, status widgets) without polling:
+
+- `POST /pause` (Bearer): Sets the in-memory dispatch gate. Body may be empty or `{}` (defaults to `paused: true`), or `{"paused": true|false}`. Invalid non-boolean `paused` returns `400`. Returns `200 {"paused": <bool>}`.
+- `POST /unpause` (Bearer): Clears the dispatch gate (`200 {"paused": false}`). Note: distinct from `POST /resume`, which reopens an individual session.
+- While paused, `POST /start` (single task and batch fan-out) returns `503 {"error": "dispatch paused", "code": "dispatch_paused"}`. Running turns, `POST /stop`, `POST /send`, `POST /archive`, and all read routes remain available.
+- `GET /events` (Bearer; enforces the same local-loopback / same-origin HTTPS `Origin` check as `/mcp`, returning `403` on disallowed origins): Returns `text/event-stream; charset=utf-8` emitting `event: status` frames carrying only lightweight counts and gate state:
+  `{"seq", "reason", "paused", "running", "attention", "failed", "ts"}`.
+  It never streams raw logs, prompts, or secrets. Idle connections send `: keepalive` comments (default every 20s). Pass `?once=1` to receive only the initial `snapshot` frame and close.
+
+---
+
 ## 3. Conclusion-Only Contract (`RESULT:`)
 
 To protect the calling agent's context window from long transcripts:
@@ -223,7 +236,8 @@ To protect the calling agent's context window from long transcripts:
     "plugins": 1,
     "nodes": 1
   },
-  "island": "ok"
+  "island": "ok",
+  "paused": false
 }
 ```
 
