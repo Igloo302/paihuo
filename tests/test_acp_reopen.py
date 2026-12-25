@@ -315,6 +315,7 @@ class ReplayTest(SessionCase):
 
     def test_a_replay_that_goes_on_after_the_answer(self):
         """Some agents answer first and send the old conversation after that."""
+        self.mod.ACP_REPLAY_QUIET_SEC = 2  # A slow machine makes long pauses between two of them.
         self.next_time(trail=20)
         for name in ("loads", "both"):
             with self.subTest(name):

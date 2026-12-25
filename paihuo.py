@@ -10552,6 +10552,10 @@ def main():
             signal.signal(signum, signal.SIG_IGN)
         httpd.server_close()
         stop_all("paihuo stopped")
+        if httpd.ending:
+            # All is saved, and stderr keeps nothing back. At its own end, Python 3.9
+            # can crash if a request is just starting a thread.
+            os._exit(0)
 
 
 if __name__ == "__main__":

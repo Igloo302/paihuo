@@ -160,6 +160,30 @@ class RestartTest(unittest.TestCase):
                 time.sleep(0.05)
         self.assertEqual(proc.wait(timeout=15), 0)
 
+    def test_the_end_does_not_go_through_the_one_of_python(self):
+        """There, Python 3.9 can crash if a request is just starting a thread."""
+        code = (
+            "import atexit, os, paihuo, signal, threading\n"
+            "paihuo.PORT = %d\n"
+            "paihuo.ISLAND = '/nonexistent/island'\n"
+            "atexit.register(print, 'the end of Python')\n"
+            "print('ready', flush=True)\n"
+            "end = threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGTERM))\n"
+            "serve = paihuo.Server.serve_forever\n"
+            "paihuo.Server.serve_forever = lambda self: (end.start(), serve(self))\n"
+            "paihuo.main()\n" % self.port
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=self.dir,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual((done.returncode, done.stdout), (0, "ready\n"), done.stderr)
+        self.assertIn("paihuo listening on", done.stderr)
+
     def check_exit(self, signum):
         proc = self.boot()
         # Neither of them ends by itself when paihuo goes away.
