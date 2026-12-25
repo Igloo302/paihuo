@@ -235,8 +235,10 @@ class BridgeHttpTest(ServerCase):
             port=None,
             on_started=None,
             stop_event=None,
+            model=None,
+            effort=None,
         ):
-            calls.append((prompt, target_id, tab_url, create_new))
+            calls.append((prompt, target_id, tab_url, create_new, model, effort))
             if on_started:
                 on_started({"target_id": "tab-42"})
             if prompt == "block":
@@ -273,7 +275,7 @@ class BridgeHttpTest(ServerCase):
             },
         )
         self.assertEqual(status, 200, payload)
-        self.assertEqual(payload["ignored"], ["folder", "model", "effort"])
+        self.assertEqual(payload["ignored"], ["folder"])
         sid = payload["sid"]
         self.assertEqual(self.wait(sid), "done")
         self.assertEqual(self.result(sid)["result"], "gem ok 1")
@@ -281,14 +283,21 @@ class BridgeHttpTest(ServerCase):
         self.assertEqual((row["kind"], row["target"]), ("gemini", "gemini:web"))
 
         # Multi-turn send reuses target_id/tab_url and create_new=False
-        self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "second"})[0], 200)
+        self.assertEqual(
+            self.call(
+                "POST",
+                "/send",
+                {"sid": sid, "text": "second", "model": "neon", "effort": "low"},
+            )[0],
+            200,
+        )
         self.assertEqual(self.wait(sid), "done")
         self.assertEqual(self.result(sid)["result"], "gem ok 2")
         self.assertEqual(
             calls,
             [
-                ("first", None, None, True),
-                ("second", "tab-42", "https://gemini.google.com/app/c1", False),
+                ("first", None, None, True, "pro", "high"),
+                ("second", "tab-42", "https://gemini.google.com/app/c1", False, "neon", "low"),
             ],
         )
 

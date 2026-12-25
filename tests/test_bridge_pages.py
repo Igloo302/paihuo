@@ -45,6 +45,13 @@ class PageCase(ServerCase):
             bridge.POLL_SEC = 0.05
         self.doubao.POLL_SEC = 0.05
         self.gemini.HISTORY_SETTLE_SEC = 0.5
+        self.gemini.READY_SETTLE_SEC = 0.0
+        self.gemini.PASTE_SETTLE_SEC = 0.0
+        self.gemini.IMG_DL_BTN_GRACE_SEC = 0.0
+        self.gemini.TRANSIENT_RETRY_DELAY_SEC = 0.0
+        self.gemini._MANAGED_TABS.clear()
+        self.gemini._OWN_CHROME_LAUNCHED = False
+        self.gemini._LAST_ACTIVITY = None
         self.new_stub()
 
     def new_stub(self, **settings):
@@ -853,6 +860,154 @@ class DoubaoPageTest(PageCase):
         status, payload = self.call("POST", "/start", {"target": DOUBAO, "text": "x"})
         self.assertEqual(status, 400)
         self.assertIn("/nonexistent/doubao", payload["error"])
+
+
+class GeminiEnhancementsAndLifecycleTest(PageCase):
+    def test_mode_and_effort_selection_and_negative_guards(self):
+        stub = self.new_stub()
+        targets = {row["id"]: row for row in self.rows("/targets")[1]["targets"]}
+        self.assertIn("models", targets[GEMINI])
+        self.assertIn("efforts", targets[GEMINI])
+
+        status, payload = self.call(
+            "POST",
+            "/start",
+            {"target": GEMINI, "text": "calc", "model": "helium", "effort": "medium"},
+        )
+        self.assertEqual(status, 200, payload)
+        self.assertNotIn("ignored", payload)
+        sid = payload["sid"]
+        self.assertEqual(self.ends(sid)[0], "done")
+        tab = stub.pages["tab1"]
+        self.assertEqual((tab.mode, tab.effort), ("Helium", "Medium"))
+
+        # Switch on /send
+        status, _p = self.call(
+            "POST",
+            "/send",
+            {"sid": sid, "text": "again", "model": "neon", "effort": "low"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.ends(sid)[0], "done")
+        self.assertEqual((tab.mode, tab.effort), ("Neon", "Low"))
+
+        # Locked model fails and closes its throwaway tab
+        status, payload = self.call(
+            "POST",
+            "/start",
+            {"target": GEMINI, "text": "hi", "model": "carbon"},
+        )
+        self.assertEqual(status, 200)
+        activity, result, _md = self.ends(payload["sid"])
+        self.assertEqual(activity, "failed")
+        self.assertIn("locked", result.lower())
+        self.assertTrue(stub.happened("CLOSE"))
+
+        # Auto + effort fails and closes its throwaway tab
+        before_closes = len(stub.happened("CLOSE"))
+        status, payload = self.call(
+            "POST",
+            "/start",
+            {"target": GEMINI, "text": "hi", "model": "auto", "effort": "high"},
+        )
+        self.assertEqual(status, 200)
+        activity, result, _md = self.ends(payload["sid"])
+        self.assertEqual(activity, "failed")
+        self.assertIn("not available", result.lower())
+        self.assertGreater(len(stub.happened("CLOSE")), before_closes)
+
+    def test_image_prompt_omits_report_suffix_and_text_keeps_it(self):
+        stub = self.new_stub()
+        sid_img = self.start(GEMINI, text="请画一张极简风格的白色背景咖啡杯图标", report=True)
+        self.assertEqual(self.ends(sid_img)[0], "done")
+        sent_img = stub.happened("SEND")[-1][1]
+        self.assertNotIn("RESULT:", sent_img)
+
+        sid_txt = self.start(GEMINI, text="请计算 12 乘以 12 等于多少", report=True)
+        self.assertEqual(self.ends(sid_txt)[0], "done")
+        sent_txt = stub.happened("SEND")[-1][1]
+        self.assertIn("RESULT:", sent_txt)
+
+    def test_transient_refusal_retries_once_and_closes_old_tab(self):
+        stub = self.new_stub(reply="身为一个语言模型，我没办法提供这方面的帮助。")
+        orig_next = stub.next_answer
+        count = {"n": 0}
+
+        def next_ans():
+            count["n"] += 1
+            if count["n"] == 1:
+                return "身为一个语言模型，我没办法提供这方面的帮助。"
+            return "recovered\nRESULT: retry ok"
+
+        stub.next_answer = next_ans
+        sid = self.start(GEMINI, text="hello")
+        activity, result, _md = self.ends(sid)
+        self.assertEqual((activity, result), ("done", "retry ok"))
+        self.assertEqual(len(stub.happened("OPEN")), 2)
+        self.assertEqual(len(stub.happened("CLOSE")), 1)
+        stub.next_answer = orig_next
+
+    def test_managed_tab_lru_archive_and_idle_browser_reap(self):
+        stub = self.new_stub()
+        user_tab = stub.open_tab(OF_THE_USER)
+        old_max = self.gemini.MAX_MANAGED_TABS
+        old_idle = self.gemini.TAB_IDLE_SEC
+        old_browser_idle = self.gemini.IDLE_CLOSE_BROWSER_SEC
+        self.addCleanup(
+            lambda: (
+                setattr(self.gemini, "MAX_MANAGED_TABS", old_max),
+                setattr(self.gemini, "TAB_IDLE_SEC", old_idle),
+                setattr(self.gemini, "IDLE_CLOSE_BROWSER_SEC", old_browser_idle),
+            )
+        )
+        self.gemini.MAX_MANAGED_TABS = 2
+        self.gemini.TAB_IDLE_SEC = 0
+        self.gemini.IDLE_CLOSE_BROWSER_SEC = 10
+
+        sids = []
+        for i in range(3):
+            sid = self.start(GEMINI, text="msg %d" % i)
+            self.assertEqual(self.ends(sid)[0], "done")
+            sids.append(sid)
+
+        # User tab stays untouched; oldest managed tab was evicted by LRU cap=2
+        self.assertIn(user_tab.id, stub.pages)
+        self.assertEqual(len(self.gemini._MANAGED_TABS), 2)
+        self.assertTrue(stub.happened("CLOSE"))
+
+        # Archiving a session whose tab was moved away by user leaves it open
+        moved_entry = self.mod.registry_session(sids[1])
+        moved_tab = stub.pages.get(moved_entry["target_id"])
+        if moved_tab is not None:
+            moved_tab.url = "https://mail.example/inbox"
+            self.assertEqual(self.post("/archive", sids[1])[0], 200)
+            self.assertIn(moved_tab.id, stub.pages)
+
+        # Archiving a session still on its conversation closes its managed tab
+        last_entry = self.mod.registry_session(sids[2])
+        last_tid = last_entry["target_id"]
+        self.assertIn(last_tid, stub.pages)
+        self.assertEqual(self.post("/archive", sids[2])[0], 200)
+        self.assertNotIn(last_tid, stub.pages)
+
+        # Idle browser close refuses active_port/everyday Chrome
+        self.gemini._LAST_ACTIVITY = time.monotonic() - 20
+        self.gemini._OWN_CHROME_LAUNCHED = False
+        with mock.patch.object(
+            self.gemini,
+            "cdp_status",
+            return_value={"ok": True, "mode": "active_port", "port": stub.port, "ws_url": stub.ws()},
+        ):
+            res_everyday = self.gemini.reap_idle(port=stub.port, busy=False)
+        self.assertFalse(res_everyday["closed_browser"])
+        self.assertEqual(stub.happened("BROWSER_CLOSE"), [])
+
+        # Idle browser close succeeds for own-profile HTTP Chrome when idle
+        self.gemini._OWN_CHROME_LAUNCHED = True
+        self.gemini._LAST_ACTIVITY = time.monotonic() - 20
+        res_own = self.gemini.reap_idle(port=stub.port, busy=False)
+        self.assertTrue(res_own["closed_browser"])
+        self.assertEqual(len(stub.happened("BROWSER_CLOSE")), 1)
 
 
 if __name__ == "__main__":
