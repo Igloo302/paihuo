@@ -50,6 +50,9 @@ def _clean_env(home_dir: str, extra: dict | None = None) -> dict:
         "GOOGLE_API_KEY",
         "DEEPSEEK_API_KEY",
         "GROQ_API_KEY",
+        "CODEBUDDY_API_KEY",
+        "CODEBUDDY_AUTH_TOKEN",
+        "CODEBUDDY_CONFIG_DIR",
         "GROKBOT_APP",
         "GROKBOT_CDP_PORT",
         "GEMINI_CHROME_BIN",
@@ -331,6 +334,97 @@ class ScanAndDoctorTest(CliAgentUxBase):
         self.assertEqual(by_id2["grokbot:desktop"]["status"], "disabled")
         self.assertEqual(by_id2["doubao:desktop"]["status"], "disabled")
         self.assertEqual(by_id2["gemini:web"]["status"], "error")
+
+    def test_scan_and_init_know_codebuddy(self):
+        fake_bin = os.path.join(self.tmp, "tools")
+        os.makedirs(fake_bin)
+        secret = "sk-" + secrets.token_hex(10)
+
+        def scan(kind="cli", **extra):
+            env = _clean_env(self.home, extra)
+            with mock.patch.dict(os.environ, env, clear=True):
+                res = paihuo_cli.scan_all_targets(
+                    self.install_dir, 8977, search_path=fake_bin, home=self.home
+                )
+            self.assertNotIn(secret, json.dumps(res, ensure_ascii=False))
+            [row] = [row for row in res["targets"] if row["id"] == kind + ":codebuddy"]
+            return row
+
+        def note(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+
+        row = scan()
+        self.assertEqual(row["status"], "not_installed")
+        # The packages with shorter names are other programs.
+        self.assertIn("@tencent-ai/codebuddy-code", row["fix"])
+
+        _make_exec(fake_bin, "codebuddy")
+        row = scan()
+        self.assertEqual(row["status"], "needs_login")
+        self.assertIn("CODEBUDDY_API_KEY", row["fix"])
+        self.assertIn("paihuo init --refresh", row["fix"])
+        for name in ("CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN"):
+            self.assertEqual(scan(**{name: secret})["status"], "needs_config")
+
+        # The editor makes this folder too, and the program writes such settings itself.
+        config = os.path.join(self.home, ".codebuddy")
+        note(os.path.join(config, "settings.json"), '{"trustedDirectories": ["/"]}')
+        self.assertEqual(scan()["status"], "needs_login")
+
+        with mock.patch("paihuo_cli.build_service_path", return_value=fake_bin):
+            info = paihuo_cli.init_config(self.install_dir, refresh=True, home=self.home)
+        self.assertIn("codebuddy", [row["name"] for row in info["tools"]["clis"]])
+        self.assertEqual(scan()["status"], "needs_login")
+        entry = {"name": "codebuddy", "cmd": "codebuddy", "args": ["--acp"], "permission": "readonly"}
+        note(os.path.join(self.install_dir, "acp-targets.json"), json.dumps([entry]))
+        row = scan("acp")  # The same program with the same account.
+        self.assertEqual(row["status"], "needs_login")
+        self.assertIn("CODEBUDDY_API_KEY", row["fix"])
+
+        # A key of one's own may be in there, but nobody can say whether it works.
+        own = {
+            "settings.json": {"env": {"CODEBUDDY_API_KEY": secret}},
+            "models.json": {"models": [{"apiKey": secret}]},
+        }
+        for name, content in own.items():
+            elsewhere = os.path.join(self.home, "with-" + name)
+            note(os.path.join(elsewhere, name), json.dumps(content))
+            for kind in ("cli", "acp"):
+                row = scan(kind, CODEBUDDY_CONFIG_DIR=elsewhere)
+                self.assertEqual((row["status"], row["fix"]), ("ready", ""))
+                self.assertIn("没有检查", row["detail"])
+                self.assertIn(elsewhere, row["detail"])
+
+        base = {"darwin": "Library/Application Support"}.get(sys.platform, ".local/share")
+        sign_in = os.path.join(
+            self.home, base, "CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info"
+        )
+        note(sign_in, json.dumps({"auth": {"accessToken": secret}}))
+        for kind in ("cli", "acp"):
+            row = scan(kind)
+            self.assertEqual((row["status"], row["fix"]), ("ready", ""))
+            self.assertEqual(row["detail"], os.path.join(fake_bin, "codebuddy"))
+        note(sign_in + ".logged-out", "")  # What signing out leaves behind.
+        for kind in ("cli", "acp"):
+            self.assertEqual(scan(kind)["status"], "needs_login")
+            self.assertEqual(scan(kind, CODEBUDDY_API_KEY=secret)["status"], "ready")
+
+    def test_where_codebuddy_keeps_its_sign_in(self):
+        rest = "CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info"
+        for platform, base in (("darwin", "Library/Application Support"), ("linux", ".local/share")):
+            with self.subTest(platform):
+                home = os.path.join(self.tmp, platform)
+                path = os.path.join(home, base, rest)
+                os.makedirs(os.path.dirname(path))
+                with mock.patch.dict(os.environ, _clean_env(home), clear=True), mock.patch.object(
+                    paihuo_cli.sys, "platform", platform
+                ):
+                    self.assertFalse(paihuo_cli._check_cli_auth("codebuddy", home)[0])
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write("something")
+                    self.assertEqual(paihuo_cli._check_cli_auth("codebuddy", home), (True, "", ""))
 
     def test_scan_cli_filters_and_doctor_json_integration(self):
         res_all = self._run_cli("scan", "--dir", self.install_dir, "--json")

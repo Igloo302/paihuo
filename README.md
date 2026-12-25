@@ -771,9 +771,9 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:dsh`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:codebuddy`、`cli:dsh`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:dsh`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:codebuddy`, `cli:dsh`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
 
 `cmd` 和 `args` 里的路径，规则同 ACP：带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.sh` 等结尾的值，相对于 `paihuo.py` 所在目录解析。带 `{prompt}` 的，和 `Bash(./test.sh)`、`Edit(src/**)` 这样的权限规则除外，它们原样传给命令。
 
@@ -797,14 +797,15 @@ If the exit code is not 0, the result always begins with `FAIL`. A conclusion th
 
 ### 支持的 CLI / Supported CLIs
 
-示例配置里有下面几个。命令取自各自的 `--help`，都要先装好；除 OpenCode 外都要先登录，`dsh` 用的是 API key。
+示例配置里有下面几个。命令取自各自的 `--help`，`codebuddy` 的取自官方手册，还没有试过。都要先装好；除 OpenCode 外都要先登录，`dsh` 用的是 API key。
 
-These are in the example config. The commands come from each tool's `--help`. Install the tool first, and log in to it, except for OpenCode; `dsh` takes an API key.
+These are in the example config. The commands come from each tool's `--help`; that of `codebuddy` comes from its manual and was not tried yet. Install the tool first, and log in to it, except for OpenCode; `dsh` takes an API key.
 
 | `target` | 命令 / Command | 说明 / Notes |
 | --- | --- | --- |
 | `cli:claude` | `claude -p` | 能接着说，只读，见下文「能做什么，怎么放开」；`-p` 等同 `--print` / can go on, only reads, see "What it may do" below; `-p` is the same as `--print` |
 | `cli:codex` | `codex exec --json` | 能接着说，只读。`folder` 不在 Git 仓库里时它拒绝运行，在 `exec` 后面加 `--skip-git-repo-check` 才放行。不写 `folder` 也会这样：快速安装的 `workspace/` 不在仓库里 / can go on, only reads. It refuses to run if `folder` is not in a Git repository; `--skip-git-repo-check` after `exec` allows it. The same happens without `folder`: the `workspace/` of the quick install is not in a repository |
+| `cli:codebuddy` | `codebuddy -p` | CodeBuddy Code。能接着说，只读，**没有试过**，见下文「CodeBuddy Code」 / CodeBuddy Code. Can go on, only reads, **not tried**, see "CodeBuddy Code" below |
 | `cli:dsh` | `dsh headless --json` | DeepSeek Harness。能接着说，只读，见下文「DeepSeek Harness」 / DeepSeek Harness. Can go on, only reads, see "DeepSeek Harness" below |
 | `cli:grok` | `grok -p` | 等同 `--single` / same as `--single` |
 | `cli:opencode` | `opencode run` | 不登录时用它自带的免费模型。默认不询问就改文件、跑命令 / uses its own free model without a login. By default it edits files and runs commands without asking |
@@ -882,15 +883,15 @@ The old `codex` entry could change files in folders that Codex trusts; with `rea
 
 ### 能做什么，怎么放开 / What it may do, and how to allow more
 
-示例里的 `claude`、`codex` 和 `dsh` 是用来看的：能读文件、回答问题，不能改文件。`codex` 和 `dsh` 还能运行不改动文件的命令，`claude` 什么命令都不能运行。
+示例里的 `claude`、`codex`、`codebuddy` 和 `dsh` 是用来看的：能读文件、回答问题，不能改文件。`codex` 和 `dsh` 还能运行不改动文件的命令，`claude` 和 `codebuddy` 什么命令都不能运行。
 
-`claude` 的 `--disallowedTools` 不能省。只写 `--permission-mode` 时，你自己或项目的 Claude Code 设置里已经放行的操作（`permissions.allow`，例如 `Write` 或 `Bash(*)`），它照样会做。旧的 `claude` 条目也是这样。
+`claude` 的 `--disallowedTools` 不能省。只写 `--permission-mode` 时，你自己或项目的 Claude Code 设置里已经放行的操作（`permissions.allow`，例如 `Write` 或 `Bash(*)`），它照样会做。旧的 `claude` 条目也是这样。`codebuddy` 的 `--tools` 和 `--disallowedTools` 同样不能省。
 
 要让它们动手，就在 `args` 里换掉权限参数，它要在 `"{session}"` 前面：
 
-`claude`, `codex` and `dsh` in the example are there to look: they can read files and answer questions, but not change files. `codex` and `dsh` may also run commands that change nothing, `claude` no commands at all.
+`claude`, `codex`, `codebuddy` and `dsh` in the example are there to look: they can read files and answer questions, but not change files. `codex` and `dsh` may also run commands that change nothing, `claude` and `codebuddy` no commands at all.
 
-Keep `--disallowedTools` for `claude`. With `--permission-mode` alone it still does what the settings of Claude Code, yours or those of the project, already allow (`permissions.allow`, such as `Write` or `Bash(*)`). The old `claude` entry does so too.
+Keep `--disallowedTools` for `claude`. With `--permission-mode` alone it still does what the settings of Claude Code, yours or those of the project, already allow (`permissions.allow`, such as `Write` or `Bash(*)`). The old `claude` entry does so too. Keep `--tools` and `--disallowedTools` for `codebuddy` for the same reason.
 
 To let them do more, change the arguments for the rights in `args`; they come before `"{session}"`:
 
@@ -898,6 +899,7 @@ To let them do more, change the arguments for the rights in `args`; they come be
 | --- | --- | --- |
 | Claude | `"--permission-mode", "default"` 和 / and `"--disallowedTools", "Edit,Write,NotebookEdit,Bash,mcp__*"` | 去掉 `--disallowedTools` 和它后面的值，再换成 `"--permission-mode", "acceptEdits"`：能改、能删 `folder` 里的文件，包括用 `rm`、`mv` 这类命令；再加 `"--allowedTools", "Bash(npm test)"`，还能运行这条命令。或者 `"--permission-mode", "auto"`：由一个分类器决定每一步。你的设置里已经放行的，也都能做 / leave out `--disallowedTools` and its value, and write `"--permission-mode", "acceptEdits"`: it may change and delete files in `folder`, also with commands such as `rm` and `mv`; with `"--allowedTools", "Bash(npm test)"` it may also run this command. Or `"--permission-mode", "auto"`: a classifier decides about each step. It may also do all that your settings already allow |
 | Codex | `"--sandbox", "read-only"` | `"--sandbox", "workspace-write"`：能改 `folder` 里的文件，也能在里面运行命令，这些命令默认不能联网 / it may change files in `folder` and run commands there, without network by default |
+| CodeBuddy Code | `"--tools", "Read,Grep,Glob"`、`"--disallowedTools", "mcp__*"`、`"--strict-mcp-config"` 和 / and `"--permission-mode", "dontAsk"` | `"--tools", "Read,Grep,Glob,Edit,Write"` 和 `"--permission-mode", "acceptEdits"`：能改 `folder` 里的文件，不能运行命令。另外两项留着。没有试过 / `"--tools", "Read,Grep,Glob,Edit,Write"` and `"--permission-mode", "acceptEdits"`: it may change files in `folder`, but run no commands. Keep the other two. Not tried |
 | DeepSeek Harness | `"--permission-mode", "read-only"` 和 / and `"--approval-policy", "never"` | `"--permission-mode", "workspace-write"`：能改 `folder` 和临时目录里的文件，也能在里面运行命令，这些命令可以联网。`folder` 是 Git worktree、又要它提交时，再加上 `"--add-dir"` 和主仓库 `.git` 的绝对路径。`danger-full-access` 则什么都不拦。`"--approval-policy", "never"` 都留着 / it may change files in `folder` and in the temporary folders, and run commands there, with network. If `folder` is a Git worktree and it should commit, add `"--add-dir"` and the absolute path of the `.git` of the main repository. `danger-full-access` stops nothing at all. Keep `"--approval-policy", "never"` in every case |
 
 - 一轮运行时，agent 想要更多权限也问不到人：问题到不了你这里，`attention` 一直是空的，这一步直接被拒绝。结论里说缺权限时，先改 `args`，再 `/send` 让它接着做。
@@ -910,6 +912,29 @@ To let them do more, change the arguments for the rights in `args`; they come be
 - `--allowedTools` and `--disallowedTools` take several values, so never put them directly before `"{prompt}"`: the prompt would become one of them.
 - `claude -p` 会运行项目里设置的 hooks，即使你从来没有信任过这个目录。只把它派到你信任的项目里。
 - `claude -p` runs the hooks that a project has set up, even in a folder you have never trusted. Send it only to projects that you trust.
+
+### CodeBuddy Code
+
+`cli:codebuddy` 用的是腾讯 [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/headless) 官方的非交互模式 `codebuddy -p`。示例照 2.191.9 时的官方手册写成，**还没有用真实的程序试过**：先派一个小任务看看，再 `/send` 一句。它更新很快，选项可能会变。
+
+`cli:codebuddy` uses `codebuddy -p`, the official non-interactive mode of [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/headless) by Tencent. The example follows the official manual as of 2.191.9 and was **not tried with the real program yet**: start with a small task, then `/send` one more message. New versions come often, so its options may change.
+
+- 官方的 npm 包叫 `@tencent-ai/codebuddy-code`，要 Node 18.20 以上；不装 Node 可以用 `brew install Tencent-CodeBuddy/tap/codebuddy-code`。npm 上叫 `codebuddy` 和 `codebuddy-code` 的包是别的程序，却也会装上 `codebuddy` 命令；Homebrew 的 cask `codebuddy` 是编辑器。`cmd` 不要写成简称 `cbc`：Homebrew 的 formula `cbc` 是一个数学求解器。`paihuo init` 只看有没有叫 `codebuddy` 的命令，所以自己确认一下：`codebuddy --version` 会打印版本号，例如 `2.191.9`。
+- The official npm package is `@tencent-ai/codebuddy-code`. It needs Node 18.20 or later; without Node, use `brew install Tencent-CodeBuddy/tap/codebuddy-code`. The packages `codebuddy` and `codebuddy-code` on npm are other programs, although they install a command `codebuddy` too; the Homebrew cask `codebuddy` is the editor. Do not write the short name `cbc` as `cmd`: the Homebrew formula `cbc` is a mathematical solver. `paihuo init` only looks for a command named `codebuddy`, so check it yourself: `codebuddy --version` prints a version, such as `2.191.9`.
+- 先在终端里运行一次 `codebuddy` 并登录；也可以用 `CODEBUDDY_API_KEY`，key 来自中国站时还要 `CODEBUDDY_INTERNET_ENVIRONMENT=internal`。作为服务运行的 paihuo 看不到只写在 `~/.zshrc` 里的变量，可以写进 `~/.codebuddy/settings.json` 的 `env`。
+- Run `codebuddy` once in a terminal and sign in. `CODEBUDDY_API_KEY` works too; a key of the Chinese site also needs `CODEBUDDY_INTERNET_ENVIRONMENT=internal`. When paihuo runs as a service, it does not see variables that are only in `~/.zshrc`; `env` in `~/.codebuddy/settings.json` is a place for them.
+- `paihuo scan` 只看登录文件在不在，不读它：macOS 上是 `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info`，Linux 上是 `~/.local/share` 下面的同一个文件；旁边有 `.logged-out` 就是退出了登录。手册说登录信息在系统钥匙串里，但几个公开的项目在真实的程序那里看到的都是这个文件，这里还没有确认。没有登录，但 `~/.codebuddy/settings.json` 里有 `env` 或 `apiKeyHelper`，或者有 `~/.codebuddy/models.json` 时，它报「可用」，并注明没有检查里面的 key。
+- `paihuo scan` only looks whether the file of the sign-in is there, and does not read it: `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info` on macOS, the same file below `~/.local/share` on Linux; a `.logged-out` next to it means that you have signed out. The manual says that the sign-in is in the keychain of the system, but several public projects found this file with the real program; it is not confirmed here yet. Without a sign-in, but with `env` or `apiKeyHelper` in `~/.codebuddy/settings.json`, or with a `~/.codebuddy/models.json`, it reports the target as ready and says that it did not check the key in there.
+- 它只有 `Read`、`Grep`、`Glob` 三个工具。`--strict-mcp-config` 让它不启动 MCP 服务，你自己的和项目的都不启动；`mcp__*` 再把 MCP 工具全部禁用。按手册，`-p` 不问你是否信任这个项目，所以项目里的 hooks 仍可能运行。只把它派到你信任的项目里。
+- It has only the tools `Read`, `Grep` and `Glob`. `--strict-mcp-config` keeps it from starting MCP servers, yours as well as those of the project, and `mcp__*` denies every MCP tool on top of that. According to the manual, `-p` does not ask whether you trust a project, so the hooks of the project may still run. Send it only to projects that you trust.
+- 手册没有写失败时的退出码。按公开的实测记录，失败时通常也是 0，所以结果多半是 `FAIL extract`。原因在 `logs/<sid>.md` 最后一行的 `errors` 或 `error` 里；这个文件是空的，就在 `logs/<sid>.stderr.log` 里。没有登录时，原因里有 `Authentication required`；对话已经不在了，是 `No conversation found`，这时要重新 `/start`。
+- The manual does not say which exit code a failure has. According to public records of real runs it is usually 0 as well, so the result is mostly `FAIL extract`. The reason is in `errors` or `error` in the last line of `logs/<sid>.md` or, if that file is empty, in `logs/<sid>.stderr.log`. If you are not signed in, it has `Authentication required`. If the conversation is gone, it is `No conversation found`; then use `/start` again.
+- 按手册，重新打开对话时，它会把以前的内容再打印一遍。带着新问题时应当不会，但还没有试过。万一也会，而新的一轮又失败了，结果就是旧的回答。
+- According to the manual, it prints what came before once more when it opens a conversation again. With a new message it should not, but this was not tried. If it does, and the new turn fails, the result is the old answer.
+- `/show` 只有最后的回答，运行时是空的。对话存在 `~/.codebuddy/projects`。
+- `/show` has only the final answer, and nothing while the command runs. The conversations are in `~/.codebuddy/projects`.
+- 按手册，它也能作为 ACP agent 运行，**没有试过**，所以不在示例配置里；要试就加进 `acp-targets.json`：`{"name": "codebuddy", "cmd": "codebuddy", "args": ["--acp", "--tools", "Read,Grep,Glob", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--permission-mode", "default"], "permission": "readonly"}`。
+- According to the manual it can also run as an ACP agent. This was **not tried**, so it is not in the example config; to try it, add this to `acp-targets.json`: `{"name": "codebuddy", "cmd": "codebuddy", "args": ["--acp", "--tools", "Read,Grep,Glob", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--permission-mode", "default"], "permission": "readonly"}`.
 
 ### DeepSeek Harness
 

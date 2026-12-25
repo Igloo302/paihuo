@@ -62,6 +62,7 @@ TARGET_STATUS_LABELS = {
 CLI_INSTALL_HINTS = {
     "claude": "安装 Claude Code CLI（如 npm i -g @anthropic-ai/claude-code），完成后运行 paihuo init --refresh。",
     "codex": "安装 Codex CLI（如 npm i -g @openai/codex），完成后运行 paihuo init --refresh。",
+    "codebuddy": "安装 CodeBuddy Code（如 npm i -g @tencent-ai/codebuddy-code；叫 codebuddy 或 codebuddy-code 的 npm 包是别的程序），完成后运行 paihuo init --refresh。",
     "grok": "安装 Grok CLI，完成后运行 paihuo init --refresh。",
     "opencode": "安装 OpenCode CLI，完成后运行 paihuo init --refresh。",
 }
@@ -337,7 +338,10 @@ def _json_file_has_any_key(path: str, keys: Sequence[str]) -> bool:
 
 
 def _check_cli_auth(name: str, home: str) -> Tuple[bool, str, str]:
-    """Read-only auth check without printing or storing any credential value."""
+    """Read-only auth check without printing or storing any credential value.
+
+    Returns (not known to be missing, detail, fix).
+    """
     if name == "claude":
         env_keys = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX")
         if (
@@ -356,6 +360,31 @@ def _check_cli_auth(name: str, home: str) -> Tuple[bool, str, str]:
         ):
             return True, "", ""
         return False, "未检测到登录态或 OPENAI_API_KEY", "运行 codex login 登录（或设置 OPENAI_API_KEY），然后重试。"
+    if name == "codebuddy":
+        # The manual names the keychain, but public projects that looked at the real
+        # program (2.181 to 2.191) found this file, and next to it a mark after signing
+        # out. CODEBUDDY_CONFIG_DIR does not move it.
+        data = "Library/Application Support" if sys.platform == "darwin" else ".local/share"
+        sign_in = os.path.join(
+            home, data, "CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info"
+        )
+        if (
+            os.environ.get("CODEBUDDY_API_KEY")
+            or os.environ.get("CODEBUDDY_AUTH_TOKEN")
+            or (_nonempty_file(sign_in) and not os.path.exists(sign_in + ".logged-out"))
+        ):
+            return True, "", ""
+        folder = os.path.expanduser(os.environ.get("CODEBUDDY_CONFIG_DIR") or os.path.join(home, ".codebuddy"))
+        if (
+            _json_file_has_any_key(os.path.join(folder, "settings.json"), ("apiKeyHelper", "env"))
+            or _nonempty_file(os.path.join(folder, "models.json"))
+        ):
+            return True, "未检测到登录态；%s 里可能有自己的 key，没有检查" % folder, ""
+        return (
+            False,
+            "未检测到登录态或 CODEBUDDY_API_KEY",
+            "在终端运行一次 codebuddy 并登录（或设置 CODEBUDDY_API_KEY），然后重试。",
+        )
     if name == "grok":
         if (
             os.environ.get("XAI_API_KEY")
@@ -588,9 +617,10 @@ def scan_all_targets(
             add_target("cli:" + name, "standard", "cli", "not_installed", configured, "未找到命令 %s" % cmd.strip(), hint)
             continue
         authed, auth_detail, auth_fix = _check_cli_auth(name, base_home)
+        found = "%s（%s）" % (bin_path, auth_detail) if auth_detail else bin_path
         if not authed:
             fix = auth_fix if configured else auth_fix + " 随后运行 paihuo init --refresh。"
-            add_target("cli:" + name, "standard", "cli", "needs_login", configured, "%s（%s）" % (bin_path, auth_detail), fix)
+            add_target("cli:" + name, "standard", "cli", "needs_login", configured, found, fix)
             continue
         if not configured:
             add_target(
@@ -599,11 +629,11 @@ def scan_all_targets(
                 "cli",
                 "needs_config",
                 False,
-                bin_path,
+                found,
                 "运行 paihuo init --refresh 将 cli:%s 加入 cli-targets.json。" % name,
             )
             continue
-        add_target("cli:" + name, "standard", "cli", "ready", True, bin_path, "")
+        add_target("cli:" + name, "standard", "cli", "ready", True, found, "")
 
     # 2. ACP targets (standard)
     acp_cfg_raw, acp_cfg_err = _load_optional_json_list(os.path.join(install_dir, "acp-targets.json"))
@@ -676,6 +706,13 @@ def scan_all_targets(
         if not bin_path:
             add_target("acp:" + name, "standard", "acp", "not_installed", configured, "未找到命令 %s" % cmd_str, "安装 %s 并确保其在 PATH 中。" % cmd_str)
             continue
+        if os.path.basename(cmd_str) == "codebuddy":
+            authed, auth_detail, auth_fix = _check_cli_auth("codebuddy", base_home)
+            if auth_detail:
+                bin_path = "%s（%s）" % (bin_path, auth_detail)
+            if not authed:
+                add_target("acp:" + name, "standard", "acp", "needs_login", configured, bin_path, auth_fix)
+                continue
         add_target("acp:" + name, "standard", "acp", "ready" if configured else "needs_config", configured, bin_path, "" if configured else "将 acp:%s 加入 acp-targets.json。" % name)
 
     # 3. Vibe Island bridge (standard)
@@ -2518,7 +2555,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if cli_names:
         say("  [OK] 检测到命令行工具：%s" % "、".join(cli_names))
     else:
-        say("  [!] 未检测到 claude/codex/dsh/grok/opencode，已配置 mock 目标用于自检")
+        say("  [!] 未检测到 claude/codex/codebuddy/dsh/grok/opencode，已配置 mock 目标用于自检")
 
     if args.no_start:
         planned_mode, planned_fallback = ("background", None) if args.no_service else choose_service_mode()
@@ -3034,7 +3071,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     elif tools["examples_error"]:
         warn("clis", "示例配置不可用，没有检查命令行工具：%s" % tools["examples_error"])
     else:
-        warn("clis", "未检测到 claude/codex/dsh/grok/opencode（不影响 mock 自检；安装后运行 paihuo init --refresh）")
+        warn("clis", "未检测到 claude/codex/codebuddy/dsh/grok/opencode（不影响 mock 自检；安装后运行 paihuo init --refresh）")
     if tools["npx"]:
         ok("npx", "检测到 npx：%s" % tools["npx"])
     else:

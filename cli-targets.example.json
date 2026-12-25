@@ -19,6 +19,17 @@
     "error": "json-field:error.message"
   },
   {
+    "name": "codebuddy",
+    "cmd": "codebuddy",
+    "args": ["-p", "--tools", "Read,Grep,Glob", "--disallowedTools", "mcp__*",
+             "--strict-mcp-config", "--permission-mode", "dontAsk",
+             "--output-format", "stream-json", "{session}", "{prompt}"],
+    "resume": ["--resume", "{id}"],
+    "session_id": "json-field:session_id",
+    "extract": "json-field:result",
+    "error": "json-field:errors.0"
+  },
+  {
     "name": "dsh",
     "cmd": "dsh",
     "args": ["headless", "--json", "--permission-mode", "read-only",
