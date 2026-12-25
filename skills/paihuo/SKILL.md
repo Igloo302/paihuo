@@ -86,7 +86,7 @@ paihuo '/show?sid=<sid>&extract=result'
 | 要做什么 | 命令 |
 | --- | --- |
 | 接着说（一部分 `cli:` 目标和插件不行，返回 400，要重新派） | `paihuo /send -d '{"sid": "<sid>", "text": "…"}'`，然后再等。先取好上一轮的结论：新的一轮开始后，旧的就查不到了 |
-| 一次派几个 | 每个 `/start` 都加上同一个 `"run": "<自己取的名字>"`，再用 `paihuo '/wait?run=<名字>&timeout=100'` 一起等 |
+| 一次派几个 | 每个 `/start` 加上同一个 `"run": "<自己取的名字>"`，再用 `paihuo '/wait?run=<名字>&timeout=100'` 一起等；也可直接用 `/start` 传 `tasks` 批派（支持 `max_concurrent`、`timeout` 与 `wait: true`）或用 `/wait?sids=a,b` 并行等齐并拿汇总 `summary`（单路失败或超时会自动隔离） |
 | 看所有的活 | `paihuo /sessions`，结论在 `result`，`mine` 是 `true` 的是经 paihuo 派的 |
 | 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'`。`acp:`、`cli:` 和插件会话的回答里有 `note` 时，对话还在，可以接着说；没有就要重新派 |
 | 彻底结束，并从列表里去掉 | `paihuo /archive -d '{"sid": "<sid>"}'`。之后不能再接着说，日志还在。只归档自己派的，或用户点名的 |
