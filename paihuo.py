@@ -1884,6 +1884,9 @@ class AcpClient(object):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(stuck)
+                # Something the agent has started can still hold the pipe open.
+                if self.closed and self._exited():
+                    raise RuntimeError("acp process exited")
                 if poller.poll(int(min(0.2, remaining) * 1000) + 1):
                     try:
                         data = data[os.write(fd, data[:65536]) :]
@@ -9134,13 +9137,47 @@ class PluginCheck(AcpClient):
 
     # All of it, so that no value of a variable in it is cut in two: see hide().
     stderr_keep = ACP_STDERR_MAX
+    ending = False  # A signal sets it for the class: see check_plugin_command().
 
-    def __init__(self, target, folder, say):
+    def __init__(self, target, folder, report):
         AcpClient.__init__(self, "acp-check", target, folder)
-        self.say = say
+        self.report = report
+        self.talker = None  # The thread of talk().
+        self.cut_off = False  # By a signal.
         self.strays = 0  # Lines on stdout that are no messages.
         self.stop_reason = None
         self.ended = None  # How: "itself", "asked" or "forced".
+
+    def talk(self, prompt, multi_turn):
+        """Everything before the end of the plugin, in a thread of its own.
+
+        Raises KeyboardInterrupt if a signal comes first. The signal handler must
+        not raise it: in the middle of a wait that would break a lock.
+        """
+        trouble = []
+
+        def work():
+            try:
+                self.start_process()
+                self.initialize_and_new()
+                if prompt is not None:
+                    check_turn(self, prompt, multi_turn)
+            except BaseException as exc:
+                trouble.append(exc)
+
+        self.talker = threading.Thread(target=work, daemon=True)
+        self.talker.start()
+        while self.talker.is_alive():
+            if self.ending:
+                self.cut_off = True
+                raise KeyboardInterrupt
+            self.talker.join(0.02)
+        if trouble:
+            raise trouble[0]
+
+    def say(self, mark, text):
+        if not self.cut_off:  # Else it is no fault of the plugin.
+            self.report.say(mark, text)
 
     def last_errors(self):
         return ""  # check_session() says it, once.
@@ -9185,6 +9222,11 @@ class PluginCheck(AcpClient):
         if isinstance(result, dict):
             self.stop_reason = result.get("stopReason")
         return AcpClient._turn_fields(self, result)
+
+    def _check_agent(self, waiter):
+        if self.cut_off:
+            raise KeyboardInterrupt  # run_prompt() lets it pass and reads no log.
+        AcpClient._check_agent(self, waiter)
 
     def kill(self):
         if self.proc is not None and self.ended is None:
@@ -9293,12 +9335,9 @@ def check_session(plugin, name, prompt, folder, report):
     """Start a plugin in a folder, talk to it as paihuo does, and end it."""
     # The check ends it, so that it can say how that went.
     target = dict(plugin_target(plugin, name, {}), multi_turn=True)
-    client = PluginCheck(target, folder, report.say)
+    client = PluginCheck(target, folder, report)
     try:
-        client.start_process()
-        client.initialize_and_new()
-        if prompt is not None:
-            check_turn(client, prompt, plugin["multi_turn"])
+        client.talk(prompt, plugin["multi_turn"])
     except KeyboardInterrupt:
         report.say("FAIL", "the check was ended before it was done")
         return
@@ -9309,10 +9348,8 @@ def check_session(plugin, name, prompt, folder, report):
         report.say("FAIL", reason)
         return
     finally:
-        try:
-            client.kill()
-        except KeyboardInterrupt:  # It comes only once: see check_plugin_command().
-            client.kill()
+        client.kill()
+        client.talker.join(5)  # Else it could still write into the folder.
         for thread in (client.reader, client.err_reader):
             if thread is not None:
                 thread.join(5)
@@ -9384,15 +9421,16 @@ def check_plugin_command(args):
     signals = end_signals()
 
     def end(_signum, _frame):
-        # A second one must not disturb the end of the plugin. A window that is
-        # closed can send two.
-        for signum in signals:
-            signal.signal(signum, signal.SIG_IGN)
-        raise KeyboardInterrupt
+        PluginCheck.ending = True  # No exception: see PluginCheck.talk().
 
     for signum in signals:
         signal.signal(signum, end)
-    return check_plugin(options.check_plugin, options.target, options.prompt)
+    try:
+        return check_plugin(options.check_plugin, options.target, options.prompt)
+    finally:
+        # A window that is closed can send two. The second one must not disturb
+        # the end of Python either, which goes back to the default handlers.
+        signal.pthread_sigmask(signal.SIG_BLOCK, signals)
 
 
 # Nodes: a node is the paihuo of another machine. A target or a sid with its name

@@ -3514,6 +3514,18 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_plugin_check(cmd: Sequence[str], **options: object) -> "subprocess.CompletedProcess[str]":
+    """subprocess.run() would kill the check on Ctrl-C, and the plugin would go on."""
+    proc = subprocess.Popen(cmd, **options)
+    try:
+        stdout, stderr = proc.communicate()
+    except KeyboardInterrupt:
+        proc.terminate()  # Ctrl-C has told it already, but a plain SIGINT has not.
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
 def cmd_check_plugin(args: argparse.Namespace) -> int:
     global JSON_MODE
     install_dir = resolve_dir(args.dir)
@@ -3593,7 +3605,8 @@ def cmd_check_plugin(args: argparse.Namespace) -> int:
     python_bin = default_python_bin()
     cmd = [python_bin, os.path.join(install_dir, "paihuo.py"), "--check-plugin"] + forwarded
     if JSON_MODE:
-        done = subprocess.run(cmd, cwd=install_dir, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+        done = run_plugin_check(cmd, cwd=install_dir, text=True, **pipes)
         stdout_lines = done.stdout.splitlines()
         stderr_lines = done.stderr.splitlines()
         failures = [line for line in stdout_lines if line.startswith("FAIL")]
@@ -3620,8 +3633,7 @@ def cmd_check_plugin(args: argparse.Namespace) -> int:
             payload["hints"] = ["请根据 failures 或 stdout_lines 修正插件清单与程序后重试。"]
         emit_json(payload)
         return rc
-    done = subprocess.run(cmd, cwd=install_dir)
-    return done.returncode
+    return run_plugin_check(cmd, cwd=install_dir).returncode
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
