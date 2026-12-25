@@ -1074,7 +1074,7 @@ class AgentUxTest(unittest.TestCase):
              mock.patch("paihuo_cli.subprocess.run", side_effect=fake_launchctl_fail), \
              mock.patch("paihuo_cli.start_background", return_value=None) as bg_mock, \
              mock.patch("paihuo_cli.wait_until_healthy", return_value=({"targets": {}}, {"stdout": '{"targets":[{"id":"acp:mock"}]}'})):
-            mode, note, _health, target_ids = paihuo_cli._start_and_verify(
+            mode, note, _service_note, _health, target_ids = paihuo_cli._start_and_verify(
                 install_dir, 9201, "com.igloo.fallback", sys.executable, None, no_service=False
             )
         self.assertEqual(mode, "background")
@@ -1096,7 +1096,7 @@ class AgentUxTest(unittest.TestCase):
              mock.patch("paihuo_cli.subprocess.run", side_effect=fake_systemctl_fail), \
              mock.patch("paihuo_cli.start_background", return_value=None) as bg_mock2, \
              mock.patch("paihuo_cli.wait_until_healthy", return_value=({"targets": {}}, {"stdout": '{"targets":[{"id":"acp:mock"}]}'})):
-            mode2, note2, _health2, _ids2 = paihuo_cli._start_and_verify(
+            mode2, note2, _service_note2, _health2, _ids2 = paihuo_cli._start_and_verify(
                 install_dir, 9202, "paihuo-fallback", sys.executable, None, no_service=False
             )
         self.assertEqual(mode2, "background")

@@ -90,9 +90,9 @@ An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails a
 
 ### 一键安装 / Quick Install
 
-一条命令即可安装到 `~/.paihuo`、生成密钥和配置、启动本机服务并验证健康（默认端口 `8977`；重复运行不会覆盖已有密钥和配置）：
+一条命令即可安装到 `~/.paihuo`、生成密钥和配置、启动本机服务并验证健康（默认端口 `8977`；重复运行不会覆盖已有密钥和配置，也保留你加进服务文件的变量）：
 
-One command installs paihuo into `~/.paihuo`, creates the key and configs, starts the local service, and verifies health (default port `8977`; re-running preserves existing keys and configs):
+One command installs paihuo into `~/.paihuo`, creates the key and configs, starts the local service, and verifies health (default port `8977`; re-running preserves existing keys and configs, and the variables that you added to the service file):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash
@@ -144,7 +144,7 @@ paihuo mcp-config --client claude-code --json
 
 All CLI subcommands (including `check-plugin` and `serve`) support `--json` / `PAIHUO_JSON=1` and emit single-line JSON with `ok`, `command`, and `exit_code`. Exit codes: `0` success, `1` operational/check error, `2` invalid arguments, `130` interrupted.
 
-关键字段 / Key fields：`ok`、`exit_code`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`targets_by_tier`（`status` / `doctor`）、`service_mode`、`service_fallback`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
+关键字段 / Key fields：`ok`、`exit_code`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`targets_by_tier`（`status` / `doctor`）、`service_mode`、`service_fallback`、`service_note`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
 
 ### 手动安装 / Manual Install
 
@@ -168,9 +168,9 @@ Island sessions need the Vibe Island CLI. Without Island, set up just the kind o
 
 ACP targets that use `npx` download on first use, which can exceed the 30-second start limit. Run the command once in a terminal first.
 
-默认端口是 8977，可用环境变量 `PAIHUO_PORT` 改成 1 到 65535 之间的值；值无效时不会启动。监听地址固定为 `127.0.0.1`。用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。
+默认端口是 8977，可用环境变量 `PAIHUO_PORT` 改成 1 到 65535 之间的值；值无效时不会启动。监听地址固定为 `127.0.0.1`。用 `paihuo` 命令时，用 `--port` 换端口，例如 `paihuo restart --port 9000`，它会记住；你直接写进服务文件的 `PAIHUO_PORT` 会被它改回。只有自己用 `launchctl` 或 `systemctl` 管理手写的服务文件时，才在那里加这个变量。
 
-The default port is 8977. Set the environment variable `PAIHUO_PORT` to use another one, from 1 to 65535; paihuo does not start with a bad value. The address is always `127.0.0.1`. With launchd, add the variable to `EnvironmentVariables` in the plist.
+The default port is 8977. Set the environment variable `PAIHUO_PORT` to use another one, from 1 to 65535; paihuo does not start with a bad value. The address is always `127.0.0.1`. With the `paihuo` command, change the port with `--port`, such as `paihuo restart --port 9000`; it remembers the port, and sets back a `PAIHUO_PORT` that you write into the service file. Add the variable there only if you wrote that file yourself and manage it with `launchctl` or `systemctl`.
 
 ```bash
 PAIHUO_PORT=9000 python3 paihuo.py
@@ -182,9 +182,9 @@ Only one paihuo can run in a folder. To run two at once, give the second one its
 
 ### launchd（可选 / optional）
 
-把路径换成你的用户目录和仓库位置。不要把真实密钥写进 plist。
+`install.sh` 和 `paihuo setup` 会写好并加载这个文件。要自己写，就把路径换成你的用户目录和仓库位置。不要把真实密钥写进 plist。
 
-Replace the paths with your home directory and checkout. Do not put the API key in the plist.
+`install.sh` and `paihuo setup` write and load this file for you. To write it yourself, replace the paths with your home directory and checkout. Do not put the API key in the plist.
 
 `~/Library/LaunchAgents/com.igloo.paihuo.plist`:
 
@@ -225,6 +225,24 @@ Replace the paths with your home directory and checkout. Do not put the API key 
 launchctl load ~/Library/LaunchAgents/com.igloo.paihuo.plist
 ```
 
+`paihuo start`、`restart` 和 `setup`（再次运行 `install.sh` 也一样）会更新这个文件，不管它是谁写的：
+
+- **你加的都保留。** `EnvironmentVariables` 里的其他变量，还有其他项目，例如 `ProcessType`、`SoftResourceLimits`，以及你改过的 `KeepAlive` 和 `RunAtLoad`。加好以后运行 `paihuo restart`，它们就生效。
+- **paihuo 自己管的每次重写。** `Label`、`ProgramArguments`、`WorkingDirectory`、两个日志路径，以及变量 `HOME`、`PATH` 和 `PAIHUO_PORT`；`Program` 和 `Disabled` 会去掉。`PATH` 来自运行命令的那个终端，再加上几个常用目录：要让 paihuo 找到别的目录里的命令，就在 `PATH` 里有它的终端运行 `paihuo restart`。
+- **你改过的东西被换掉时会告诉你。** 命令列出它们的名字（不显示变量的值），并把原文件存到安装目录，名字后面加 `.bak`，只有你能读。文件里的注释重写后也没有了，同样会提示。`--json` 时在 `service_note` 里。以前的版本没有记下它写的 `PATH`，所以升级后第一次重写时，只有 `PATH` 少了现在还存在的目录才会提示。
+- **读不懂或不能改写的文件不会动。** 命令报错 `service_file_unreadable` 或 `service_file_unwritable`，正在运行的服务继续运行。
+- **paihuo 写的文件只有你能读。** 以前的版本写的文件别人也能读：往里面加令牌之前，先对它运行 `chmod 600`。
+- `paihuo uninstall` 会删除这个文件，连同你加的变量。它读不懂或不能删除的文件会留下，安装目录里的 `.bak` 副本也会留下，命令会列出来；加 `--purge` 时副本也删除。
+
+`paihuo start`, `restart` and `setup` (so also `install.sh` when you run it again) update this file, whoever wrote it:
+
+- **What you added stays.** The other variables in `EnvironmentVariables`, and other keys, such as `ProcessType` or `SoftResourceLimits`, also a `KeepAlive` or `RunAtLoad` that you changed. Run `paihuo restart` after adding them, and they take effect.
+- **What paihuo controls is written anew each time.** `Label`, `ProgramArguments`, `WorkingDirectory`, the two log paths, and the variables `HOME`, `PATH` and `PAIHUO_PORT`; `Program` and `Disabled` are removed. `PATH` comes from the terminal in which you run the command, plus some usual directories: for commands in another directory, run `paihuo restart` in a terminal that has it in its `PATH`.
+- **It tells you when it replaces something that you changed.** The command names the settings (never the value of a variable) and saves the old file in the install folder, with `.bak` after its name, for you only. Comments in the file are lost too when it is rewritten, and it says so. With `--json` this is in `service_note`. Earlier versions did not record the `PATH` that they wrote, so the first time after an upgrade it mentions `PATH` only if directories that still exist are lost.
+- **A file that it cannot read or replace is left alone.** The command fails with `service_file_unreadable` or `service_file_unwritable`, and a running service goes on.
+- **Only you can read a file that paihuo wrote.** Others can read one from an earlier version: run `chmod 600` on it before you add a token.
+- `paihuo uninstall` deletes the file, together with the variables that you added. A file that it cannot read or delete stays, and so do the `.bak` copies in the install folder; the command names them. With `--purge` the copies are deleted too.
+
 ### systemd（Linux，可选 / optional）
 
 在 Linux 上可以作为用户服务运行，不需要 root。把路径换成你的仓库位置（`%h` 是你的用户目录），`PATH` 里要有各个 agent 命令所在的目录。不要把真实密钥写进这个文件。
@@ -259,9 +277,13 @@ journalctl --user -u paihuo
 loginctl enable-linger
 ```
 
-`KillMode=mixed` 让 paihuo 在停止时自己结束它的任务，并记下结果。下文说「加进 plist 的 `EnvironmentVariables`」的变量，在这里各写一行，例如 `Environment=PAIHUO_KEEP_DAYS=30`，再执行 `systemctl --user daemon-reload` 和 `systemctl --user restart paihuo`。
+`KillMode=mixed` 让 paihuo 在停止时自己结束它的任务，并记下结果。下文说「加进 plist 的 `EnvironmentVariables`」的变量，在这里各写一行，例如 `Environment=PAIHUO_KEEP_DAYS=30`，再执行 `paihuo restart`；不用 `paihuo` 命令时，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart paihuo`。
 
-`KillMode=mixed` lets paihuo end its own tasks when it stops, and record how they ended. Where the text below says to add a variable to `EnvironmentVariables` in the plist, add a line here instead, such as `Environment=PAIHUO_KEEP_DAYS=30`. Then run `systemctl --user daemon-reload` and `systemctl --user restart paihuo`.
+`paihuo start`、`restart` 和 `setup` 对这个文件的规则和上面的 plist 一样：你加的行（例如 `Environment=`、`EnvironmentFile=`、`MemoryMax=`）、改过的 `Restart` 和注释都保留；`ExecStart`、`WorkingDirectory` 以及变量 `PATH` 和 `PAIHUO_PORT` 每次重写。
+
+`KillMode=mixed` lets paihuo end its own tasks when it stops, and record how they ended. Where the text below says to add a variable to `EnvironmentVariables` in the plist, add a line here instead, such as `Environment=PAIHUO_KEEP_DAYS=30`. Then run `paihuo restart` or, without the `paihuo` command, `systemctl --user daemon-reload` and `systemctl --user restart paihuo`.
+
+`paihuo start`, `restart` and `setup` treat this file like the plist above: the lines that you added (such as `Environment=`, `EnvironmentFile=` or `MemoryMax=`), a `Restart` that you changed, and comments stay; `ExecStart`, `WorkingDirectory` and the variables `PATH` and `PAIHUO_PORT` are written anew each time.
 
 ### Tailscale Serve（可选 / optional）
 
