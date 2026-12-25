@@ -1397,14 +1397,14 @@ python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
 
 - **并发批派（`start`）**：传 `tasks`（最多 32 项，与顶层 `target` 互斥），可配置顶层默认 `text`/`folder`/`model`/`effort`/`report`/`task_timeout` 与并发上限 `max_concurrent`（1..16，默认 4）。遇到目标槽位 `429` 时自动排队背压（批派 ACP 会话完成后会自动让出槽位）；传 `wait: true` 可一步等待收敛（默认超时 HTTP 120s / MCP 45s）。
 - **多路等齐（`wait`）**：HTTP 支持 `?sids=a,b,c` 或重复 `?sid=a&sid=b`，MCP 支持 `sids: [...]`。传统 `?run=` 默认维持原格式不变，传 `summary=true` 或批派 `run` 返回统一的多路摘要。
-- **故障与超时隔离**：启动失败、非零退出、`RESULT: FAIL`、单任务超时（自动停止该路并标为 `timed_out`）、未知/歧义 `sid`、远端节点异常及 Island 未打开仅隔离对应分支，其余分支照常完成并即时带回结论。
+- **故障与超时隔离**：启动失败、非零退出、`RESULT: FAIL`、单任务超时（自动停止该路并标为 `timed_out`）、未知/歧义 `sid`、远端节点异常及 Island 未打开仅隔离对应分支，其余分支照常完成并带回结论。节点或 Island 暂时没有正常回答时会再问：批派里连续 30 秒都这样，这一路才算失败；用 `sids` 时一直问到 `timeout`，这时 `timed_out` 是 `true`。节点或 Island 上的一轮已经结束、但结论没取到时，这一路不会是 `ok`：`error` 写明原因和取结论的办法，再 `wait` 一次也会重新去取。
 - **确定性摘要**：内核零隐式 LLM 调用，返回 `counts`（`total`、`ok`、`failed`、`timed_out`、`running`、`queued`）及上限 4000 字符的逐行 `summary`。
 
 Without adding new MCP tools or HTTP routes, the core `start` and `wait` primitives support concurrent fan-out and multi-branch convergence:
 
 - **Batch fan-out (`start`)**: Pass `tasks` (up to 32 items, mutually exclusive with top-level `target`), optional top-level defaults (`text`/`folder`/`model`/`effort`/`report`/`task_timeout`), and `max_concurrent` (`1..16`, default `4`). Target `429` slot exhaustion queues with backpressure (finished batch ACP sessions yield idle slots automatically). Pass `wait: true` to block until convergence (default timeout: `120s` HTTP / `45s` MCP).
 - **Multi-sid fan-in (`wait`)**: HTTP accepts `?sids=a,b,c` or repeated `?sid=a&sid=b`; MCP accepts `sids: [...]`. Legacy `?run=` keeps its exact existing response unless `summary=true` or created via batch `start`.
-- **Failure & timeout isolation**: Start failures, non-zero exits, `RESULT: FAIL`, per-task timeouts (stops only the timed-out branch as `timed_out`), unknown/ambiguous `sid`s, peer errors, and closed Vibe Island isolate only the affected branch while healthy siblings return conclusions.
+- **Failure & timeout isolation**: Start failures, non-zero exits, `RESULT: FAIL`, per-task timeouts (stops only the timed-out branch as `timed_out`), unknown/ambiguous `sid`s, peer errors, and closed Vibe Island isolate only the affected branch while healthy siblings return conclusions. A node or Vibe Island that gives no good answer for a moment is asked again: in a batch, the branch fails only after 30 seconds of that; with `sids`, the wait goes on until `timeout`, and `timed_out` is `true` then. If a turn on a node or in Vibe Island is over but its conclusion could not be fetched, the branch is never `ok`: `error` says why and how to get the conclusion, and another `wait` asks for it again.
 - **Deterministic summary**: Zero implicit LLM calls; returns `counts` (`total`, `ok`, `failed`, `timed_out`, `running`, `queued`) and a rule-based multi-line `summary` capped at `4000` characters.
 
 ---

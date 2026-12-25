@@ -1160,7 +1160,8 @@ class RoundTripTest(ServerCase):
         rows = self.rows()[1]["sessions"]
         self.assertEqual([row["activity"] for row in rows], ["done", "done"])
         self.assertEqual([row["result"] for row in rows], ["FAIL stopped"] * 2)
-        self.assertEqual(self.show(sid)["markdown"], "")
+        # The last words of the agent may still come before the end.
+        self.assertIn(self.show(sid)["markdown"], ("", self.mod.A2A_CANCELED))
 
 
 if __name__ == "__main__":

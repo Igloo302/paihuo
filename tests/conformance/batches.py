@@ -7,7 +7,7 @@ very last check is about all answers that have come.
 import re
 import time
 
-from .basics import NO_PEER
+from .basics import ISLAND, NO_PEER
 from .client import (
     FACE,
     FAILS,
@@ -243,6 +243,21 @@ def wait_peers(v):
     due += [(sid, None, "") for sid in sids[len(good) :]]
     must([(row.get("sid"), row.get("activity"), row["result"]) for row in rows] == due, answer)
     return must(all(is_text(row.get("error")) for row in rows[len(good) :]), answer)
+
+
+@check("2.3", "wait-island", "null, and not over, for a sid that only Vibe Island may know")
+def wait_island(v):
+    """Whether Vibe Island answers just now or not. Only without it that is over at once."""
+    state = v.get("/health").field("island")
+    if state not in ISLAND:
+        raise Skip("/health does not say whether Vibe Island is installed")
+    answer = v.get("/wait", sids=v.nobody, timeout=1)
+    [row] = answered(answer, 1)
+    if state == "missing":
+        right = row.get("activity") == "failed" and is_text(row.get("error"))
+    else:
+        right = row.get("activity", "") is None and row["result"] == ""
+    return must(right, "Vibe Island is %s: %s" % (state, answer))
 
 
 # With a target: one message, and five more with --queue
