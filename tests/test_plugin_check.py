@@ -298,7 +298,7 @@ class CheckTest(PluginCase):
         self.assertIn("text  plain heard: hi\n      RESULT: turn 1\n", text)
         self.assertNotIn("note", text)
         meta = json.loads(self.messages()[1])["params"]["_meta"]
-        self.assertEqual(meta, {"paihuo": {"target": "plain"}})
+        self.assertEqual(meta, {"paihuo": {"target": "plain", "permission": "readonly"}})
 
     def test_every_problem_of_the_manifest_at_once(self):
         fields = {"api": 2, "version": MISSING, "targets": [], "env": ["A B", "NOT_SET"]}

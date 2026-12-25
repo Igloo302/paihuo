@@ -14,8 +14,8 @@ from tests.test_cli_tasks import TasksCase
 SKILL = os.path.join(ROOT, "skills", "paihuo", "SKILL.md")
 WINDOWS = {
     "gemini:web": "gemini_web.py",
-    "grokbot:desktop": "grokbot_desktop.py",
-    "doubao:desktop": "doubao_desktop.py",
+    "grokbot:desktop": "experimental/grokbot/grokbot_desktop.py",
+    "doubao:desktop": "experimental/doubao/doubao_desktop.py",
 }
 
 
@@ -136,8 +136,11 @@ class SkillTest(TasksCase):
             self.assertIn("写 `%s` 的一律%s" % (permission, word), limits[1])
             self.assertEqual(self.mod.pick_permission_option(options, permission), kind)
         self.assertIn("一次只能做一个活，`doubao:desktop` 不能接着说", limits[-1])
-        for kind in ("GEMINI", "GROKBOT", "DOUBAO"):
-            self.assertEqual(getattr(self.mod, kind + "_MAX_CONCURRENT"), 1)
+        self.assertEqual(self.mod.GEMINI_MAX_CONCURRENT, 1)
+        for name in ("grokbot", "doubao"):
+            with open(os.path.join(ROOT, "experimental", name, "plugin.json"), encoding="utf-8") as fh:
+                plugin = json.load(fh)
+            self.assertEqual((plugin["concurrent"], plugin.get("multi_turn", True)), (1, name != "doubao"))
 
     def test_every_wait_has_a_limit(self):
         """Without one, a caller with a limit of its own is cut off and hears nothing."""

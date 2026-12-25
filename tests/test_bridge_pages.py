@@ -1,9 +1,8 @@
-"""grokbot:desktop and gemini:web through a real paihuo, against tests/stub_cdp.py."""
+"""gemini:web through a real paihuo, against tests/stub_cdp.py."""
 
 import contextlib
 import functools
 import io
-import json
 import os
 import shutil
 import signal
@@ -17,33 +16,18 @@ from unittest import mock
 from tests.harness import ServerCase, free_port, http_json, load_module, write_state_dir
 from tests.stub_cdp import GEMINI_START, Dropped, PageError, StubDevTools
 
-GROK, GEMINI = BOTH = ("grokbot:desktop", "gemini:web")
-DOUBAO = "doubao:desktop"
-ALL_BRIDGES = (GROK, GEMINI, DOUBAO)
+GEMINI = "gemini:web"
 OF_THE_USER = GEMINI_START + "/of-the-user"
 
 
 class PageCase(ServerCase):
-    """The bridges find the stub where the programs would be."""
+    """The bridge finds the stub where Chrome would be."""
 
     def setUp(self):
         super().setUp()
-        self.grok, self.gemini, self.doubao = (
-            self.mod.grokbot_desktop,
-            self.mod.gemini_web,
-            self.mod.doubao_desktop,
-        )
-        self.grok.APP_PATH = self.dir  # Something that exists.
-        self.grok._start_app = lambda: self.fail("it would start Grok Bot")
-        self.grok._pgrep_running = lambda: False
-        self.doubao.APP_PATH = self.dir  # Something that exists.
-        self.doubao.PROFILE_DIR = os.path.join(self.dir, "doubao-profile")
-        self.doubao._start_app = lambda *_a, **_kw: self.fail("it would start Doubao Work")
-        self.doubao._running_copies = lambda: []
-        for bridge in (self.grok, self.gemini):
-            bridge.SETTLE_SEC = 0.2
-            bridge.POLL_SEC = 0.05
-        self.doubao.POLL_SEC = 0.05
+        self.gemini = self.mod.gemini_web
+        self.gemini.SETTLE_SEC = 0.2
+        self.gemini.POLL_SEC = 0.05
         self.gemini.HISTORY_SETTLE_SEC = 0.5
         self.gemini.READY_SETTLE_SEC = 0.0
         self.gemini.PASTE_SETTLE_SEC = 0.0
@@ -58,12 +42,10 @@ class PageCase(ServerCase):
         """Another browser in place of the last one."""
         stub = self.stub = StubDevTools()
         self.addCleanup(stub.close)
-        self.grok.CDP_PORT = self.gemini.CDP_PORT = self.doubao.CDP_PORT = stub.port
+        self.gemini.CDP_PORT = stub.port
         for name, value in settings.items():
             self.assertTrue(hasattr(stub, name), name)
             setattr(stub, name, value)
-        stub.add_grok_bot()
-        stub.add_doubao()
         return stub
 
     def until(self, check, limit=15):
@@ -91,21 +73,16 @@ class PageCase(ServerCase):
 
 class TurnTest(PageCase):
     def test_a_task_and_a_follow_up(self):
-        for target in BOTH:
-            stub = self.new_stub()
-            sid = self.start(target, text='say "hi"\nin two lines')
-            self.assertEqual(self.ends(sid)[:2], ("done", "ok %d" % stub.count))
-            self.send(sid, "and again")
-            text = "answer %d\nRESULT: ok %d" % (stub.count + 1, stub.count + 1)
-            self.assertEqual(self.ends(sid), ("done", text[-4:], text))
-            sent = [("SEND", 'say "hi"\nin two lines'), ("SEND", "and again")]
-            self.assertEqual(stub.happened("SEND", "STOP", "DELETE"), sent)
-            places = {where for kind, where, _text in stub.log if kind == "SEND"}
-            self.assertEqual(places, {"b1"} if target == GROK else {"tab1"})
-
-    def test_the_model_names_the_bot(self):
-        self.ends(self.start(GROK, model="foo"))
-        self.assertEqual(self.stub.log[0][:2], ("SEND", "b2"))
+        stub = self.stub
+        sid = self.start(GEMINI, text='say "hi"\nin two lines')
+        self.assertEqual(self.ends(sid)[:2], ("done", "ok %d" % stub.count))
+        self.send(sid, "and again")
+        text = "answer %d\nRESULT: ok %d" % (stub.count + 1, stub.count + 1)
+        self.assertEqual(self.ends(sid), ("done", text[-4:], text))
+        sent = [("SEND", 'say "hi"\nin two lines'), ("SEND", "and again")]
+        self.assertEqual(stub.happened("SEND", "STOP", "DELETE"), sent)
+        places = {where for kind, where, _text in stub.log if kind == "SEND"}
+        self.assertEqual(places, {"tab1"})
 
     def test_the_address_of_gemini_may_be_the_bare_host(self):
         self.gemini.GEMINI_URL = "https://gemini.google.com"
@@ -121,37 +98,18 @@ class TurnTest(PageCase):
             os.environ.pop("no_proxy", None)
             os.environ.pop("NO_PROXY", None)
             with mock.patch("urllib.request._opener", None):  # It keeps old settings.
-                for target in BOTH:
-                    self.assertEqual(self.ends(self.start(target))[0], "done", target)
-
-    def test_a_follow_up_goes_to_the_bot_that_start_has_named(self):
-        port, self.grok.CDP_PORT = self.grok.CDP_PORT, 1
-        self.grok._pgrep_running = lambda: True
-        sid = self.start(GROK, model="Foo")
-        self.assertIn("Quit it and try again", self.ends(sid)[1])
-        self.grok.CDP_PORT = port
-        self.send(sid)
-        self.assertEqual(self.ends(sid)[0], "done")
-        self.assertEqual(self.stub.log[0][:2], ("SEND", "b2"))
+                self.assertEqual(self.ends(self.start(GEMINI))[0], "done")
 
 
 class StopTest(PageCase):
     def test_nothing_is_sent_after_a_stop_while_the_page_loads(self):
         stubs = []
-        for target, slow, route in (
-            (GROK, "load_sec", "/stop"),
-            (GROK, "open_sec", "/archive"),
-            (GEMINI, "load_sec", "/stop"),
-            (GEMINI, "load_sec", "/archive"),
-        ):
-            with self.subTest(target=target, slow=slow, route=route):
-                stub = self.new_stub(**{slow: 3})
-                sid = self.start(target)
+        for route in ("/stop", "/archive"):
+            with self.subTest(route=route):
+                stub = self.new_stub(load_sec=3)
+                sid = self.start(GEMINI)
                 began = time.monotonic()
-                if target == GEMINI:
-                    self.until(lambda: "tab1" in stub.pages)
-                elif slow == "open_sec":
-                    self.until(lambda: stub.pages["grok"].sending)
+                self.until(lambda: "tab1" in stub.pages)
                 self.assertEqual(self.post(route, sid)[0], 200)
                 self.assertEqual(self.ends(sid), ("done", "FAIL stopped", ""))
                 self.assertLess(time.monotonic() - began, 2.5)
@@ -161,87 +119,66 @@ class StopTest(PageCase):
             self.assertEqual(stub.happened("SEND", "TYPE"), [])
 
     def test_a_stop_before_the_answer_shows_that_it_can_be_stopped(self):
-        for target in BOTH:
-            stub = self.new_stub(busy_after_sec=0.8, answer_sec=None)
-            sid = self.start(target)
-            self.until_sent()
-            self.assertEqual(self.post("/stop", sid)[0], 200)
-            self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
-            self.assertEqual(len(stub.happened("STOP")), 1, target)
-
-    def test_a_stop_or_an_error_before_grok_bot_returns_the_key(self):
-        stub = self.new_stub(key_sec=3, answer_sec=None)
-        sid = self.start(GROK)
+        stub = self.new_stub(busy_after_sec=0.8, answer_sec=None)
+        sid = self.start(GEMINI)
         self.until_sent()
         self.assertEqual(self.post("/stop", sid)[0], 200)
         self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
         self.assertEqual(len(stub.happened("STOP")), 1)
-        for fault in (Dropped(), PageError("the page is broken")):
-            stub = self.new_stub(faults=[fault], answer_sec=None)
-            self.assertEqual(self.ends(self.start(GROK))[0], "failed")
-            self.assertEqual(stub.faults, [])
-            self.assertEqual(stub.happened("SEND", "STOP")[1:], [("STOP", "")])
 
     def test_a_page_that_hangs_holds_up_neither_stop_nor_the_shutdown(self):
         self.mod.BRIDGE_STOP_WAIT_SEC = 1
-        self.grok.STOP_TRY_SEC = self.gemini.STOP_TRY_SEC = 2
+        self.gemini.STOP_TRY_SEC = 2
         for shutdown in (False, True):
-            for target in BOTH:
-                stub = self.new_stub(answer_sec=None)
-                sid = self.start(target)
-                self.until_sent()
-                stub.frozen = True
-                began = time.monotonic()
-                if shutdown:
-                    self.mod.stop_all("paihuo stopped")
-                    self.mod.STOPPING.clear()
-                else:
-                    self.assertEqual(self.post("/stop", sid)[0], 200)
-                self.assertLess(time.monotonic() - began, 5, target)
-                reason = "FAIL paihuo stopped" if shutdown else "FAIL stopped"
-                self.assertEqual(self.ends(sid)[1], reason)
+            stub = self.new_stub(answer_sec=None)
+            sid = self.start(GEMINI)
+            self.until_sent()
+            stub.frozen = True
+            began = time.monotonic()
+            if shutdown:
+                self.mod.stop_all("paihuo stopped")
+                self.mod.STOPPING.clear()
+            else:
+                self.assertEqual(self.post("/stop", sid)[0], 200)
+            self.assertLess(time.monotonic() - began, 5)
+            reason = "FAIL paihuo stopped" if shutdown else "FAIL stopped"
+            self.assertEqual(self.ends(sid)[1], reason)
 
     def test_the_time_limit_stops_the_answer(self):
-        self.mod.GROKBOT_TURN_HARD_SEC = self.mod.GEMINI_TURN_HARD_SEC = 1
-        for target in BOTH:
-            stub = self.new_stub(answer_sec=None)
-            sid = self.start(target)
-            self.assertEqual(self.ends(sid)[:2], ("failed", "FAIL timeout after 1s"))
-            self.assertEqual(len(stub.happened("STOP")), 1, target)
+        self.mod.GEMINI_TURN_HARD_SEC = 1
+        stub = self.new_stub(answer_sec=None)
+        sid = self.start(GEMINI)
+        self.assertEqual(self.ends(sid)[:2], ("failed", "FAIL timeout after 1s"))
+        self.assertEqual(len(stub.happened("STOP")), 1)
 
     def test_a_few_failed_polls_do_not_end_the_turn(self):
-        for target in BOTH:
-            for fault in (Dropped(), PageError("Promise was collected")):
-                stub = self.new_stub(answer_sec=0.5)
-                # The first poll of Gemini counts the answers before the prompt.
-                stub.faults = [None] * 3 + [fault] * 3
-                self.assertEqual(self.ends(self.start(target))[0], "done", target)
-                self.assertEqual(stub.faults, [])
-                self.assertEqual(len(stub.happened("SEND")), 1)
+        for fault in (Dropped(), PageError("Promise was collected")):
+            stub = self.new_stub(answer_sec=0.5)
+            # The first poll counts the answers before the prompt.
+            stub.faults = [None] * 3 + [fault] * 3
+            self.assertEqual(self.ends(self.start(GEMINI))[0], "done")
+            self.assertEqual(stub.faults, [])
+            self.assertEqual(len(stub.happened("SEND")), 1)
 
     def test_too_many_failed_polls_stop_the_answer(self):
-        for target in BOTH:
-            stub = self.new_stub(answer_sec=None)
-            sid = self.start(target)
-            self.until_sent()
-            stub.faults = [PageError("the page is broken")] * 1000
-            failed = ("failed", "FAIL the page is broken", "")
-            self.assertEqual(self.ends(sid), failed, target)
-            self.assertEqual(len(stub.happened("STOP")), 1, target)
+        stub = self.new_stub(answer_sec=None)
+        sid = self.start(GEMINI)
+        self.until_sent()
+        stub.faults = [PageError("the page is broken")] * 1000
+        self.assertEqual(self.ends(sid), ("failed", "FAIL the page is broken", ""))
+        self.assertEqual(len(stub.happened("STOP")), 1)
 
 
 class NotSentTest(PageCase):
     def test_a_lost_prompt_fails_soon(self):
-        for bridge in (self.grok, self.gemini):
-            bridge.SEND_CHECK_SEC = 0.5
-        for target, fault, reason in (
-            (GROK, "sends", "FAIL the prompt did not show up in the chat with Grok Bot"),
-            (GEMINI, "sends", "FAIL the prompt was not sent: it is still in the editor"),
-            (GEMINI, "types", "FAIL the prompt could not be typed into the editor"),
+        self.gemini.SEND_CHECK_SEC = 0.5
+        self.mod.GEMINI_TURN_HARD_SEC = 20
+        for fault, reason in (
+            ("sends", "FAIL the prompt was not sent: it is still in the editor"),
+            ("types", "FAIL the prompt could not be typed into the editor"),
         ):
-            self.mod.GROKBOT_TURN_HARD_SEC = self.mod.GEMINI_TURN_HARD_SEC = 20
             stub = self.new_stub(**{fault: False})
-            ended = self.ends(self.start(target))
+            ended = self.ends(self.start(GEMINI))
             self.assertEqual(ended, ("failed", reason, ""))
             self.assertEqual(stub.happened("SEND"), [])
 
@@ -421,56 +358,42 @@ class LaunchTest(PageCase):
 
 
 class ClosedAppTest(PageCase):
-    """The program is there but not open: paihuo opens it, and that is no fault."""
+    """Chrome is there but not open: paihuo opens it, and that is no fault."""
 
     def setUp(self):
         super().setUp()
         self.gemini.CHROME_BIN = sys.executable
         self.gemini.CHROME_PROFILE = os.path.join(self.dir, "chrome-profile")
         os.mkdir(self.gemini.CHROME_PROFILE)  # `gemini_web.py launch` was used before.
+        self.gemini.CDP_PORT = free_port()
         self.starts = []
-        self.grok._start_app = lambda: self.open_app(self.grok)
-        self.doubao._start_app = lambda *_args: self.open_app(self.doubao)
-        for bridge in (self.grok, self.gemini, self.doubao):
-            bridge.CDP_PORT = free_port()
 
     def popen(self, args, **options):
-        self.chrome = args, options
-        self.open_app(self.gemini)
-
-    def open_app(self, bridge):
-        """What a start of this program does. Without a stub nothing answers."""
-        self.starts.append(bridge)
+        """What a start of Chrome does. Without a stub nothing answers."""
+        self.starts.append((args, options))
         if self.answers:
-            stub = StubDevTools(bridge.CDP_PORT)
-            self.addCleanup(stub.close)
-            stub.add_grok_bot()
-            stub.add_doubao()
+            self.addCleanup(StubDevTools(self.gemini.CDP_PORT).close)
 
-    def turn(self, target):
+    def turn(self):
         with mock.patch.object(self.gemini.subprocess, "Popen", self.popen):
-            return self.ends(self.start(target))[:2]
+            return self.ends(self.start(GEMINI))[:2]
 
-    def test_a_closed_program_is_listed_and_opened_for_a_task(self):
+    def test_a_closed_chrome_is_listed_and_opened_for_a_task(self):
         self.answers = True
-        counts = self.call("GET", "/health")[1]["targets"]
-        self.assertEqual([counts[k] for k in ("grokbot", "gemini", "doubao")], [1, 1, 1])
+        self.assertEqual(self.call("GET", "/health")[1]["targets"]["gemini"], 1)
         ids = [row["id"] for row in self.rows("/targets")[1]["targets"]]
-        self.assertLessEqual(set(ALL_BRIDGES), set(ids))
+        self.assertIn(GEMINI, ids)
         self.assertEqual(self.starts, [])
-        for target, bridge in zip(ALL_BRIDGES, (self.grok, self.gemini, self.doubao)):
-            self.assertEqual(self.turn(target)[0], "done", target)
-            self.assertEqual(self.starts.pop(), bridge)
-            self.assertEqual(self.starts, [])
-        self.assertEqual(self.turn(GEMINI)[0], "done")
-        self.assertEqual(self.starts, [], "it is open already")
+        for _again in range(2):
+            self.assertEqual(self.turn()[0], "done")
+            self.assertEqual(len(self.starts), 1)  # The second time it is open.
 
     def test_chrome_gets_no_token_and_outlives_paihuo(self):
         self.answers = True
         self.mod.TOKEN_ENV_NAMES.add("PAIHUO_TEST_TOKEN")
         with mock.patch.dict(os.environ, PAIHUO_TEST_TOKEN="secret"):
-            self.assertEqual(self.turn(GEMINI)[0], "done")
-        args, options = self.chrome
+            self.assertEqual(self.turn()[0], "done")
+        [(args, options)] = self.starts
         self.assertIn("--user-data-dir=" + self.gemini.CHROME_PROFILE, args)
         self.assertNotIn("PAIHUO_TEST_TOKEN", options["env"])
         self.assertIs(options["start_new_session"], True)
@@ -478,7 +401,7 @@ class ClosedAppTest(PageCase):
     def test_chrome_is_opened_only_if_launch_was_used(self):
         """Nobody is signed in to a new profile, and there is the everyday Chrome."""
         os.rmdir(self.gemini.CHROME_PROFILE)
-        activity, result = self.turn(GEMINI)
+        activity, result = self.turn()
         self.assertEqual((activity, self.starts), ("failed", []))
         self.assertIn("gemini_web.py launch", result)
 
@@ -494,67 +417,53 @@ class ClosedAppTest(PageCase):
 
     def test_the_reason_tells_the_cases_apart(self):
         self.answers = False
-        for bridge in (self.grok, self.gemini, self.doubao):
-            name = "launch_profile_chrome" if bridge is self.gemini else "launch"
-            short = functools.partial(getattr(bridge, name), timeout=0.1)
-            setattr(bridge, name, short)
-        for target in ALL_BRIDGES:
-            activity, result = self.turn(target)
-            self.assertEqual((activity, len(self.starts)), ("failed", 1), target)
-            self.assertRegex(result, "started but debug port .* never opened")
-            del self.starts[:]
-        self.grok._pgrep_running = lambda: True
-        self.doubao._running_copies = lambda: ["/x/DoubaoWork.app/Contents/MacOS/DoubaoWork"]
-        for target in (GROK, DOUBAO):
-            self.assertRegex(self.turn(target)[1], "without debug port .* Quit it")
-        self.assertEqual(self.starts, [])
-        self.grok.APP_PATH = self.doubao.APP_PATH = self.gemini.CHROME_BIN = "/nonexistent"
+        launch = self.gemini.launch_profile_chrome
+        self.gemini.launch_profile_chrome = functools.partial(launch, timeout=0.1)
+        activity, result = self.turn()
+        self.assertEqual((activity, len(self.starts)), ("failed", 1))
+        self.assertRegex(result, "started but debug port .* never opened")
+        self.gemini.CHROME_BIN = "/nonexistent"
         with mock.patch.dict(os.environ):
             del os.environ["GEMINI_CDP_PORT"]
-            for target in ALL_BRIDGES:
-                status, payload = self.call("POST", "/start", {"target": target, "text": "x"})
-                self.assertEqual(status, 400)
-                self.assertIn("not found: /nonexistent", payload["error"])
+            body = {"target": GEMINI, "text": "x"}
+            status, payload = self.call("POST", "/start", body)
+        self.assertEqual(status, 400)
+        self.assertIn("not found: /nonexistent", payload["error"])
 
 
 class AvailabilityTest(PageCase):
     def listed(self):
-        """The bridges in /targets; /health has to agree."""
+        """Whether it is in /targets; /health has to agree."""
         ids = [row["id"] for row in self.rows("/targets")[1]["targets"]]
         counts = self.call("GET", "/health")[1]["targets"]
-        self.assertEqual(counts["grokbot"], int(GROK in ids))
         self.assertEqual(counts["gemini"], int(GEMINI in ids))
-        self.assertEqual(counts["doubao"], int(DOUBAO in ids))
-        return [target for target in BOTH if target in ids]
+        return GEMINI in ids
 
-    def refused(self, target):
+    def refused(self):
         before = self.mod.load_registry()["sessions"]
-        body = {"target": target, "text": "x"}
+        body = {"target": GEMINI, "text": "x"}
         status, payload = self.call("POST", "/start", body)
         self.assertEqual(status, 400, payload)
         self.assertEqual(self.mod.load_registry()["sessions"], before)
         return payload["error"]
 
-    def test_only_programs_that_are_there_are_listed(self):
+    def test_it_is_listed_only_if_there_is_a_chrome(self):
         patch = mock.patch.dict(os.environ)
         patch.start()
         self.addCleanup(patch.stop)
         del os.environ["GEMINI_CDP_PORT"]
         self.gemini.CHROME_BIN = "/nonexistent/chrome"
-        self.assertEqual(self.listed(), [GROK])
-        self.assertIn("/nonexistent/chrome", self.refused(GEMINI))
+        self.assertFalse(self.listed())
+        self.assertIn("/nonexistent/chrome", self.refused())
         for name, value in (
             ("GEMINI_CDP_PORT", str(self.stub.port)),
             ("GEMINI_CDP_WS_URL", self.stub.ws()),
         ):
             with mock.patch.dict(os.environ, {name: value}):
-                self.assertEqual(self.listed(), [GROK, GEMINI], name)
+                self.assertTrue(self.listed(), name)
                 self.assertEqual(self.ends(self.start(GEMINI))[0], "done", name)
         self.gemini.CHROME_BIN = self.dir
-        self.assertEqual(self.listed(), [GROK, GEMINI])
-        self.grok.APP_PATH = "/nonexistent/app"
-        self.assertEqual(self.listed(), [GEMINI])
-        self.assertIn("/nonexistent/app", self.refused(GROK))
+        self.assertTrue(self.listed())
 
     def load(self, **env):
         """Load paihuo again; returns what it writes to stderr."""
@@ -564,28 +473,18 @@ class AvailabilityTest(PageCase):
         return err.getvalue()
 
     def test_a_bridge_that_does_not_load_switches_off_only_itself(self):
-        for value in ("abc", " ", "0", "65536", "127.0.0.1:9333", "-1"):
-            said = self.load(GROKBOT_CDP_PORT=value)
+        for value in ("abc", " ", "0", "65536", "127.0.0.1:9222", "-1"):
+            said = self.load(GEMINI_CDP_PORT=value)
             self.assertEqual(said.count("\n"), 1, said)
-            self.assertIn("GROKBOT_CDP_PORT", said)
-            self.assertIsNone(self.mod.grokbot_desktop)
-            self.assertIsNotNone(self.mod.gemini_web)
-        self.assertIn("GEMINI_CDP_PORT", self.load(GEMINI_CDP_PORT="abc"))
-        self.assertIsNone(self.mod.gemini_web)
-        self.assertIsNotNone(self.mod.doubao_desktop)
-        for value in ("abc", " ", "0", "65536", "127.0.0.1:9334", "-1"):
-            said = self.load(DOUBAO_CDP_PORT=value)
-            self.assertEqual(said.count("\n"), 1, said)
-            self.assertIn("DOUBAO_CDP_PORT", said)
-            self.assertIsNone(self.mod.doubao_desktop)
-            self.assertIsNotNone(self.mod.gemini_web)
+            self.assertIn("GEMINI_CDP_PORT", said)
+            self.assertIsNone(self.mod.gemini_web)
+            self.assertEqual(self.mod.health_payload()["status"], "ok")
         for broken in ("import no_such_module\n", "def broken(:\n"):
             with open(os.path.join(self.dir, "gemini_web.py"), "w") as fh:
                 fh.write(broken)
             said = self.load()
             self.assertEqual(said.count("\n"), 1, said)
             self.assertIn("gemini_web", said)
-            self.assertIsNotNone(self.mod.grokbot_desktop)
             self.assertEqual(self.mod.gemini_target_rows(), [])
 
     def test_the_general_name_of_a_chrome_port_is_not_read(self):
@@ -597,36 +496,33 @@ class AvailabilityTest(PageCase):
 
 class SessionTest(PageCase):
     def test_an_archived_session_takes_no_message(self):
-        for target in BOTH:
-            sid = self.start(target)
-            self.ends(sid)
-            self.assertEqual(self.post("/archive", sid)[0], 200)
-            kind = target.partition(":")[0]
-            expired = {"error": kind + " session expired"}
-            self.assertEqual(self.send(sid, status=410), expired)
-            self.assertNotEqual(self.show(sid)["markdown"], "")
-            self.assertEqual(len(self.stub.happened("SEND")), 1 + BOTH.index(target))
+        sid = self.start(GEMINI)
+        self.ends(sid)
+        self.assertEqual(self.post("/archive", sid)[0], 200)
+        expired = {"error": "gemini session expired"}
+        self.assertEqual(self.send(sid, status=410), expired)
+        self.assertNotEqual(self.show(sid)["markdown"], "")
+        self.assertEqual(len(self.stub.happened("SEND")), 1)
 
     def test_a_message_and_the_archive_at_the_same_moment(self):
         """The message is refused, or its turn is ended with the session."""
-        for target in BOTH:
-            stub = self.new_stub()
-            sid = self.start(target)
-            self.ends(sid)
-            stub.answer_sec = None
-            real = self.mod.update_registry_session
+        stub = self.new_stub()
+        sid = self.start(GEMINI)
+        self.ends(sid)
+        stub.answer_sec = None
+        real = self.mod.update_registry_session
 
-            def after_a_send(*args):
-                self.mod.update_registry_session = real
-                self.send(sid)
-                self.until_sent(2)
-                return real(*args)
+        def after_a_send(*args):
+            self.mod.update_registry_session = real
+            self.send(sid)
+            self.until_sent(2)
+            return real(*args)
 
-            self.mod.update_registry_session = after_a_send
-            self.assertEqual(self.post("/archive", sid)[0], 200)
-            self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
-            self.assertEqual(len(stub.happened("STOP")), 1)
-            self.assertTrue(self.mod.registry_session(sid)["archived"])
+        self.mod.update_registry_session = after_a_send
+        self.assertEqual(self.post("/archive", sid)[0], 200)
+        self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
+        self.assertEqual(len(stub.happened("STOP")), 1)
+        self.assertTrue(self.mod.registry_session(sid)["archived"])
 
     def age(self, sid):
         """Make the session ten days old."""
@@ -637,34 +533,33 @@ class SessionTest(PageCase):
 
     def test_a_message_and_the_cleanup_at_the_same_moment(self):
         """Either the message is sent and nothing is removed, or it is refused."""
-        for target in BOTH:
-            for name, status in (
-                ("last_activity", 200),  # The cleanup has not decided yet.
-                ("remove_logs", 404),
-                ("forget_sessions", 404),
-            ):
-                stub, real, replies = self.new_stub(), getattr(self.mod, name), []
-                sid = self.start(target)
-                self.ends(sid)
-                self.age(sid)
+        for name, status in (
+            ("last_activity", 200),  # The cleanup has not decided yet.
+            ("remove_logs", 404),
+            ("forget_sessions", 404),
+        ):
+            stub, real, replies = self.new_stub(), getattr(self.mod, name), []
+            sid = self.start(GEMINI)
+            self.ends(sid)
+            self.age(sid)
 
-                def after_a_send(*args):
-                    setattr(self.mod, name, real)
-                    replies.append(self.post("/send", sid, text="go on"))
-                    return real(*args)
+            def after_a_send(*args):
+                setattr(self.mod, name, real)
+                replies.append(self.post("/send", sid, text="go on"))
+                return real(*args)
 
-                setattr(self.mod, name, after_a_send)
-                self.mod.remove_old_sessions(3)
-                self.assertEqual([reply[0] for reply in replies], [status], name)
-                if status == 200:
-                    self.assertEqual(self.ends(sid)[0], "done")
-                    self.mod.forget_sessions([sid])
-                else:
-                    self.assertEqual(replies[0][1], {"error": "sid not found"})
-                    self.assertEqual(self.mod.load_registry()["sessions"], {})
-                    self.assertFalse(os.path.exists(self.mod.acp_log_path(sid)))
-                sent = 2 if status == 200 else 1
-                self.assertEqual(len(stub.happened("SEND")), sent, name)
+            setattr(self.mod, name, after_a_send)
+            self.mod.remove_old_sessions(3)
+            self.assertEqual([reply[0] for reply in replies], [status], name)
+            if status == 200:
+                self.assertEqual(self.ends(sid)[0], "done")
+                self.mod.forget_sessions([sid])
+            else:
+                self.assertEqual(replies[0][1], {"error": "sid not found"})
+                self.assertEqual(self.mod.load_registry()["sessions"], {})
+                self.assertFalse(os.path.exists(self.mod.acp_log_path(sid)))
+            sent = 2 if status == 200 else 1
+            self.assertEqual(len(stub.happened("SEND")), sent, name)
 
 
 class ProcessTest(unittest.TestCase):
@@ -676,10 +571,8 @@ class ProcessTest(unittest.TestCase):
         write_state_dir(self.dir)
         self.stub = StubDevTools()
         self.addCleanup(self.stub.close)
-        self.stub.add_grok_bot()
-        self.stub.add_doubao()
         self.stub.answer_sec = None
-        # If a bridge did not find its port, it would run these.
+        # If the bridge did not find its port, it would run these.
         tools = os.path.join(self.dir, "tools")
         os.mkdir(tools)
         for name in ("open", "pgrep", "osascript"):
@@ -692,11 +585,7 @@ class ProcessTest(unittest.TestCase):
             HOME=self.dir,
             PATH=tools + os.pathsep + os.environ["PATH"],
             PAIHUO_PORT=str(self.port),
-            GROKBOT_APP=self.dir,
-            GROKBOT_CDP_PORT=str(self.stub.port),
             GEMINI_CDP_PORT=str(self.stub.port),
-            DOUBAO_APP=self.dir,
-            DOUBAO_CDP_PORT=str(self.stub.port),
         )
 
     def boot(self):
@@ -728,138 +617,21 @@ class ProcessTest(unittest.TestCase):
         proc = self.boot()
         for sig, reason, stops in (
             (signal.SIGKILL, "FAIL paihuo restarted", 0),
-            (signal.SIGTERM, "FAIL paihuo stopped", 3),
+            (signal.SIGTERM, "FAIL paihuo stopped", 1),
         ):
             before = len(self.stub.happened("SEND"))
-            sids = [
-                self.call("POST", "/start", {"target": target, "text": "x"})["sid"]
-                for target in ALL_BRIDGES
-            ]
+            sid = self.call("POST", "/start", {"target": GEMINI, "text": "x"})["sid"]
             deadline = time.monotonic() + 20
-            while len(self.stub.happened("SEND")) < before + 3:
+            while len(self.stub.happened("SEND")) == before:
                 self.assertLess(time.monotonic(), deadline, self.stub.log)
                 time.sleep(0.02)
             proc.send_signal(sig)
             proc.wait(20)
             self.assertEqual(len(self.stub.happened("STOP")), stops)
             proc = self.boot()
-            for sid in sids:
-                shown = self.call("GET", "/show?extract=result&sid=" + sid)
-                self.assertEqual(shown["result"], reason)
+            shown = self.call("GET", "/show?extract=result&sid=" + sid)
+            self.assertEqual(shown["result"], reason)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "started")))
-
-
-class DoubaoPageTest(PageCase):
-    """doubao:desktop through a real paihuo against tests/stub_cdp.py."""
-
-    def test_happy_path_and_proxy_ignored(self):
-        proxies = dict.fromkeys(("http_proxy", "HTTP_PROXY"), "http://127.0.0.1:1")
-        with mock.patch.dict(os.environ, proxies):
-            os.environ.pop("no_proxy", None)
-            os.environ.pop("NO_PROXY", None)
-            with mock.patch("urllib.request._opener", None):
-                sid = self.start(DOUBAO, text="line 1\nline 2")
-                self.assertEqual(self.ends(sid)[:2], ("done", "ok %d" % self.stub.count))
-        self.assertEqual(self.stub.happened("SEND"), [("SEND", "line 1\nline 2")])
-        self.assertEqual(self.send(sid, status=400), {"error": "doubao session cannot send"})
-
-    def test_safety_guards_stop_and_fail(self):
-        for settings, expected_part in (
-            ({"doubao_acts": ["运行代码"], "answer_sec": None}, "运行代码"),
-            ({"doubao_runtime": "local", "answer_sec": None}, "local"),
-            ({"doubao_mode": "本地电脑", "doubao_runtime": "", "answer_sec": 0.1}, "本地电脑"),
-            ({"doubao_acts": [], "doubao_runtime": "cloud", "doubao_cloud_ok": False}, "cloud mode switch failed"),
-            ({"doubao_signed_in": False}, "not signed in"),
-            ({"doubao_quota_spent": "本月额度已用完，下个月恢复为你服务。\n升级正式订阅"}, "quota exhausted"),
-        ):
-            with self.subTest(settings=settings):
-                stub = self.new_stub(**settings)
-                sid = self.start(DOUBAO)
-                activity, result, _text = self.ends(sid)
-                self.assertEqual(activity, "failed")
-                self.assertIn(expected_part, result)
-                if settings.get("doubao_acts") or settings.get("doubao_runtime") == "local":
-                    self.assertEqual(len(stub.happened("STOP")), 1)
-                if settings.get("doubao_cloud_ok") is False or settings.get("doubao_signed_in") is False:
-                    self.assertEqual(stub.happened("SEND"), [])
-
-    def test_stop_while_loading_sends_nothing(self):
-        stub = self.new_stub(load_sec=3)
-        sid = self.start(DOUBAO)
-        began = time.monotonic()
-        self.assertEqual(self.post("/stop", sid)[0], 200)
-        self.assertEqual(self.ends(sid), ("done", "FAIL stopped", ""))
-        self.assertLess(time.monotonic() - began, 2.5)
-        time.sleep(3.5)
-        self.assertEqual(stub.happened("SEND"), [])
-
-    def test_stop_timeout_faults_and_lost_prompt(self):
-        self.doubao.SEND_CHECK_SEC = 0.5
-        stub = self.new_stub(sends=False)
-        self.assertEqual(
-            self.ends(self.start(DOUBAO)),
-            ("failed", "FAIL the prompt did not show up in Doubao Work", ""),
-        )
-        self.assertEqual(stub.happened("SEND"), [])
-
-        stub = self.new_stub(types=False)
-        self.assertEqual(
-            self.ends(self.start(DOUBAO)),
-            ("failed", "FAIL the prompt could not be typed into the editor", ""),
-        )
-
-        stub = self.new_stub(answer_sec=None)
-        sid = self.start(DOUBAO)
-        self.until_sent()
-        self.assertEqual(self.post("/stop", sid)[0], 200)
-        self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
-        self.assertEqual(len(stub.happened("STOP")), 1)
-
-        self.mod.DOUBAO_TURN_HARD_SEC = 1
-        stub = self.new_stub(answer_sec=None)
-        sid = self.start(DOUBAO)
-        self.assertEqual(self.ends(sid)[:2], ("failed", "FAIL timeout after 1s"))
-        self.assertEqual(len(stub.happened("STOP")), 1)
-
-        self.mod.DOUBAO_TURN_HARD_SEC = 20
-        stub = self.new_stub(answer_sec=0.5)
-        stub.faults = [Dropped(), PageError("Promise was collected"), Dropped()]
-        self.assertEqual(self.ends(self.start(DOUBAO))[0], "done")
-        self.assertEqual(stub.faults, [])
-
-        stub = self.new_stub(answer_sec=None)
-        sid = self.start(DOUBAO)
-        self.until_sent()
-        stub.faults = [PageError("the page is broken")] * 1000
-        self.assertEqual(self.ends(sid), ("failed", "FAIL the page is broken", ""))
-        self.assertEqual(len(stub.happened("STOP")), 1)
-
-    def test_frozen_page_does_not_hold_up_stop_or_shutdown(self):
-        self.mod.BRIDGE_STOP_WAIT_SEC = 1
-        self.doubao.STOP_TRY_SEC = 2
-        for shutdown in (False, True):
-            stub = self.new_stub(answer_sec=None)
-            sid = self.start(DOUBAO)
-            self.until_sent()
-            stub.frozen = True
-            began = time.monotonic()
-            if shutdown:
-                self.mod.stop_all("paihuo stopped")
-                self.mod.STOPPING.clear()
-            else:
-                self.assertEqual(self.post("/stop", sid)[0], 200)
-            self.assertLess(time.monotonic() - began, 5)
-            reason = "FAIL paihuo stopped" if shutdown else "FAIL stopped"
-            self.assertEqual(self.ends(sid)[1], reason)
-
-    def test_missing_app_not_listed(self):
-        self.doubao.APP_PATH = "/nonexistent/doubao"
-        ids = [row["id"] for row in self.rows("/targets")[1]["targets"]]
-        self.assertNotIn(DOUBAO, ids)
-        self.assertEqual(self.call("GET", "/health")[1]["targets"]["doubao"], 0)
-        status, payload = self.call("POST", "/start", {"target": DOUBAO, "text": "x"})
-        self.assertEqual(status, 400)
-        self.assertIn("/nonexistent/doubao", payload["error"])
 
 
 class GeminiEnhancementsAndLifecycleTest(PageCase):
@@ -943,7 +715,9 @@ class GeminiEnhancementsAndLifecycleTest(PageCase):
         sid = self.start(GEMINI, text="hello")
         activity, result, _md = self.ends(sid)
         self.assertEqual((activity, result), ("done", "retry ok"))
-        self.assertEqual(len(stub.happened("OPEN")), 2)
+        # Chrome would quit with its last tab: hence the blank one.
+        opened = [url for _kind, url in stub.happened("OPEN")]
+        self.assertEqual(opened, [GEMINI_START, "about:blank", GEMINI_START])
         self.assertEqual(len(stub.happened("CLOSE")), 1)
         stub.next_answer = orig_next
 

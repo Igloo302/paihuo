@@ -23,6 +23,8 @@ bash install.sh --json
 bash install.sh --json --port 8978 --no-service --no-path-edit
 ```
 
+从旧版本升级：`grokbot:desktop` 和 `doubao:desktop` 现在是插件，不再随 paihuo 安装，安装输出的 JSON 里不会提到。用户在用其中一个时（`scan --json` 里是 `not_installed`），请告诉他要装一次插件：https://github.com/Igloo302/paihuo/tree/main/experimental
+
 也可用环境变量 `PAIHUO_JSON=1` 启用单行 JSON 输出（`install.sh` 与全部 `paihuo` 子命令，包括 `check-plugin` 和 `serve`，均支持 `--json` / `PAIHUO_JSON=1`）。系统服务注册失败时会自动回退到后台进程，并在 `service_fallback` 字段说明原因。
 
 退出码约定：`0` 成功，`1` 运行或检查失败（如服务未运行、端口冲突、缺少密钥、插件自查失败），`2` 命令行参数无效，`130` 用户中断；派活的命令另有 `3`、`4`，见 3.2。

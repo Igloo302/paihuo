@@ -303,6 +303,17 @@ def experimental_first(found):
     return sorted(found, key=lambda row: ("node" in row, row["tier"]))
 
 
+def with_tier(name, tier):
+    """The row with this id says another tier, and stands where it then belongs."""
+    order = lambda row: ("node" in row, row["tier"] != "standard")  # noqa: E731
+
+    def change(found):
+        assert name in [row["id"] for row in found], name
+        return sorted([dict(r, tier=tier) if r["id"] == name else r for r in found], key=order)
+
+    return change
+
+
 def wrong_node(found):
     return [dict(row, node="x") if "node" in row else row for row in found]
 
@@ -315,6 +326,11 @@ def is_batch(name):
 def waits(*names):
     """Matches GET /wait with all of these in its query."""
     return lambda call: path("/wait?")(call) and all(name in call.path for name in names)
+
+
+def counting(kind):
+    """/health has a count for one more kind."""
+    return lambda data: dict(data, targets=dict(data["targets"], **{kind: 0}))
 
 
 def with_field(**fields):
@@ -496,6 +512,8 @@ def basic_rules(key):
         ("targets-tier", all_targets(lambda found: [without("tier")(found[0])] + found[1:])),
         ("targets-tier", all_targets(lambda found: found[:-1] + [dict(found[-1], tier="beta")])),
         ("targets-tier", all_targets(experimental_first)),
+        ("targets-tier", all_targets(with_tier("gemini:web", "standard"))),
+        ("targets-tier", all_targets(with_tier("acp:mock", "experimental"))),
         ("targets-peers", rows("targets", peers_first)),
         ("targets-peers", rows("targets", wrong_node)),
         ("targets-inline", edits(path("/targets"), without("island"))),
@@ -550,6 +568,7 @@ def basic_rules(key):
         ("health-fields", edits(path("/health"), having(island="closed"))),
         ("health-counts", edits(path("/health"), having(targets={"acp": ["acp:mock"]}))),
         ("health-counts", edits(path("/health"), having(names=["acp:mock"]))),
+        ("health-counts", edits(path("/health"), counting("grokbot"))),  # A plugin now.
         ("hop-lists", asks(path("/targets"), no_header("x-paihuo-hop"))),
         ("hop-second", asks(path("/start"), no_header("x-paihuo-hop"))),
         ("peer-errors", edits(lambda c: b"box/cli:" in c.body and not hop(c), without("node"))),
@@ -1017,10 +1036,13 @@ class OtherServerTest(ConformanceCase):
         rule = both(edits(path("/start"), without("ignored")), waited)
         self.assertEqual(self.passes("--target", "acp:mock", url=self.through(rule)), set())
 
-    def test_a_server_without_the_optional_bridges(self):
+    def test_a_plugin_may_be_of_either_tier(self):
+        rule = all_targets(with_tier("echo:plain", "experimental"))
+        self.assertEqual(self.passes(url=self.through(rule)), NEED_TARGET - RUNNING)
+
+    def test_a_server_without_the_optional_bridge(self):
         def fewer(data):
-            bridges = ("grokbot", "gemini", "doubao")
-            counts = {name: n for name, n in data["targets"].items() if name not in bridges}
+            counts = {name: n for name, n in data["targets"].items() if name != "gemini"}
             return dict(data, targets=counts)
 
         rule = edits(lambda call: call.path == "/health", fewer)

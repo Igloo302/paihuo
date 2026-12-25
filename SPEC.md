@@ -41,7 +41,7 @@ The minimal dispatch loop uses four primitives, exposed over both HTTP and MCP (
 For 1:1 parity with HTTP routes, the MCP server exposes 13 additional management/bridge tools (17 total). Each has a route of the same name and takes the same fields (`?` = optional):
 
 - `GET`, with the fields in the query: `sessions`, `pending`, `health`; from Vibe Island only: `usage`, `earlier` (`limit?`), `find` (`q`, `timeout?`), `tasks` (`pending?`), `inbox` (`limit?`).
-- `POST`, with the fields in a JSON body: `send` (`sid`, `text`, and for Vibe Island sessions `steer?`), `stop`, `archive` (`sid`); for Vibe Island sessions only: `resume`, `restart` (`sid`).
+- `POST`, with the fields in a JSON body: `send` (`sid`, `text`, for Vibe Island sessions `steer?`, and for `gemini:web` `model?` and `effort?`), `stop`, `archive` (`sid`); for Vibe Island sessions only: `resume`, `restart` (`sid`).
 
 Tools for `GET` routes MUST have `readOnlyHint: true`, the others `readOnlyHint: false` and `destructiveHint: true`.
 
@@ -60,7 +60,7 @@ Over MCP, `tools/call` MUST return one `content` item of type `text` that holds 
 
 ### 2.1 `targets`
 
-Returns `{"targets": [{"id", "tier", ...}], "folders": [...]}`. `id` is what `start` takes. `tier` MUST be in every row and is `"standard"` or `"experimental"`; only the bridges of Section 6.1 are experimental.
+Returns `{"targets": [{"id", "tier", ...}], "folders": [...]}`. `id` is what `start` takes. `tier` MUST be in every row and is `"standard"` or `"experimental"`. Only the bridge of Section 6.1 and the plugins that say so in their manifest are experimental.
 
 The targets of this machine come first, the standard ones before the experimental ones. Those of configured peer nodes follow; they have a `node` field too. They keep the `tier` that the peer gives; if a peer gives none of the two, it is inferred from the ID.
 
@@ -73,7 +73,7 @@ The call MUST NOT fail solely because an optional bridge (such as Vibe Island) i
 - `target` *(string, required)*: Target ID from `targets` (e.g. `cli:codex`, `acp:mock`, `a2a:echo`, `<plugin>:<target>`, `<node>/<target>`, or a Vibe Island ID without a prefix).
 - `text` *(string, required)*: Self-contained task prompt.
 - `folder` *(string, optional)*: Working directory (`/` absolute or `~`-prefixed) on the machine of the target, for ACP and CLI targets and plugins that declare it. `400` if relative, or if allowed but missing; `403` if outside the allowed roots (`PAIHUO_FOLDERS`; by default the home directory without its hidden folders and `Library`), whether it exists or not. The router's own folder, the folders in it except its workspace, and those above it are never allowed, not even through a link or another spelling of the path (capital letters where the file system ignores them). Vibe Island gets the value unchecked. Without `folder` the task runs in a workspace of the router.
-- `model` *(string, optional)*: Passed only to targets that accept it (e.g. Vibe Island, plugins declaring `model`).
+- `model` *(string, optional)*: Passed only to targets that accept it (e.g. Vibe Island, `gemini:web`, plugins declaring `model`).
 - `effort` *(string, optional)*: Passed only to targets that accept it.
 - `run` *(string, optional)*: Label recorded locally to group multiple sessions for `wait(run=...)`.
 - `report` *(boolean, optional)*: When `true`, appends an instruction requesting a trailing `RESULT: <one-line conclusion>` or `RESULT: FAIL <reason>` line.
@@ -227,7 +227,7 @@ To protect the calling agent's context window from long transcripts:
 }
 ```
 
-The counts are numbers of targets; `nodes` is the number of configured peers, whether they answer or not. A kind that a router does not have may be missing; the bridges of Section 6.1 add their own.
+The counts are numbers of targets; `nodes` is the number of configured peers, whether they answer or not. A kind that a router does not have may be missing; the bridge of Section 6.1 adds its own.
 
 Values for `island` (always there in `/health`; in the lists of Section 2 only if it is not `ok`):
 
@@ -256,7 +256,7 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 
 ## 6. Adapter & External Protocol Boundaries
 
-- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`, optionally `session/resume` or `session/load`). A plugin with `files: true` can hand back files as `resource_link`. Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
+- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`, optionally `session/resume` or `session/load`). A plugin with `files: true` can hand back files as `resource_link`; one with `tier: "experimental"` is an experimental target (Section 6.1). Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
 - **ACP targets and plugins after the end of a session:** A session that has been idle for some time (reference: 15 minutes) ends by itself: its `waiting_for_input` becomes `done`. An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability, or if the agent has lost the conversation, the answer is `410`. After a `502` `/send` can be tried again.
 - **CLI targets after the end of a turn:** With `resume` in its config, a target accepts `/send`, which runs the command again in the same conversation. Without it, `/send` is always `400`.
 - **End of a session:** `/stop` ends the turn and returns a `note` when the conversation stays. `/archive` ends it for good: the session leaves `/sessions`, `/send` is refused, and `/show` still works. Its `note` says that a command from before a restart could not be ended.
@@ -265,15 +265,21 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
   - Errors are JSON-RPC errors with HTTP `200`; only `401`, `404` and `413` are HTTP errors.
 - **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S), with an optional Bearer token loaded from `token_file` or `token_env` (never inline). Other machines need HTTPS unless `allow_http` is set.
 
-### 6.1 Experimental Bridges
+### 6.1 Experimental Targets
 
-`grokbot:desktop`, `gemini:web` and `doubao:desktop` drive the app or web page of another vendor over loopback CDP. Their kinds are `grokbot`, `gemini` and `doubao`. They are optional: an implementation without them conforms.
+**The bridge `gemini:web`** is built in. It drives the web page of another vendor over loopback CDP, and its kind is `gemini`. It is optional: an implementation without it conforms.
 
-- Their `tier` is `"experimental"`, each takes `1` turn at a time, and their `sid`s begin with the kind and `-`. `/health` counts each under its kind, as `0` or `1`. `grokbot:desktop` takes `model`, to choose a bot; `gemini:web` hands back `files` that it has downloaded.
-- `/targets` lists one only if its app or browser is found on this machine, `gemini:web` also if `GEMINI_CDP_PORT` or `GEMINI_CDP_WS_URL` is set. That does not mean that the app is open or signed in.
-- `PAIHUO_EXPERIMENTAL` switches them on and off: unset, empty, `1`, `true`, `yes`, `on` or `all` for all of them; `0`, `false`, `no`, `off` or `none` for none; or the kinds that are wanted, with commas between them. Case does not count. Any other word in such a list is ignored, with one warning on `stderr`; if no kind is left, none is on.
-- A bridge that cannot be loaded, or whose probe fails or takes more than 1 second (all of them run at the same time), MUST NOT affect the start of the router, `/health` or other targets. It is not listed, `/health` counts it as `0` without a reason, and `/targets` has `"experimental": {"<kind>": "<reason>"}`, where the reason begins with `load failed`, `probe failed` or `probe timed out`. The router's `stderr` has it too. A probe that hangs is not started again meanwhile, and nobody waits for it a second time. Without such a fault there is no `experimental` field: a bridge that is switched off or not found is no fault. The faults of a peer are not passed on.
-- `/start` is `400` for a bridge that is not there, not found or switched off, and `503` for one with a fault. `/send` to an earlier session is `400` if the bridge is switched off and `503` if it is not loaded; `doubao:desktop` takes a single turn, so there it is always `400`. A bridge that fails during a turn makes the turn `failed`.
+- Its `tier` is `"experimental"`, it takes `1` turn at a time, and its `sid`s begin with `gemini-`. `/health` counts it under its kind, as `0` or `1`. It hands back `files` that it has downloaded.
+- It takes `model` and `effort`, in `/send` too, to choose the model and the thinking level of the page. Its row in `/targets` has the values as `models` and `efforts`, both lists of `{"id", "label"}`. If the page does not offer what was chosen, the turn is `failed`. With `report`, a task that asks for a picture is sent without the instruction.
+- `/targets` lists it only if its browser is found on this machine, or if `GEMINI_CDP_PORT` or `GEMINI_CDP_WS_URL` is set. That does not mean that the browser is open or signed in.
+- If it cannot be loaded, or its probe fails or takes more than 1 second, this MUST NOT affect the start of the router, `/health` or other targets. It is not listed, `/health` counts it as `0` without a reason, and `/targets` has `"experimental": {"gemini": "<reason>"}`, where the reason begins with `load failed`, `probe failed` or `probe timed out`. The router's `stderr` has it too. A probe that hangs is not started again meanwhile, and nobody waits for it a second time. Without such a fault there is no `experimental` field: a bridge that is switched off or not found is no fault. The faults of a peer are not passed on.
+- `/start` is `400` if it is not there, not found or switched off, and `503` if it has a fault. `/send` to an earlier session is `400` if it is switched off and `503` if it is not loaded. If it fails during a turn, the turn is `failed`.
+
+**Plugins with `tier: "experimental"`** differ from other plugins only in their `tier`, their place in `/targets` and the switch below. `/health` counts them under `plugins`, and their state is in the field `plugins` of `/targets`, never in `experimental`.
+
+**The switch `PAIHUO_EXPERIMENTAL`** counts for both: unset, empty, `1`, `true`, `yes`, `on` or `all` for all of them; `0`, `false`, `no`, `off` or `none` for none; or the names that are wanted, with commas between them. A name is the part of the target ID before the colon, such as `gemini`. Case does not count. Any other word in such a list is ignored, with one warning on `stderr`; if no name is left, none is on. A plugin that is switched off is not listed, `plugins` says `disabled by PAIHUO_EXPERIMENTAL` for it, and `/start` is `400`.
+
+**`grokbot:desktop` and `doubao:desktop`** were such bridges once. They are plugins in [experimental/](experimental/README.md) of this repository now, and no part of this protocol. While such a plugin is not installed, `/start` is `400` with an `error` that says how to install it; the name is not passed to Vibe Island. Sessions from before that have the kind `grokbot` or `doubao`, and their `sid`s begin with it and `-`. They can be read, `/stop` and `/archive` work, and `/send` is `410`.
 
 ### 6.2 Folder, Agents and Restarts
 
@@ -301,10 +307,10 @@ What does not show in an answer, but has to be so before another implementation 
 | `409` | Turn already in progress, a command or agent from before a restart still running, a session stopped while it was being reopened, a shortened `sid` that fits more than one session, or a new batch with a `run` that was used before |
 | `410` | Session that is archived or cannot go on, removed ACP, plugin, or A2A target, or removed node |
 | `413` | Body too large, on `/mcp` and `/a2a/` |
-| `429` | Concurrency limit reached. `error` MUST contain `concurrency limit`: over MCP, nothing else tells. By default `4` live ACP and plugin sessions together, `4` CLI turns, `4` A2A turns, `1` for each bridge of Section 6.1, and `16` batches that are not over. An idle ACP session counts until `/stop` or its idle limit (Section 6), unless its last turn failed, it can be reopened, or it was started in a batch or over A2A |
+| `429` | Concurrency limit reached. `error` MUST contain `concurrency limit`: over MCP, nothing else tells. By default `4` live ACP and plugin sessions together, `4` CLI turns, `4` A2A turns, `1` for the bridge of Section 6.1, and `16` batches that are not over. An idle ACP session counts until `/stop` or its idle limit (Section 6), unless its last turn failed, it can be reopened, or it was started in a batch or over A2A |
 | `500` | Unexpected error in the router |
 | `502` | Start or reopening failed, Vibe Island failed during a wait (Section 2.3), or peer unreachable/invalid response |
-| `503` | The router is stopping, or a bridge has a fault (Section 6.1) |
+| `503` | The router is stopping, or the bridge of Section 6.1 has a fault |
 | `504` | Upstream timeout (Island 60s or peer node 90s; `/wait` on a peer, shortly after its own timeout) |
 
 ---

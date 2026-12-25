@@ -76,7 +76,7 @@ MODES = (
 
 def write_state_dir(path):
     shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py"):
+    for bridge in ("gemini_web.py", "gemini_web_images.py"):
         src = os.path.join(ROOT, bridge)
         if os.path.exists(src):
             shutil.copy(src, path)

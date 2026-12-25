@@ -29,7 +29,8 @@ TAKEN.update(send={"sid", "text", "steer"}, find={"q", "timeout"}, tasks={"pendi
 TAKEN.update(earlier={"limit"}, inbox={"limit"})
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 TIERS = ("standard", "experimental")
-BRIDGES = {"grokbot", "gemini", "doubao"}  # Section 6.1: the only experimental ones.
+BRIDGES = {"gemini"}  # Section 6.1: always experimental.
+STANDARD = {"", "acp", "cli", "a2a"}  # Never. A plugin says itself which it is.
 KINDS = {"island", "acp", "cli", "a2a", "plugins", "nodes"} | BRIDGES
 ISLAND = ("ok", "missing", "not_running", "error")
 NO_PEER = ("node unreachable", "node refused the key")
@@ -314,14 +315,15 @@ def targets_list(v):
     return "%d targets" % len(rows)
 
 
-@check("2.1", "targets-tier", "`tier` in every row; of this machine, the experimental bridges last")
+@check("2.1", "targets-tier", "the right `tier` in every row; of this machine, the experimental ones last")
 def targets_tier(v):
     rows = v.earlier("targets-list").inner()["targets"]
     for row in rows:
-        right = row.get("tier") in TIERS
-        if not row.get("node"):  # For the others, the word of the peer counts.
-            right = right and (row["tier"] == TIERS[1]) == (row["id"].partition(":")[0] in BRIDGES)
-        must(right, "the row " + brief(row))
+        kind = row["id"].partition(":")[0] if ":" in row["id"] else ""
+        # In the row of a peer, the word of the peer counts.
+        sure = not row.get("node") and kind in STANDARD | BRIDGES
+        right = (TIERS[kind in BRIDGES],) if sure else TIERS
+        must(row.get("tier") in right, "the row " + brief(row))
     own = [row["tier"] for row in rows if not row.get("node")]
     must(own == sorted(own, key=TIERS.index), "a standard target after an experimental one")
     return "%d rows, %d experimental" % (len(rows), own.count(TIERS[1]))

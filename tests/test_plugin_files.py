@@ -86,7 +86,7 @@ class ListedTest(FilesCase):
         self.assertEqual(self.listed(sid), [self.folder(sid, name) for name in names])
         self.assertEqual(self.result(sid)["result"], "turn 1")
         self.assertEqual(self.show(sid)["markdown"], "RESULT: turn 1\n")
-        told = {"target": "files", "files": self.folder(sid)}
+        told = {"target": "files", "permission": "work", "files": self.folder(sid)}
         self.assertEqual(self.told("session/new"), told)
         self.assertTrue(os.path.isabs(told["files"]))
         self.assertEqual(stat.S_IMODE(os.stat(told["files"]).st_mode), 0o700)
@@ -242,7 +242,8 @@ class ListedTest(FilesCase):
             for field in ({"files": False}, {"files": None}):
                 self.add_files(**field)
                 self.assertIsNone(self.listed(self.turn(hand=[here])))
-                self.assertEqual(self.told("session/new"), {"target": "files"})
+                told = {"target": "files", "permission": "work"}
+                self.assertEqual(self.told("session/new"), told)
             sid = self.start("acp:files", text=json.dumps({"hand": [here]}))
             self.wait(sid)
             self.assertIsNone(self.listed(sid))
@@ -294,7 +295,7 @@ class TurnTest(FilesCase):
                 # session/load hands back once more all that is in the folder.
                 with self.refused(sid, 0):
                     self.assertIsNone(self.listed(self.turn(sid, make=["b.png"])))
-                told = {"target": "files", "files": self.folder(sid)}
+                told = {"target": "files", "permission": "work", "files": self.folder(sid)}
                 self.assertEqual(self.told("session/" + way), told)
                 self.turn(sid, hand=["file://$F/b.png", "file://$F/a.png"])
                 wanted = [self.folder(sid, name) for name in ("b.png", "a.png")]
