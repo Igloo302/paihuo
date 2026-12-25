@@ -5,6 +5,8 @@ registry.json.tmp
 paihuo.lock
 service.json
 paihuo.pid
+*.plist.bak*
+*.service.bak*
 acp-targets.json
 cli-targets.json
 a2a-targets.json

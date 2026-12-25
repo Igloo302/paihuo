@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import http.client
 import json
@@ -16,11 +17,12 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 DEFAULT_PORT = 8977
 DEFAULT_MAC_LABEL = "com.igloo.paihuo"
@@ -76,6 +78,18 @@ DEFAULT_DOUBAO_APPS = (
 )
 
 WRAPPER_MARKER = "# paihuo-cli-wrapper"
+
+# In the service file paihuo decides what is started, where, and the variables PATH, PAIHUO_PORT
+# and (launchd only) HOME. Everything else in it belongs to the user and is kept: launchd and
+# systemd know dozens of settings, and a variable or a limit that disappears changes what paihuo
+# does without a word.
+LAUNCHD_OWN_KEYS = ("Label", "ProgramArguments", "WorkingDirectory", "StandardOutPath", "StandardErrorPath")
+LAUNCHD_DROPPED_KEYS = ("Program", "Disabled")  # They would start another program, or none.
+LAUNCHD_OWN_VARIABLES = ("HOME", "PATH", "PAIHUO_PORT")
+SYSTEMD_OWN_KEYS = (("Service", "ExecStart"), ("Service", "WorkingDirectory"), ("Service", "Environment"))
+SYSTEMD_OWN_VARIABLES = ("PATH", "PAIHUO_PORT")
+# A run of blanks, or a word of an Environment= line, which may be quoted as a whole or in part.
+UNIT_WORD_RE = re.compile(r"""[ \t]+|(?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')+""")
 
 HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
 
@@ -914,13 +928,13 @@ def open_private(path: str, flags: int):
         raise
 
 
-def atomic_write(path: str, content: str, mode: int = 0o600) -> None:
+def atomic_write(path: str, content: Union[str, bytes], mode: int = 0o600) -> None:
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".paihuo-tmp-", dir=parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(content)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content.encode("utf-8") if isinstance(content, str) else content)
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp_path, mode)
@@ -954,9 +968,20 @@ def read_service_meta(install_dir: str) -> Dict[str, object]:
 
 
 def write_service_meta(install_dir: str, meta: Dict[str, object]) -> None:
-    allowed = ("port", "mode", "python", "label", "bin_path")
+    allowed = ("port", "mode", "python", "label", "bin_path", "written")
     clean = {k: meta[k] for k in allowed if k in meta and meta[k] is not None}
     atomic_write(service_meta_path(install_dir), json.dumps(clean, ensure_ascii=False, indent=2) + "\n", mode=0o600)
+
+
+def last_written(install_dir: str) -> Dict[str, object]:
+    """Python, port and PATH that paihuo last wrote into the service file, as far as service.json says.
+
+    Only the start of a service changes them: `setup --no-start` and a plain process change the settings
+    next to them, but not that file. Versions before this entry did not keep the PATH.
+    """
+    meta = read_service_meta(install_dir)
+    written = meta.get("written")
+    return written if isinstance(written, dict) else {k: meta[k] for k in ("python", "port") if k in meta}
 
 
 def effective_port(install_dir: str, explicit_port: Optional[object] = None) -> int:
@@ -1608,20 +1633,167 @@ def check_port_available_for_start(install_dir: str, port: int, allow_owned: boo
     )
 
 
+class ServiceFile(NamedTuple):
+    """The service file as it is and as the next start needs it."""
+
+    path: str
+    old: Optional[bytes]  # None if there is no file yet.
+    new: bytes
+    replaced: Sequence[str] = ()  # Settings of the user that paihuo sets to its own.
+    comments_lost: bool = False
+
+
+def _unreadable_service_file(path: str, reason: str) -> CliError:
+    name, kind = os.path.splitext(os.path.basename(path))
+    quoted = shlex.quote(path)
+    if kind == ".plist":
+        check = "plutil -lint %s 会指出错误；它说没有错误时，先用 plutil -convert xml1 %s 转换格式" % (quoted, quoted)
+        stop = "launchctl bootout %s/%s" % (_launchd_domain(), name)
+    else:
+        check = "systemd-analyze --user verify %s 会指出错误" % quoted
+        stop = "systemctl --user stop %s" % name
+    return CliError(
+        "服务文件无法读取，没有改动它：%s" % path,
+        detail=reason,
+        hints=[
+            "改正文件后重试：%s。" % check,
+            "要停止服务，执行 %s。" % stop,
+            "不需要里面的设置时：停止服务，再把文件移到别处；paihuo start 会写一份新的。",
+        ],
+        code="service_file_unreadable",
+        extra={"service_path": path},
+    )
+
+
+def _unwritable_service_file(path: str, exc: OSError) -> CliError:
+    return CliError(
+        "服务文件无法改写或删除，没有改动它：%s" % path,
+        detail=exc.strerror or type(exc).__name__,
+        hints=[
+            "检查磁盘空间，以及这个文件和所在目录的权限（macOS 上用 ls -lO 看它是否带 uchg 锁定标记），然后重试。",
+            "或加上 --no-service，改用不需要这个文件的后台进程模式启动。",
+        ],
+        code="service_file_unwritable",
+        extra={"service_path": path},
+    )
+
+
+def _read_service_file(path: str) -> Optional[bytes]:
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError as exc:
+        raise _unreadable_service_file(path, exc.strerror or type(exc).__name__) from None
+
+
+def _service_file_target(path: str) -> str:
+    """Where a new file goes: a link stays a link, unless the folder behind it is closed."""
+    target = os.path.realpath(path)
+    return target if os.access(os.path.dirname(target), os.W_OK) else path
+
+
+def _write_service_file(path: str, content: bytes) -> None:
+    """Only for its owner, as the user may have put tokens into it."""
+    if _read_service_file(path) != content:
+        atomic_write(_service_file_target(path), content, mode=0o600)
+
+
+def _try_service_file(path: str, content: bytes) -> None:
+    """Raise if _write_service_file() would fail, but change nothing."""
+    target = _service_file_target(path)
+    try:
+        flags = getattr(os.lstat(target), "st_flags", 0) if os.path.lexists(target) else 0
+        if flags & (stat.UF_IMMUTABLE | stat.SF_IMMUTABLE):  # macOS then refuses only the last step.
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+        atomic_write(target + ".paihuo-try", content)
+        os.unlink(target + ".paihuo-try")
+    except OSError as exc:
+        raise _unwritable_service_file(path, exc) from None
+
+
+def _keep_replaced_file(install_dir: str, service_path: str, content: bytes) -> str:
+    """Put the old service file into the folder of paihuo, only for its owner; returns the path."""
+    base = os.path.join(install_dir, os.path.basename(service_path) + ".bak")
+    path, number = base, 1
+    while os.path.exists(path):
+        with open(path, "rb") as fh:
+            if fh.read() == content:
+                return path
+        number += 1
+        path = "%s%d" % (base, number)
+    atomic_write(path, content, mode=0o600)
+    return path
+
+
+def _kept_copies(install_dir: str) -> List[str]:
+    """What _keep_replaced_file() has put there."""
+    names = sorted(os.listdir(install_dir)) if os.path.isdir(install_dir) else []
+    return [os.path.join(install_dir, name) for name in names if re.search(r"[.](plist|service)[.]bak[0-9]*$", name)]
+
+
+def _replaced(names: Sequence[str], found: Dict[str, Any], now: Dict[str, Any], last: Dict[str, Any]) -> List[str]:
+    """Those of `names` whose value in the file is neither the new one nor from the last start.
+
+    If nobody knows the last PATH, it is one of them when folders get lost that are there.
+    """
+    changed = [name for name in names if name in found and found[name] not in (now.get(name), last.get(name))]
+    if "PATH" in changed and last["PATH"] == "":
+        lost = set(str(found["PATH"]).split(os.pathsep)) - set(now["PATH"].split(os.pathsep))
+        if not any(os.path.isabs(folder) and os.path.isdir(folder) for folder in lost):
+            changed.remove("PATH")
+    return changed
+
+
+def _put_service_file(install_dir: str, plan: ServiceFile) -> Optional[str]:
+    """Write the new file; returns a note on what of the user's was not kept, without any value."""
+    lost, said = [], []
+    if plan.replaced:
+        lost.append("以下内容由 paihuo 管理，已换成它自己的设置：%s" % "、".join(plan.replaced))
+    if plan.comments_lost:
+        lost.append("注释没有保留")
+    if lost and plan.old is not None:
+        copy = _keep_replaced_file(install_dir, plan.path, plan.old)
+        said.append("%s。其他内容都保留，原文件存为 %s" % ("；".join(lost), copy))
+    if plan.old != plan.new and os.path.islink(plan.path) and _service_file_target(plan.path) == plan.path:
+        said.append("它原来是指向 %s 的链接，那里不能写，所以换成了普通文件" % os.path.realpath(plan.path))
+    _write_service_file(plan.path, plan.new)
+    if "PATH" in plan.replaced:
+        said.append("要让 PATH 带上别的目录，请在 PATH 里有它们的终端运行 paihuo restart")
+    if "PAIHUO_PORT" in plan.replaced:
+        said.append("换端口请用 paihuo restart --port")
+    return "服务文件已改写。%s。" % "。".join(said) if said else None
+
+
+def _last_start(install_dir: str, python_bin: str, port: int, service_path: str) -> Tuple[str, int, str]:
+    """(python, port, PATH) that the last start wrote into the service file; the rest comes from the user.
+
+    PATH is empty if service.json does not say what it was.
+    """
+    written = last_written(install_dir)
+    try:
+        port = validate_port(written.get("port"))
+    except CliError:
+        pass
+    path = written.get("path") or ("" if written else service_path)
+    return str(written.get("python") or python_bin), port, str(path)
+
+
 def launchd_plist_path(label: str, home: Optional[str] = None) -> str:
     return os.path.join(home or default_home(), "Library", "LaunchAgents", "%s.plist" % validate_label(label))
 
 
-def render_launchd_plist(
+def launchd_settings(
     label: str,
     install_dir: str,
     python_bin: str,
     port: int,
     service_path: str,
     home: str,
-) -> bytes:
-    """Build launchd plist bytes with NO API key or secret values."""
-    data = {
+) -> Dict[str, Any]:
+    """What paihuo writes into the plist: NO API key or secret values."""
+    return {
         "Label": validate_label(label),
         "ProgramArguments": [python_bin, os.path.join(install_dir, "paihuo.py")],
         "WorkingDirectory": install_dir,
@@ -1635,18 +1807,82 @@ def render_launchd_plist(
             "PAIHUO_PORT": str(validate_port(port)),
         },
     }
-    return plistlib.dumps(data, sort_keys=True)
+
+
+def render_launchd_plist(
+    label: str,
+    install_dir: str,
+    python_bin: str,
+    port: int,
+    service_path: str,
+    home: str,
+) -> bytes:
+    return _dump_plist(launchd_settings(label, install_dir, python_bin, port, service_path, home))
+
+
+def _dump_plist(data: Dict[str, Any]) -> bytes:
+    """As XML, unless a value would not survive that, such as a carriage return or a control character."""
+    try:
+        content = plistlib.dumps(data, sort_keys=True)
+        if plistlib.loads(content) == data:
+            return content
+    except (TypeError, ValueError):
+        pass
+    return plistlib.dumps(data, fmt=plistlib.FMT_BINARY, sort_keys=True)
+
+
+def parse_launchd_plist(plist_path: str, content: bytes) -> Dict[str, Any]:
+    reason = ""
+    text = content.lstrip()  # launchd does not mind empty lines at the beginning, but plistlib does.
+    try:
+        data = plistlib.loads(text)
+    except Exception as exc:  # Which one depends on what is wrong. Its text may repeat a value.
+        line = getattr(exc, "lineno", None)
+        skipped = content[: len(content) - len(text)].count(b"\n")
+        reason = "第 %d 行有语法错误" % (line + skipped) if line else "不是有效的 plist（%s）" % type(exc).__name__
+    else:
+        if not isinstance(data, dict) or not isinstance(data.get("EnvironmentVariables", {}), dict):
+            reason = "plist 本身和其中的 EnvironmentVariables 都必须是 dict"
+    if reason:
+        raise _unreadable_service_file(plist_path, reason)
+    return data
+
+
+def merge_launchd_plist(existing: Dict[str, Any], settings: Dict[str, Any]) -> Dict[str, Any]:
+    """The user's file with paihuo's own settings; its other ones only fill in what is missing."""
+    kept = {key: value for key, value in existing.items() if key not in LAUNCHD_DROPPED_KEYS}
+    own = {key: settings[key] for key in LAUNCHD_OWN_KEYS}
+    variables = {**existing.get("EnvironmentVariables", {}), **settings["EnvironmentVariables"]}
+    return {**settings, **kept, **own, "EnvironmentVariables": variables}
+
+
+def _plan_plist(
+    install_dir: str, label: str, python_bin: str, port: int, service_path: str, home: str
+) -> ServiceFile:
+    plist_path = launchd_plist_path(label, home=home)
+    check_launchd_conflict(plist_path, install_dir)
+    settings = launchd_settings(label, install_dir, python_bin, port, service_path, home)
+    content = _read_service_file(plist_path)
+    if content is None:
+        return ServiceFile(plist_path, None, _dump_plist(settings))
+    existing = parse_launchd_plist(plist_path, content)
+    merged = merge_launchd_plist(existing, settings)
+    if merged == existing:
+        return ServiceFile(plist_path, content, content)
+    last_dir = _launchd_workdir(plist_path) or install_dir  # The same one, but maybe through a link.
+    last = launchd_settings(label, last_dir, *_last_start(install_dir, python_bin, port, service_path), home)
+    variables = [found.get("EnvironmentVariables", {}) for found in (existing, settings, last)]
+    names = _replaced(LAUNCHD_OWN_KEYS + LAUNCHD_DROPPED_KEYS, existing, settings, last)
+    names += _replaced(LAUNCHD_OWN_VARIABLES, *variables)
+    comments_lost = b"<!--" in content and not content.startswith(b"bplist")  # There it is part of a value.
+    return ServiceFile(plist_path, content, _dump_plist(merged), names, comments_lost)
 
 
 def _launchd_workdir(plist_path: str) -> Optional[str]:
-    if not os.path.isfile(plist_path):
+    content = _read_service_file(plist_path)
+    if content is None:
         return None
-    try:
-        with open(plist_path, "rb") as fh:
-            data = plistlib.load(fh)
-    except (OSError, plistlib.InvalidFileException, ValueError):
-        return None
-    existing_dir = data.get("WorkingDirectory") if isinstance(data, dict) else None
+    existing_dir = parse_launchd_plist(plist_path, content).get("WorkingDirectory")
     if isinstance(existing_dir, str) and existing_dir:
         return existing_dir
     return None
@@ -1686,6 +1922,27 @@ def _launchd_domain() -> str:
     return "gui/%d" % os.getuid()
 
 
+def _restore_launchd(plist_path: str, label: str, backup_bytes: Optional[bytes]) -> None:
+    """Load the file of before again; if there was none, only take the new one away."""
+    domain = _launchd_domain()
+    try:
+        if backup_bytes is None:
+            if os.path.exists(plist_path):
+                os.unlink(plist_path)
+            return
+        _write_service_file(plist_path, backup_bytes)
+        for args in (["bootstrap", domain, plist_path], ["kickstart", "-k", "%s/%s" % (domain, label)]):
+            subprocess.run(
+                ["launchctl"] + args,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def start_launchd(
     install_dir: str,
     label: str,
@@ -1693,18 +1950,11 @@ def start_launchd(
     port: int,
     service_path: str,
     home: str,
-) -> Tuple[str, bool, Optional[bytes]]:
-    """Install/reload launchd agent; returns (plist_path, existed_before, backup_bytes)."""
-    plist_path = launchd_plist_path(label, home=home)
-    check_launchd_conflict(plist_path, install_dir)
-    existed = os.path.exists(plist_path)
-    backup_bytes: Optional[bytes] = None
-    if existed:
-        try:
-            with open(plist_path, "rb") as fh:
-                backup_bytes = fh.read()
-        except OSError:
-            backup_bytes = None
+) -> Tuple[str, bool, Optional[bytes], Optional[str]]:
+    """Install/reload launchd agent; returns (plist_path, existed_before, backup_bytes, note)."""
+    plan = _plan_plist(install_dir, label, python_bin, port, service_path, home)
+    plist_path, backup_bytes = plan.path, plan.old
+    existed = backup_bytes is not None
     domain = _launchd_domain()
     service_target = "%s/%s" % (domain, label)
 
@@ -1717,9 +1967,11 @@ def start_launchd(
     )
     _wait_lock_released(install_dir, timeout=3.0)
 
-    os.makedirs(os.path.dirname(plist_path), exist_ok=True)
-    plist_bytes = render_launchd_plist(label, install_dir, python_bin, port, service_path, home)
-    atomic_write(plist_path, plist_bytes.decode("utf-8"), mode=0o644)
+    try:
+        note = _put_service_file(install_dir, plan)
+    except OSError as exc:
+        _restore_launchd(plist_path, label, backup_bytes)
+        raise _unwritable_service_file(plist_path, exc) from None
 
     boot = subprocess.run(
         ["launchctl", "bootstrap", domain, plist_path],
@@ -1729,30 +1981,7 @@ def start_launchd(
         timeout=10,
     )
     if boot.returncode != 0:
-        if existed and backup_bytes is not None:
-            try:
-                atomic_write(plist_path, backup_bytes.decode("utf-8"), mode=0o644)
-                subprocess.run(
-                    ["launchctl", "bootstrap", domain, plist_path],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                subprocess.run(
-                    ["launchctl", "kickstart", "-k", service_target],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-            except (OSError, UnicodeDecodeError, subprocess.SubprocessError):
-                pass
-        elif not existed:
-            try:
-                os.unlink(plist_path)
-            except OSError:
-                pass
+        _restore_launchd(plist_path, label, backup_bytes)
         detail = (boot.stderr or boot.stdout).strip()
         raise CliError(
             "无法向 macOS launchd 注册服务（%s）。" % label,
@@ -1772,7 +2001,7 @@ def start_launchd(
         text=True,
         timeout=10,
     )
-    return plist_path, existed, backup_bytes
+    return plist_path, existed, backup_bytes, note
 
 
 def stop_launchd(
@@ -1806,32 +2035,8 @@ def rollback_launchd(
         stop_launchd(install_dir, label, timeout=3.0, home=resolved_home)
     except (OSError, subprocess.SubprocessError):
         pass
-    if existed_before and backup_bytes is not None:
-        domain = _launchd_domain()
-        service_target = "%s/%s" % (domain, validate_label(label))
-        try:
-            atomic_write(plist_path, backup_bytes.decode("utf-8"), mode=0o644)
-            subprocess.run(
-                ["launchctl", "bootstrap", domain, plist_path],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            subprocess.run(
-                ["launchctl", "kickstart", "-k", service_target],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-        except (OSError, UnicodeDecodeError, subprocess.SubprocessError):
-            pass
-    elif not existed_before and os.path.exists(plist_path):
-        try:
-            os.unlink(plist_path)
-        except OSError:
-            pass
+    if backup_bytes is not None or not existed_before:
+        _restore_launchd(plist_path, validate_label(label), backup_bytes)
 
 
 def remove_launchd(install_dir: str, label: str, home: Optional[str] = None) -> bool:
@@ -1839,13 +2044,11 @@ def remove_launchd(install_dir: str, label: str, home: Optional[str] = None) -> 
     if not _launchd_belongs_to(plist_path, install_dir):
         return False
     stop_launchd(install_dir, label, home=home)
-    if os.path.isfile(plist_path):
-        try:
-            os.unlink(plist_path)
-            return True
-        except OSError:
-            pass
-    return False
+    try:
+        os.unlink(plist_path)
+    except OSError as exc:
+        raise _unwritable_service_file(plist_path, exc) from None
+    return True
 
 
 def systemd_unit_path(label: str, home: Optional[str] = None) -> str:
@@ -1898,24 +2101,139 @@ def render_systemd_unit(
     )
 
 
+class UnitLine(NamedTuple):
+    section: str
+    key: str  # Empty for a comment, a header and an empty line.
+    value: str
+    text: str  # As it stands in the file, with all the lines that it goes on in.
+
+
+def _unit_lines(text: str) -> List[UnitLine]:
+    """As systemd reads it: a line that ends with a backslash goes on in the next one, past any comment."""
+    rows: List[UnitLine] = []
+    section = joined = raw = ""
+    for line in re.findall(r"[^\n]*\n|[^\n]+$", text) + [""]:
+        if not line and not raw:
+            break
+        raw += line if line.endswith("\n") else line + "\n"  # Also ends a last line that goes on.
+        body = line.rstrip("\r\n")
+        comment = body.lstrip(" \t").startswith(("#", ";"))
+        if comment and joined:
+            continue
+        if not comment and (len(body) - len(body.rstrip("\\"))) % 2:
+            joined += body[:-1] + " "
+            continue
+        joined = "" if comment else (joined + body).strip(" \t\ufeff")
+        key, equals, value = joined.partition("=")
+        if joined.startswith("[") and joined.endswith("]"):
+            section, equals = joined[1:-1], ""
+        rows.append(UnitLine(section, key.rstrip(" \t") if equals else "", value.lstrip(" \t"), raw))
+        joined = raw = ""
+    return rows
+
+
+def parse_systemd_unit(unit_path: str, content: bytes) -> List[UnitLine]:
+    rows = _unit_lines(content.decode("utf-8", "surrogateescape"))
+    if not any(row.section == "Service" for row in rows):
+        raise _unreadable_service_file(unit_path, "没有 [Service] 段")
+    return rows
+
+
+def _unit_variables(value: str) -> List[Tuple[str, str]]:
+    """(name, the word as it is written) of an Environment= line; nothing if a quote is not closed."""
+    found: List[Tuple[str, str]] = []
+    at = 0
+    while at < len(value):
+        word = UNIT_WORD_RE.match(value, at)
+        if not word:
+            return []
+        if word.group().strip(" \t"):
+            found.append((word.group().lstrip("\"'").partition("=")[0], word.group()))
+        at = word.end()
+    return found
+
+
+def _without_own_variables(row: UnitLine) -> str:
+    found = _unit_variables(row.value)
+    kept = [word for name, word in found if name not in SYSTEMD_OWN_VARIABLES]
+    if len(kept) == len(found):
+        return row.text
+    return "Environment=%s\n" % " ".join(kept) if kept else ""
+
+
+def merge_systemd_unit(existing: Sequence[UnitLine], settings: Sequence[UnitLine]) -> str:
+    """The user's file with paihuo's own settings; its other ones only fill in what is missing."""
+    last = {(row.section, row.key): number for number, row in enumerate(existing)}
+    texts: List[str] = []
+    for number, row in enumerate(existing):
+        place = (row.section, row.key)
+        text = row.text
+        if place in SYSTEMD_OWN_KEYS:
+            text = _without_own_variables(row) if row.key == "Environment" else ""
+            if number == last[place]:  # The last value wins, so paihuo's come after all others.
+                text += "".join(one.text for one in settings if (one.section, one.key) == place)
+        texts.append(text)
+    for section in ("Unit", "Service", "Install"):
+        missing = "".join(
+            one.text for one in settings if one.key and one.section == section and (section, one.key) not in last
+        )
+        ends = [number for number, row in enumerate(existing) if row.section == section and row.text.strip()]
+        if missing and ends:
+            texts[ends[-1]] += missing
+        elif missing:
+            texts.append("\n[%s]\n%s" % (section, missing))
+    return "".join(texts)
+
+
+def _expand_specifiers(value: str) -> str:
+    known = {"%%": "%", "%h": default_home()}
+    return re.sub("%.", lambda match: known.get(match.group(), match.group()), value)
+
+
+def _unit_own_values(rows: Sequence[UnitLine]) -> Dict[str, Any]:
+    """The values of what paihuo sets, as they are written but without quotes; the last one counts."""
+    service = [row for row in rows if row.section == "Service"]
+    starts = [row.value for row in service if row.key == "ExecStart"]
+    words = [pair for row in service if row.key == "Environment" for pair in _unit_variables(row.value)]
+    own = {name: re.sub("[\"']", "", word) for name, word in words if name in SYSTEMD_OWN_VARIABLES}
+    found = {name: _expand_specifiers(word.partition("=")[2]) for name, word in own.items()}
+    return dict(found, ExecStart=starts) if starts else found
+
+
+def _plan_unit(
+    install_dir: str, label: str, python_bin: str, port: int, service_path: str, home: str
+) -> ServiceFile:
+    unit_path = systemd_unit_path(label, home=home)
+    check_systemd_conflict(unit_path, install_dir)
+    settings = render_systemd_unit(label, install_dir, python_bin, port, service_path)
+    content = _read_service_file(unit_path)
+    if content is None:
+        return ServiceFile(unit_path, None, settings.encode("utf-8", "surrogateescape"))
+    existing = parse_systemd_unit(unit_path, content)
+    fresh = _unit_lines(settings)
+    merged = merge_systemd_unit(existing, fresh)
+    last_dir = _systemd_workdir(unit_path) or install_dir  # The same one, but maybe through a link.
+    last = render_systemd_unit(label, last_dir, *_last_start(install_dir, python_bin, port, service_path))
+    values = [_unit_own_values(rows) for rows in (existing, fresh, _unit_lines(last))]
+    names = _replaced(("ExecStart",) + SYSTEMD_OWN_VARIABLES, *values)
+    comments = re.findall(r"^[ \t]*[#;].*$", "".join(row.text for row in existing), re.M)
+    lost = any(comment not in merged for comment in comments)  # One in the middle of a line that goes on.
+    return ServiceFile(unit_path, content, merged.encode("utf-8", "surrogateescape"), names, comments_lost=lost)
+
+
 def _systemd_workdir(unit_path: str) -> Optional[str]:
-    if not os.path.isfile(unit_path):
+    content = _read_service_file(unit_path)
+    if content is None:
         return None
-    try:
-        with open(unit_path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
-    except OSError:
+    found = None
+    for row in parse_systemd_unit(unit_path, content):
+        if (row.section, row.key) == ("Service", "WorkingDirectory") and row.value:
+            found = row.value
+    if not found:
         return None
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("WorkingDirectory="):
-            raw = stripped.split("=", 1)[1].strip()
-            if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
-                raw = raw[1:-1].replace('\\"', '"').replace("\\\\", "\\")
-            raw = raw.replace("%%", "%")
-            if raw:
-                return raw
-    return None
+    if len(found) >= 2 and found[0] == '"' and found[-1] == '"':
+        found = found[1:-1].replace('\\"', '"').replace("\\\\", "\\")
+    return _expand_specifiers(found)
 
 
 def _systemd_belongs_to(unit_path: str, install_dir: str) -> bool:
@@ -1928,6 +2246,8 @@ def _systemd_belongs_to(unit_path: str, install_dir: str) -> bool:
 def check_systemd_conflict(unit_path: str, install_dir: str) -> None:
     existing_dir = _systemd_workdir(unit_path)
     if existing_dir and os.path.realpath(existing_dir) != os.path.realpath(install_dir):
+        # The name may not be UTF-8, but what is printed must be.
+        existing_dir = existing_dir.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
         raise CliError(
             "systemd 服务 %s 已指向其他目录（%s），不会覆盖它。" % (os.path.basename(unit_path), existing_dir),
             hints=[
@@ -1956,11 +2276,11 @@ def _systemd_journal_tail(label: str, limit: int = 20) -> List[str]:
         return []
 
 
-def _restore_systemd_unit(unit_path: str, label: str, existed: bool, backup_text: Optional[str]) -> None:
+def _restore_systemd_unit(unit_path: str, label: str, existed: bool, backup_bytes: Optional[bytes]) -> None:
     unit_name = "%s.service" % validate_label(label)
-    if existed and backup_text is not None:
+    if existed and backup_bytes is not None:
         try:
-            atomic_write(unit_path, backup_text, mode=0o644)
+            _write_service_file(unit_path, backup_bytes)
             subprocess.run(
                 ["systemctl", "--user", "daemon-reload"],
                 stdin=subprocess.DEVNULL,
@@ -2005,19 +2325,16 @@ def start_systemd(
     port: int,
     service_path: str,
     home: str,
-) -> Tuple[str, bool, Optional[str]]:
-    unit_path = systemd_unit_path(label, home=home)
-    check_systemd_conflict(unit_path, install_dir)
-    existed = os.path.exists(unit_path)
-    backup_text: Optional[str] = None
-    if existed:
-        try:
-            with open(unit_path, "r", encoding="utf-8", errors="replace") as fh:
-                backup_text = fh.read()
-        except OSError:
-            backup_text = None
-    unit_text = render_systemd_unit(label, install_dir, python_bin, port, service_path)
-    atomic_write(unit_path, unit_text, mode=0o644)
+) -> Tuple[str, bool, Optional[bytes], Optional[str]]:
+    """Install/reload the systemd user unit; returns (unit_path, existed_before, backup_bytes, note)."""
+    plan = _plan_unit(install_dir, label, python_bin, port, service_path, home)
+    unit_path, backup_bytes = plan.path, plan.old
+    existed = backup_bytes is not None
+    try:
+        note = _put_service_file(install_dir, plan)
+    except OSError as exc:
+        _restore_systemd_unit(unit_path, label, existed, backup_bytes)
+        raise _unwritable_service_file(unit_path, exc) from None
 
     reload_res = subprocess.run(
         ["systemctl", "--user", "daemon-reload"],
@@ -2027,7 +2344,7 @@ def start_systemd(
         timeout=10,
     )
     if reload_res.returncode != 0:
-        _restore_systemd_unit(unit_path, label, existed, backup_text)
+        _restore_systemd_unit(unit_path, label, existed, backup_bytes)
         raise CliError(
             "systemctl --user daemon-reload 执行失败。",
             detail=(reload_res.stderr or reload_res.stdout).strip(),
@@ -2044,7 +2361,7 @@ def start_systemd(
         timeout=15,
     )
     if enable_res.returncode != 0:
-        _restore_systemd_unit(unit_path, label, existed, backup_text)
+        _restore_systemd_unit(unit_path, label, existed, backup_bytes)
         raise CliError(
             "无法启动 systemd 用户服务（%s）。" % label,
             detail=(enable_res.stderr or enable_res.stdout).strip(),
@@ -2052,7 +2369,7 @@ def start_systemd(
             code="service_register_failed",
             extra={"existed": True} if existed else None,
         )
-    return unit_path, existed, backup_text
+    return unit_path, existed, backup_bytes, note
 
 
 def stop_systemd(
@@ -2077,7 +2394,7 @@ def rollback_systemd(
     label: str,
     unit_path: str,
     existed_before: bool,
-    backup_text: Optional[str] = None,
+    backup_bytes: Optional[bytes] = None,
 ) -> List[str]:
     journal = _systemd_journal_tail(label)
     try:
@@ -2091,7 +2408,7 @@ def rollback_systemd(
         _wait_lock_released(install_dir, timeout=3.0)
     except (OSError, subprocess.SubprocessError):
         pass
-    _restore_systemd_unit(unit_path, label, existed_before, backup_text)
+    _restore_systemd_unit(unit_path, label, existed_before, backup_bytes)
     return journal
 
 
@@ -2108,22 +2425,18 @@ def remove_systemd(install_dir: str, label: str, home: Optional[str] = None) -> 
         timeout=10,
     )
     _wait_lock_released(install_dir, timeout=STOP_TIMEOUT_SEC)
-    removed = False
-    if os.path.isfile(unit_path):
-        try:
-            os.unlink(unit_path)
-            removed = True
-        except OSError:
-            pass
-    if removed:
-        subprocess.run(
-            ["systemctl", "--user", "daemon-reload"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    return removed
+    try:
+        os.unlink(unit_path)
+    except OSError as exc:
+        raise _unwritable_service_file(unit_path, exc) from None
+    subprocess.run(
+        ["systemctl", "--user", "daemon-reload"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    return True
 
 
 def read_pid_file(install_dir: str) -> Optional[int]:
@@ -2376,8 +2689,10 @@ def _start_and_verify(
     python_bin: str,
     bin_path: Optional[str],
     no_service: bool = False,
-) -> Tuple[str, Optional[str], Dict[str, object], List[str]]:
+) -> Tuple[str, Optional[str], Optional[str], Dict[str, object], List[str]]:
+    """Returns (mode, fallback note, note about the service file, health, target ids)."""
     mode, fallback_note = choose_service_mode(no_service=no_service)
+    service_note: Optional[str] = None
     home = default_home()
     service_path = build_service_path(home=home)
     check_port_available_for_start(install_dir, port)
@@ -2385,7 +2700,9 @@ def _start_and_verify(
 
     if mode == "launchd":
         try:
-            plist_path, existed, backup_bytes = start_launchd(install_dir, label, python_bin, port, service_path, home)
+            plist_path, existed, backup_bytes, service_note = start_launchd(
+                install_dir, label, python_bin, port, service_path, home
+            )
         except CliError as exc:
             if exc.code != "service_register_failed" or (exc.extra or {}).get("existed"):
                 raise
@@ -2399,7 +2716,9 @@ def _start_and_verify(
                 raise
     elif mode == "systemd":
         try:
-            unit_path, existed, backup_text = start_systemd(install_dir, label, python_bin, port, service_path, home)
+            unit_path, existed, backup_bytes, service_note = start_systemd(
+                install_dir, label, python_bin, port, service_path, home
+            )
         except CliError as exc:
             if exc.code != "service_register_failed" or (exc.extra or {}).get("existed"):
                 raise
@@ -2413,7 +2732,7 @@ def _start_and_verify(
                     extra_log_fn=lambda: _systemd_journal_tail(label),
                 )
             except Exception:
-                rollback_systemd(install_dir, label, unit_path, existed, backup_text=backup_text)
+                rollback_systemd(install_dir, label, unit_path, existed, backup_bytes=backup_bytes)
                 raise
 
     if mode == "background":
@@ -2432,9 +2751,24 @@ def _start_and_verify(
             "python": python_bin,
             "label": label,
             "bin_path": bin_path,
+            "written": last_written(install_dir)
+            if mode == "background"
+            else {"python": python_bin, "port": port, "path": service_path},
         },
     )
-    return mode, fallback_note, health, extract_target_ids(targets_payload)
+    return mode, fallback_note, service_note, health, extract_target_ids(targets_payload)
+
+
+def _check_service_file(install_dir: str, label: str, python_bin: str, port: int, no_service: bool) -> None:
+    """Refuse what start_launchd or start_systemd would refuse, while the old service still runs."""
+    mode, _ = choose_service_mode(no_service=no_service)
+    if mode == "background":
+        return
+    home = default_home()
+    make_plan = _plan_plist if mode == "launchd" else _plan_unit
+    plan = make_plan(install_dir, label, python_bin, port, build_service_path(home=home), home)
+    if plan.new != plan.old:
+        _try_service_file(plan.path, plan.new)
 
 
 def _stop_current(install_dir: str, explicit_label: Optional[str] = None) -> List[str]:
@@ -2443,14 +2777,18 @@ def _stop_current(install_dir: str, explicit_label: Optional[str] = None) -> Lis
     mode = str(meta.get("mode") or "")
     stopped_notes: List[str] = []
 
-    if mode == "launchd" or (not mode and platform.system() == "Darwin" and shutil.which("launchctl")):
-        if _launchd_belongs_to(launchd_plist_path(label), install_dir):
-            stop_launchd(install_dir, label)
-            stopped_notes.append("launchd")
-    elif mode == "systemd" or (not mode and platform.system() == "Linux" and shutil.which("systemctl")):
-        if _systemd_belongs_to(systemd_unit_path(label), install_dir):
-            stop_systemd(install_dir, label)
-            stopped_notes.append("systemd")
+    try:
+        if mode == "launchd" or (not mode and platform.system() == "Darwin" and shutil.which("launchctl")):
+            if _launchd_belongs_to(launchd_plist_path(label), install_dir):
+                stop_launchd(install_dir, label)
+                stopped_notes.append("launchd")
+        elif mode == "systemd" or (not mode and platform.system() == "Linux" and shutil.which("systemctl")):
+            if _systemd_belongs_to(systemd_unit_path(label), install_dir):
+                stop_systemd(install_dir, label)
+                stopped_notes.append("systemd")
+    except CliError:  # The file cannot be read, so nobody knows whose service it is.
+        if is_lock_held(install_dir):
+            raise
 
     if is_lock_held(install_dir) or os.path.isfile(pid_file_path(install_dir)):
         stop_background(install_dir)
@@ -2494,7 +2832,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     bin_dir = os.path.abspath(os.path.expanduser(args.bin_dir)) if args.bin_dir else default_bin_dir()
     python_bin = default_python_bin()
 
-    # Pre-flight port check BEFORE touching wrapper, shell rc, configs, or stopping a running service.
+    # Pre-flight checks BEFORE touching wrapper, shell rc, configs, or stopping a running service.
     running_here = is_lock_held(install_dir)
     if not args.no_start:
         if not running_here:
@@ -2503,6 +2841,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             prev_port = read_service_meta(install_dir).get("port")
             if prev_port is not None and prev_port != port:
                 check_port_available_for_start(install_dir, port, allow_owned=False)
+        _check_service_file(install_dir, label, python_bin, port, args.no_service)
 
     say("[1/4] 准备命令行入口 ...")
     wrapper_path = install_cli_wrapper(install_dir, bin_dir, python_bin)
@@ -2530,6 +2869,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "python": python_bin,
                 "label": label,
                 "bin_path": wrapper_path,
+                "written": last_written(install_dir),
             },
         )
         if JSON_MODE:
@@ -2550,6 +2890,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                     "key_created": bool(init_info["key_created"]),
                     "service_mode": planned_mode,
                     "service_fallback": planned_fallback,
+                    "service_note": None,
                     "detected_clis": cli_names,
                     "target_ids": [],
                 }
@@ -2572,7 +2913,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 hints=["请先运行 paihuo stop 或检查 paihuo logs 后再重试。"],
                 code="stop_failed",
             )
-    mode, fallback_note, health, target_ids = _start_and_verify(
+    mode, fallback_note, service_note, health, target_ids = _start_and_verify(
         install_dir,
         port=port,
         label=label,
@@ -2580,8 +2921,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         bin_path=wrapper_path,
         no_service=args.no_service,
     )
-    if fallback_note:
-        say("  [!] " + fallback_note)
+    for note in filter(None, (fallback_note, service_note)):
+        say("  [!] " + note)
     say("  [OK] 服务模式：%s" % _mode_label(mode))
 
     say("[4/4] 验证健康与鉴权 ...")
@@ -2604,6 +2945,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 "key_created": bool(init_info["key_created"]),
                 "service_mode": mode,
                 "service_fallback": fallback_note,
+                "service_note": service_note,
                 "detected_clis": cli_names,
                 "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
                 "target_ids": target_ids,
@@ -2699,6 +3041,7 @@ def cmd_start(args: argparse.Namespace) -> int:
                     "mcp_url": "http://127.0.0.1:%d/mcp" % port,
                     "service_mode": str(meta.get("mode") or ""),
                     "service_fallback": None,
+                    "service_note": None,
                     "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
                     "target_ids": probe["target_ids"],
                     "island": health.get("island"),
@@ -2717,7 +3060,8 @@ def cmd_start(args: argparse.Namespace) -> int:
             extra={"port": old_port},
         )
 
-    mode, fallback_note, health, target_ids = _start_and_verify(
+    _check_service_file(install_dir, label, python_bin, port, args.no_service)
+    mode, fallback_note, service_note, health, target_ids = _start_and_verify(
         install_dir,
         port=port,
         label=label,
@@ -2738,14 +3082,15 @@ def cmd_start(args: argparse.Namespace) -> int:
                 "mcp_url": "http://127.0.0.1:%d/mcp" % port,
                 "service_mode": mode,
                 "service_fallback": fallback_note,
+                "service_note": service_note,
                 "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
                 "target_ids": target_ids,
                 "island": health.get("island"),
             }
         )
         return 0
-    if fallback_note:
-        say("[!] " + fallback_note)
+    for note in filter(None, (fallback_note, service_note)):
+        say("[!] " + note)
     say("[OK] paihuo 已启动：http://127.0.0.1:%d（%s）" % (port, _mode_label(mode)))
     say("     已就绪目标：%s" % _format_target_ids_line(target_ids, health))
     return 0
@@ -2781,6 +3126,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
     init_config(install_dir, python_bin=python_bin)
     if is_lock_held(install_dir) and meta.get("port") is not None and meta.get("port") != port:
         check_port_available_for_start(install_dir, port, allow_owned=False)
+    _check_service_file(install_dir, label, python_bin, port, args.no_service)
     _stop_current(install_dir, explicit_label=label)
     if is_lock_held(install_dir):
         raise CliError(
@@ -2789,7 +3135,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
             code="stop_failed",
         )
 
-    mode, fallback_note, health, target_ids = _start_and_verify(
+    mode, fallback_note, service_note, health, target_ids = _start_and_verify(
         install_dir,
         port=port,
         label=label,
@@ -2809,14 +3155,15 @@ def cmd_restart(args: argparse.Namespace) -> int:
                 "mcp_url": "http://127.0.0.1:%d/mcp" % port,
                 "service_mode": mode,
                 "service_fallback": fallback_note,
+                "service_note": service_note,
                 "targets": health.get("targets") if isinstance(health.get("targets"), dict) else {},
                 "target_ids": target_ids,
                 "island": health.get("island"),
             }
         )
         return 0
-    if fallback_note:
-        say("[!] " + fallback_note)
+    for note in filter(None, (fallback_note, service_note)):
+        say("[!] " + note)
     say("[OK] paihuo 已重启：http://127.0.0.1:%d（%s）" % (port, _mode_label(mode)))
     say("     已就绪目标：%s" % _format_target_ids_line(target_ids, health))
     return 0
@@ -3443,14 +3790,18 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
             code="stop_failed",
         )
     removed_service = False
-    if platform.system() == "Darwin" and shutil.which("launchctl"):
-        if remove_launchd(install_dir, label):
-            removed_service = True
-            say("[OK] 已移除 launchd 服务：%s" % label)
-    if platform.system() == "Linux" and shutil.which("systemctl"):
-        if remove_systemd(install_dir, label):
-            removed_service = True
-            say("[OK] 已移除 systemd 用户服务：%s" % label)
+    notes: List[str] = []
+    try:
+        if platform.system() == "Darwin" and shutil.which("launchctl"):
+            if remove_launchd(install_dir, label):
+                removed_service = True
+                say("[OK] 已移除 launchd 服务：%s" % label)
+        if platform.system() == "Linux" and shutil.which("systemctl"):
+            if remove_systemd(install_dir, label):
+                removed_service = True
+                say("[OK] 已移除 systemd 用户服务：%s" % label)
+    except CliError as exc:  # The service file cannot be read or deleted. The rest can go nevertheless.
+        notes.append("%s（%s）。请自己检查并删除它，否则下次登录时系统可能还会启动 paihuo。" % (exc.message, exc.detail))
 
     candidates: List[str] = []
     if args.bin_dir:
@@ -3499,6 +3850,12 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     else:
         say("[OK] 卸载完成。配置、密钥与日志仍保留在：%s" % install_dir)
         say("     如需一并删除数据目录，请加上 --purge。")
+        copies = _kept_copies(install_dir)
+        if copies:
+            notes.append("旧服务文件的副本还在，里面可能有你加的变量，不需要就删除：%s。" % "、".join(copies))
+    service_note = "".join(notes) or None
+    if service_note:
+        say("[!] " + service_note)
     if JSON_MODE:
         emit_json(
             {
@@ -3506,6 +3863,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
                 "command": "uninstall",
                 "install_dir": install_dir,
                 "removed_service": removed_service,
+                "service_note": service_note,
                 "removed_wrappers": removed_wrapper_paths,
                 "cleaned_rc_files": cleaned_rc,
                 "purged": purged,
