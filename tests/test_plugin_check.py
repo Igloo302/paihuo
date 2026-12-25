@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -19,6 +20,24 @@ from tests.harness import MISSING, ROOT, STUB_PLUGIN, PluginCase, is_running
 EXAMPLE = os.path.join(ROOT, "examples", "plugin-echo")
 DOCS = os.path.join(ROOT, "docs", "plugins.md")
 SECRET = "fake-secret-1234"
+# Runs paihuo.py, which gets a signal in the middle of a wait: when a thread has
+# just let go of the lock of a Condition. The first argument says at which one.
+SIGNAL_IN_A_WAIT = """
+import itertools, os, runpy, signal, sys, threading
+
+number, waits = int(sys.argv[1]), itertools.count(1)
+let_go = threading.Condition._release_save
+
+def let_go_and_send(self):
+    state = let_go(self)
+    if next(waits) == number:
+        os.kill(os.getpid(), signal.SIGTERM)
+    return state
+
+threading.Condition._release_save = let_go_and_send
+del sys.argv[:2]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
 def run_check(folder, *args):
@@ -72,14 +91,13 @@ class CommandTest(unittest.TestCase):
         self.assertIn("FAIL  there is no " + path, out)
         self.assertEqual(os.listdir(self.dir), ["paihuo.py"])
 
-    def test_the_plugin_ends_with_a_check_that_is_ended(self):
-        """Also if its window is closed, which can send the signal twice."""
+    def slow_plugin(self, begin):
+        """A plugin whose turn goes on for ever. `begin` is a line of its code."""
         path = os.path.join(self.dir, "slow")
         os.mkdir(path)
         with open(os.path.join(path, "slow.py"), "w") as fh:
             fh.write(
-                "import json, os, signal, sys, time\n"
-                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "import json, os, signal, sys, time\n" + begin + "\n"
                 "for number in (1, 2):\n"
                 "    sys.stdin.readline()\n"
                 "    result = {'protocolVersion': 1, 'sessionId': str(os.getpid())}\n"
@@ -90,6 +108,11 @@ class CommandTest(unittest.TestCase):
         manifest.update(cmd=sys.executable, args=["slow.py"])
         with open(os.path.join(path, "plugin.json"), "w") as fh:
             json.dump(manifest, fh)
+        return path
+
+    def test_the_plugin_ends_with_a_check_that_is_ended(self):
+        """Also if its window is closed, which can send the signal twice."""
+        path = self.slow_plugin("signal.signal(signal.SIGTERM, signal.SIG_IGN)")
         turn = ["--prompt", "x"]
         for signum, args, again in (
             (signal.SIGTERM, turn, False),
@@ -98,16 +121,54 @@ class CommandTest(unittest.TestCase):
             (signal.SIGHUP, [], False),  # It is waiting for the plugin to end.
         ):
             with self.subTest(signum, args=args, again=again):
-                self.end_check([path] + args, signum, again)
+                command = ["paihuo.py", "--check-plugin", path] + args
+                self.end_check(command, signum, again)
 
-    def end_check(self, args, signum, again):
+    def test_the_command_paihuo_waits_for_the_end_of_the_plugin(self):
+        """This one needs two seconds. Ctrl-C goes to the check too, kill does not."""
+        shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.dir)
+        path = self.slow_plugin("signal.signal(signal.SIGTERM, signal.SIG_IGN)")
+        command = ["paihuo_cli.py", "check-plugin", "--dir", self.dir, path]
+        command += ["--prompt", "x"]
+        for send in (os.killpg, os.kill):
+            with self.subTest(send.__name__):
+                self.end_check(command, signal.SIGINT, send=send, status=130)
+
+    def test_ctrl_c_with_json_ends_the_plugin_too(self):
+        shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.dir)
+        ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        note = "open(sys.argv[0] + '.pid', 'w').write(str(os.getpid()) + ';')"
+        path = self.slow_plugin(ignore + note)
+        command = [sys.executable, os.path.join(self.dir, "paihuo_cli.py")]
+        command += ["check-plugin", "--dir", self.dir, "--json", path]
+        proc = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True
+        )
+        self.addCleanup(proc.kill)
+        found, noted = "", os.path.join(path, "slow.py.pid")
+        while not found.endswith(";"):
+            self.assertIsNone(proc.poll())
+            time.sleep(0.02)
+            if os.path.exists(noted):
+                with open(noted) as fh:
+                    found = fh.read()
+        self.addCleanup(self.kill, int(found[:-1]))
+        os.killpg(proc.pid, signal.SIGINT)
+        out, err = proc.communicate(timeout=30)
+        self.assertFalse(is_running(int(found[:-1])))
+        self.assertEqual((proc.returncode, err), (130, b""), out)
+        self.assertEqual(json.loads(out.decode("utf-8"))["exit_code"], 130)
+
+    def end_check(self, args, signum, again=False, send=os.killpg, status=1):
         code = (
-            # nohup starts the tests with this one ignored.
+            # nohup starts the tests with the first one ignored, "&" in a script
+            # with the second one.
             "import runpy, signal, sys; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
+            "signal.signal(signal.SIGINT, signal.default_int_handler); "
             "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"
         )
-        command = [sys.executable, "-c", code, os.path.join(self.dir, "paihuo.py")]
-        command += ["--check-plugin"] + args
+        command = [sys.executable, "-c", code, os.path.join(self.dir, args[0])]
+        command += args[1:]
         temporary = os.path.join(self.dir, "tmp")
         os.makedirs(temporary, exist_ok=True)
         proc = subprocess.Popen(
@@ -115,6 +176,7 @@ class CommandTest(unittest.TestCase):
             env=dict(os.environ, TMPDIR=temporary),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
         )
         self.addCleanup(proc.stdout.close)
         self.addCleanup(proc.kill)
@@ -126,14 +188,58 @@ class CommandTest(unittest.TestCase):
             pid = found and int(found.group(1))
         self.addCleanup(self.kill, pid)
         self.assertTrue(is_running(pid))
-        proc.send_signal(signum)
+        send(proc.pid, signum)
         if "--prompt" in args:
             self.assertIn(b"FAIL  the check was ended", proc.stdout.readline())
         if again:
-            proc.send_signal(signum)
-        self.assertEqual(proc.wait(timeout=30), 1)
+            send(proc.pid, signum)
+        self.assertEqual(proc.wait(timeout=30), status)
         self.assertFalse(is_running(pid))
         self.assertEqual(os.listdir(temporary), [])
+        self.assertIn(b"\nNot ready: ", proc.stdout.read())
+
+    def test_a_signal_in_the_middle_of_a_wait(self):
+        """An exception in the signal handler would break the lock of that wait."""
+        note = "print(os.getpid(), file=open(sys.argv[0] + '.pid', 'w'))"
+        path = self.slow_plugin(note)
+        temporary = os.path.join(self.dir, "tmp")
+        os.mkdir(temporary)
+        # From the start of the first thread to the turn.
+        for number in range(1, 9):
+            with self.subTest(number):
+                command = [sys.executable, "-c", SIGNAL_IN_A_WAIT, str(number)]
+                command += [os.path.join(self.dir, "paihuo.py"), "--check-plugin", path]
+                done = subprocess.run(
+                    command + ["--prompt", "x"],
+                    env=dict(os.environ, TMPDIR=temporary),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=60,
+                )
+                out = done.stdout.decode("utf-8")
+                self.assertEqual((done.returncode, done.stderr), (1, b""), out)
+                self.assertIn("FAIL  the check was ended before it was done\n", out)
+                self.assertIn("\nNot ready: 1 to fix", out)
+                self.assertEqual(os.listdir(temporary), [])
+        with open(os.path.join(path, "slow.py.pid")) as fh:
+            self.assertFalse(is_running(int(fh.read())))  # The last one.
+
+    def test_signals_that_do_not_stop_change_nothing(self):
+        """Neither while the plugin ends nor while Python does."""
+        command = [sys.executable, os.path.join(self.dir, "paihuo.py")]
+        proc = subprocess.Popen(
+            command + ["--check-plugin", EXAMPLE, "--prompt", "word " * 500],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(proc.kill)
+        while b"session/new" not in proc.stdout.readline():
+            self.assertIsNone(proc.poll())
+        while proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate()
+        self.assertEqual((proc.returncode, err), (1, b""), out)
+        self.assertEqual(out.count(b"FAIL"), 2, out)  # And in the last line.
 
     @staticmethod
     def kill(pid):
@@ -285,6 +391,55 @@ class CheckTest(PluginCase):
         with open(os.path.join(path, "sleep.py"), "w") as fh:
             fh.write("import time\ntime.sleep(60)\n")
         self.fails("initialize timed out.*flushed")
+
+    def test_a_signal_that_comes_before_the_plugin_starts(self):
+        self.mod.PluginCheck.ending = True
+        text = self.fails("FAIL  the check was ended before it was done", prompt="hi")
+        self.assertIn("\nNot ready: 1 to fix", text)
+
+    def test_a_signal_in_the_middle_of_a_turn(self):
+        """Its log can be large by then, and nobody wants it read any more."""
+        check = self.mod.PluginCheck
+        append = check._append_turn_text
+
+        def append_and_end(client, *args):
+            append(client, *args)
+            check.ending = True
+
+        check._append_turn_text = append_and_end
+        with mock.patch.object(self.mod, "read_acp_log") as read:
+            self.fails("the check was ended", prompt="hi", targets=["hang"])
+        read.assert_not_called()
+
+    def test_a_signal_while_the_plugin_does_not_read(self):
+        """Something it has started can still hold its stdin open when it is dead."""
+        path = self.install(args=["busy.py"])
+        with open(os.path.join(path, "busy.py"), "w") as fh:
+            fh.write(
+                "import json, subprocess, sys, time\n"
+                "wait = [sys.executable, '-c', 'import time; time.sleep(60)']\n"
+                "null = {'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL}\n"
+                "child = subprocess.Popen(wait, start_new_session=True, **null)\n"
+                "for number in (1, 2):\n"
+                "    sys.stdin.readline()\n"
+                "    result = {'protocolVersion': 1, 'sessionId': str(child.pid)}\n"
+                "    print(json.dumps({'id': number, 'result': result}), flush=True)\n"
+                "time.sleep(60)\n"
+            )
+        check, clients = self.mod.PluginCheck, []
+        send = check._send
+
+        def send_and_end(client, obj, timeout=None):
+            if obj.get("method") == "session/prompt":
+                self.addCleanup(CommandTest.kill, int(client.acp_session_id))
+                clients.append(client)
+                check.ending = True
+            send(client, obj, timeout)
+
+        check._send = send_and_end
+        # More than a pipe takes.
+        self.fails("the check was ended", prompt="word " * 60000)
+        self.assertFalse(clients[0].talker.is_alive())
 
     def test_a_turn_that_fails(self):
         self.fails("the turn failed: .*rate limited", prompt="hi", targets=["limit"])
