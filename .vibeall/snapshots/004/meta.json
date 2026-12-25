@@ -1,0 +1,22 @@
+{
+  "snapshot_id": "004",
+  "created_at": "2026-12-24T16:20:11.221Z",
+  "mode": "git-ref",
+  "ref": "refs/vibeall/checkpoints/004",
+  "git": true,
+  "head": "e74e1a9af819a5ff2c73c0a7c7eeb5aa2ec87834",
+  "worktree_dirty": true,
+  "command": null,
+  "files": [
+    "paihuo_cli.py",
+    "AGENTS.md",
+    "README.md",
+    "README_zh.md",
+    "CLAUDE.md",
+    "llms.txt",
+    "tests/test_cli_agent_ux.py"
+  ],
+  "backed_up": [],
+  "risk": "LOW",
+  "reasons": []
+}

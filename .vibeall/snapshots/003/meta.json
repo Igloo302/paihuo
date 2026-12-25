@@ -1,0 +1,27 @@
+{
+  "snapshot_id": "003",
+  "created_at": "2026-12-24T16:12:45.162Z",
+  "mode": "git-ref",
+  "ref": "refs/vibeall/checkpoints/003",
+  "git": true,
+  "head": "e74e1a9af819a5ff2c73c0a7c7eeb5aa2ec87834",
+  "worktree_dirty": true,
+  "command": null,
+  "files": [
+    "paihuo.py",
+    "paihuo_cli.py",
+    "gemini_web.py",
+    "SPEC.md",
+    "README.md",
+    "README_zh.md",
+    "tests/harness.py",
+    "tests/test_a2a_client.py",
+    "tests/test_plugins.py",
+    "tests/test_nodes_errors.py",
+    "tests/test_installer.py",
+    "tests/test_adapter_tiers.py"
+  ],
+  "backed_up": [],
+  "risk": "LOW",
+  "reasons": []
+}

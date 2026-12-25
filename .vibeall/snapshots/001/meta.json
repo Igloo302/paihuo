@@ -1,0 +1,19 @@
+{
+  "snapshot_id": "001",
+  "created_at": "2026-12-24T03:53:54.579Z",
+  "mode": "git-ref",
+  "ref": "refs/vibeall/checkpoints/001",
+  "git": true,
+  "head": "d6c8785e85540d83999f96b629bbaf4d5cf8ccff",
+  "worktree_dirty": false,
+  "command": null,
+  "files": [
+    "paihuo.py",
+    "doubao_desktop.py",
+    ".gitignore",
+    "README.md"
+  ],
+  "backed_up": [],
+  "risk": "LOW",
+  "reasons": []
+}
