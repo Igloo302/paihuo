@@ -118,10 +118,10 @@ class FanoutTest(McpCalls, ServerCase):
         self.fake_island("sys.exit('island closed')\n")
         s_ok = self.start("cli:echo", text="local-still-works")
         status, payload = self.call(
-            "GET", "/wait?sids=isl-000001,%s&timeout=10" % s_ok
+            "GET", "/wait?sids=isl-000001,%s&timeout=2" % s_ok
         )
         self.assertEqual(status, 200, payload)
-        self.assertFalse(payload["timed_out"])
+        self.assertTrue(payload["timed_out"])  # The session may go on.
         by_sid = {r["sid"]: r for r in payload["sessions"]}
         self.assertEqual(by_sid["isl-000001"]["status"], "failed")
         self.assertTrue(by_sid["isl-000001"].get("error"))
@@ -137,6 +137,7 @@ class FanoutTest(McpCalls, ServerCase):
             return 0, json.dumps({"sessions": [row]}), "", False
 
         self.mod.island_sessions = fake_island_sessions
+        self.mod.run_island = lambda *_args, **_options: (0, '{"items": []}', "", False)
         self.mod.WAIT_POLL_SEC = 0.2
         s_slow = self.start("cli:sleep", text="slow")
         status, payload = self.call(

@@ -339,6 +339,19 @@ def each_row(**fields):
     return lambda data: dict(data, sessions=[dict(row, **fields) for row in data["sessions"]])
 
 
+def waits_for_it(data):
+    """The only row is not over, although it has the same error."""
+    row = dict(data["sessions"][0], activity=None, result="")
+    summary = data["summary"].replace("FAIL ", "")
+    return dict(data, sessions=[row], timed_out=True, summary=summary)
+
+
+def ends_with_it(data):
+    """The only row is over because of its error."""
+    row = dict(data["sessions"][0], activity="failed")
+    return dict(data, sessions=[row], timed_out=False)
+
+
 def no_query(name):
     return lambda call: call._replace(path=re.sub("&%s=[^&]*" % name, "", call.path))
 
@@ -520,6 +533,8 @@ def basic_rules(key):
         ("wait-peers", edits(waits("dead/"), having(timed_out=False))),
         ("wait-peers", edits(waits("dead/"), each_row(activity="failed"))),
         ("wait-peers", edits(waits("dead/"), each_row(activity=None))),
+        ("wait-island", edits(waits("sids=conformance-"), having(timed_out=True))),
+        ("wait-island", edits(waits("sids=conformance-"), waits_for_it)),
         ("wait-sids", answers(waits("sids=", "acp-"), status=404, body=b'{"error": "x"}')),
         ("wait-sids", edits(waits("&sid=acp-"), mixed)),
         ("wait-sids", edits_tool("wait", without("summary"), lambda given: "sids" in given)),
@@ -949,6 +964,11 @@ class PaihuoTest(ConformanceCase):
         lists = {"targets-list", "session-lists"}
         self.assertLessEqual(lists, self.passes())
 
+    def test_vibe_island_fails(self):
+        """Its sessions may go on all the same."""
+        self.fake_island("sys.exit('no app')\n")
+        self.assertEqual(self.passes(), NEED_TARGET - RUNNING)
+
     def test_alone(self):
         """No node, no plugin and no target of any kind."""
         for name in ("nodes", "plugins", "a2a-targets", "acp-targets", "cli-targets"):
@@ -1006,6 +1026,10 @@ class BrokenBasicsTest(ConformanceCase):
         self.sees(rules)
         basics = {check.name for check in CHECKS} - NEED_TARGET - QUEUE
         self.assertEqual({name for name, _rule in rules}, basics)
+
+    def test_a_wait_that_ends_when_vibe_island_fails_once(self):
+        self.fake_island("sys.exit('no app')\n")
+        self.sees([("wait-island", edits(waits("sids=conformance-"), ends_with_it))])
 
 
 class BrokenTasksTest(ConformanceCase):

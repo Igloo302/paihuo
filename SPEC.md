@@ -138,7 +138,7 @@ Values of `activity`:
 
 Key response fields:
 
-- `timed_out` *(boolean)*: If `true`, the task, or one of them, is still running, or its peer could not be asked; call `wait` again instead of re-dispatching. With `summary`, the rows that are over have their conclusions already. In a `run` without `summary`, look at rows with `error` first: one that says `node is gone` never finishes.
+- `timed_out` *(boolean)*: If `true`, the task, or one of them, is still running, or its peer or Vibe Island could not be asked; call `wait` again instead of re-dispatching. With `summary`, the rows that are over have their conclusions already, or an `error` in their place. In a `run` without `summary`, look at rows with `error` first: one that says `node is gone` never finishes.
 - `attention` *(string, optional)*: Present only when action is needed. `input-required` means an A2A agent is asking a question (read with `show`, answer with `send`). Any other value indicates a user action required in Vibe Island; it does not end a wait. The row of a batch has it only when the turn is over: until then, `/pending` or a wait with the `sid` tells it.
 - `duration_sec` *(number | null)*: Elapsed seconds of the latest turn to one decimal place.
 - `process_exit_code` *(integer | null)*: Underlying process exit code (negative for signals), or `null` when unavailable/still running.
@@ -148,24 +148,30 @@ Key response fields:
 - `status`: The first of these that fits:
   - `timed_out` (batches only): Stopped after its timeout, or without a slot for that long. Its `activity` is `failed`.
   - `queued` (batches only): Not started yet.
-  - `failed`: The row has an `error`, `activity` is `failed` or `missing`, or the conclusion is `FAIL` or begins with `FAIL ` or `FAIL:`. Outside a batch, that includes a peer that could not be asked: as long as the response has `timed_out: true`, its session may still turn out well.
-  - `ok`: The turn is over. This is also said if there is no conclusion or a peer did not hand it over (`result` is empty), and if the agent has asked a question (`attention`).
+  - `failed`: The row has an `error`, `activity` is `failed` or `missing`, or the conclusion is `FAIL` or begins with `FAIL ` or `FAIL:`. Not all of these have failed for good. Outside a batch, that includes a peer or a Vibe Island that could not be asked: as long as the response has `timed_out: true`, its session may still turn out well. And it includes a turn that is over, but whose conclusion did not come, see below.
+  - `ok`: The turn is over. This is also said if there is no conclusion (`result` is empty), and if the agent has asked a question (`attention`).
   - `running`: Anything else.
 - `result`: The conclusion (Section 3) as one line, with one space for each run of white space, cut at 300 characters; `""` without one and during the turn. For a row with an `error`, see below.
 - `counts`: `{"total", "ok", "failed", "timed_out", "running", "queued"}`: how many rows there are, and how many with each `status`.
 - `summary`: The same as text for a reader, made by fixed rules: first `<ok>/<total> ok`, with `, <number> <status>` for each other status that occurs, in the order of `counts`, then a line `- [<status>] <name>: <result>` for each row. `<name>` is `<id> (<target>)` in a batch, else `<target> (<sid>)`, or only the `sid` if the target is not known. `<result>` is cut at 200 characters; if it is empty, the `error`, the `attention` or a remark is in its place. The whole has at most 4000 characters, and its last line tells how many rows are missing if they do not all fit.
 
-In the response for a batch, `max_concurrent` and, in every row, `id`, `target`, `status` and `result` are always there; `summary=false` leaves out only `counts` and `summary`. `sid` is `null` if no session was started; if one was, the row also has `ignored`, as in Section 2.2. A row does not change any more once its task is over, not even after another `/send`: ask for a later turn with `sid` or `sids`.
+In the response for a batch, `max_concurrent` and, in every row, `id`, `target`, `status` and `result` are always there; `summary=false` leaves out only `counts` and `summary`. `sid` is `null` if no session was started; if one was, the row also has `ignored`, as in Section 2.2. A row does not change any more once its task is over, not even after another `/send`: ask for a later turn with `sid` or `sids`. The one exception is a conclusion that did not come, see the end of this section.
 
 With `sids`, with `summary` and in a batch, trouble with one session MUST NOT hide the others: the answer is `200`, and the row tells of it. With `sids` and for the `run` of single tasks:
 
-- What this router finds itself is over at once, even if the session goes on. `activity` is `missing` for an unknown `sid`, and `failed` for an ambiguous one, for a peer that is gone and for a Vibe Island that is closed or fails. `result` is `FAIL <error>`.
-- A `sid` that its peer or Vibe Island does not know is `missing` too, but without an `error`, and `result` is `""`. For one of Vibe Island this takes 15 seconds, with the `activity` `null` until then.
-- After any other error of a peer (no answer, a refused key, an ambiguous `sid`), `activity` is `null` and `result` is `""`. The row is not over: the peer is asked again until the timeout.
+- What this router finds itself is over at once, even if the session goes on. `activity` is `missing` for an unknown `sid`, and `failed` for an ambiguous one, for a peer that is gone and, if Vibe Island is not installed, for one that only it may know. `result` is `FAIL <error>`.
+- A `sid` that its peer or Vibe Island does not know is `missing` too, but without an `error`, and `result` is `""`. For one of Vibe Island this takes 15 seconds in which it answers, with the `activity` `null` until then.
+- After any other error of a peer (no answer, a refused key, an ambiguous `sid`), and while Vibe Island is closed, fails or does not answer, `activity` is `null` and `result` is `""`. The row MUST NOT be over: the session may go on, so the peer or Vibe Island is asked again until the timeout.
 
 Without `summary`, a `run` of single tasks differs in two points: a peer that is gone is not over either, and a Vibe Island that fails makes the whole call fail (`502`, `504`).
 
-In a batch, any error ends the task, with `FAIL <error>` as its `result`. Only a peer that gives no answer, or whose proxy answers for it with `5xx`, is asked again for 30 seconds first.
+In a batch, any error ends the task, with `FAIL <error>` as its `result`. But some may pass, and end it only if there was no good answer for 30 seconds: a peer that gives no answer or a `5xx`, and a Vibe Island that is closed, fails or does not answer.
+
+**A conclusion that did not come.** With `summary` and in a batch, the router asks a peer or Vibe Island for the conclusion when the turn is over. If it does not get it (no answer, an error, or an answer that cannot be read, also if that happens between a peer and its own Vibe Island), the row MUST NOT be `ok`, because the conclusion may be a `FAIL`:
+
+- The router asks again for a short time first, unless the error is one that stays, such as a `404`. In the reference that is 10 seconds, and one slow answer may take all of them. In a batch the task is still `running` until then. With `sids` and for the `run` of single tasks, the answer to `wait` may come so much after the timeout, and 3 seconds more if the peer was already slow to say that the turn is over. If Vibe Island does not answer at all, it may even be a minute or more, because each question to it is given up only after 60 seconds.
+- Then the row is over, with the `activity` that the peer or Vibe Island has told. It has an `error`, so its `status` is `failed`, but `result` is `""`, not `FAIL ...`. The `error` says that the turn is over, that its conclusion could not be fetched, and how to get it. Nothing says that the task has failed: do not dispatch it again because of this.
+- Every later `wait` MUST ask for it again, also one for the `run` of a batch. That one keeps its timeout: what comes later is in the answer to the next. If the session got another `/send` meanwhile, that row then tells of the latest turn, once it is over.
 
 ### 2.4 `show`
 
@@ -178,7 +184,7 @@ Parameters:
 
 `stdout` holds `{"sid", "markdown", "items": [{"text"}, ...]}`: the output of the latest turn, one item for each line, oldest first within the page. `markdown` is the whole output and is not paged. What Vibe Island puts in its items is up to it.
 
-With `extract=result` the response has `found` *(boolean)* and `result` *(string, empty if not found)* instead.
+With `extract=result` the response has `found` *(boolean)* and `result` *(string, empty if not found)* instead. If `exit_code` is not `0`, Vibe Island has failed or its answer could not be read: then `found: false` does not mean that there is no conclusion.
 
 Response includes `duration_sec`, `process_exit_code` and optional `attention`. If a plugin has handed back files in the latest turn, `files` lists their absolute paths on the machine of the session (the reference keeps them in `logs/files/<sid>/`). It is in the JSON object in `stdout`, or next to `result` with `extract=result`.
 
@@ -304,4 +310,4 @@ python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
 - `--queue` sends that target five more messages at the same time, to see whether a batch waits for a free slot.
 - A check that needs something the server does not have, such as a peer, is reported as skipped, with the reason.
 - Exit code: `0` if no check failed, `1` if one did, `2` for wrong usage or if no paihuo answers, or it stops answering (it gets the key only after a right answer to `GET /health`), `3` if none failed but the target did not take its first task or did not finish it within `--wait` seconds. The last line, or `error` with `--json`, then says why.
-- It cannot see what does not show from outside: how high the limits of Section 7 are, long timeouts, restarts, faults of bridges, the messages to plugins and other agents (so not whether `report` arrives), and an unused field that is missing in `ignored`. It does not look at the order of `/sessions`, at a short `sid` that fits several sessions, or at a peer that fails during a batch. Some rules show only with a fitting target and are skipped otherwise: a turn of some seconds for `/stop`, `max_concurrent` and the timeout of a task, an answer that changes for `/send`, two `RESULT:` lines for the last one. How a long conclusion and a `FAIL` come into a row shows with a target that repeats its task, such as a `cli:` target with `/bin/echo`.
+- It cannot see what does not show from outside: how high the limits of Section 7 are, long timeouts, restarts, faults of bridges, the messages to plugins and other agents (so not whether `report` arrives), and an unused field that is missing in `ignored`. It does not look at the order of `/sessions`, at a short `sid` that fits several sessions, at a peer or a Vibe Island that fails during a batch, or at a peer or a Vibe Island that does not hand over a conclusion. Some rules show only with a fitting target and are skipped otherwise: a turn of some seconds for `/stop`, `max_concurrent` and the timeout of a task, an answer that changes for `/send`, two `RESULT:` lines for the last one. How a long conclusion and a `FAIL` come into a row shows with a target that repeats its task, such as a `cli:` target with `/bin/echo`.

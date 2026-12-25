@@ -74,7 +74,8 @@ FANOUT_MAX_CONCURRENT = 16
 FANOUT_MAX_ACTIVE_BATCHES = 16
 FANOUT_HISTORY_MAX = 64
 FANOUT_SLOT_WAIT_SEC = 60
-FANOUT_NODE_ERROR_SEC = 30
+FANOUT_NODE_ERROR_SEC = 30  # So long a node or Vibe Island may fail, then the task has.
+FANOUT_FETCH_SEC = 10  # For the conclusion of a turn that is over there.
 FANOUT_POLL_SEC = 0.15
 FANOUT_RESULT_MAX = 300
 FANOUT_SUMMARY_LINE_MAX = 200
@@ -5653,40 +5654,65 @@ def format_fanin_summary(rows, counts):
     return "\n".join(lines)[:FANOUT_SUMMARY_MAX]
 
 
-def fetch_node_result(sid, timeout_s=10):
-    try:
-        route = session_route(sid, False)
-    except NodeError:
-        return ""
+def no_conclusion(payload):
+    """The fields of a row whose turn is over, but nobody can say how it went."""
+    reason = one_line(payload.get("error")) or "show failed"
+    error = (
+        "the turn is over, but its conclusion could not be fetched: "
+        "wait again, or use show with extract=result (%s)" % reason
+    )
+    return {"result": "", "error": error, "stderr": clip(payload.get("stderr"))}
+
+
+def ask_for_result(sid, limit):
+    """`show` with extract=result, from the node that has the session or from Vibe Island."""
+    route = session_route(sid, False)
     if route is None:
-        return ""
+        return exec_show_extract_result(sid)
     node, name = route
     path = "/show?" + urlencode({"sid": name, "extract": "result"})
-    try:
-        status, payload = ask_node(node, "GET", path, min(timeout_s, NODE_CALL_SEC))
-    except NodeError:
-        return ""
-    if status == 200 and payload.get("found"):
-        return payload.get("result") or ""
-    return ""
+    status, payload = ask_node(node, "GET", path, limit)
+    if status == 200 and not isinstance(payload.get("found"), bool):
+        problem = "it does not say whether there is a conclusion"
+        raise NodeError(502, "invalid answer from node", node, problem)
+    return status, payload
 
 
-def fetch_node_results(sids):
-    if not sids:
-        return {}
-    deadline = time.monotonic() + min(10, NODE_CALL_SEC)
-    results = {}
+def fetch_result(sid, deadline):
+    """What the conclusion of a turn that is over adds to its row.
+
+    The node or Vibe Island may be restarting just now, so an error is asked about
+    again until the deadline. A slow answer may take all of the time.
+    """
+    while True:
+        try:
+            status, payload = ask_for_result(sid, max(1, deadline - time.monotonic()))
+            again = status == 200 or status >= 500
+        except NodeError as exc:
+            status, payload, again = exc.status, exc.payload, exc.again
+        except (OSError, ValueError, RuntimeError) as exc:
+            status, payload, again = 500, {"error": str(exc)}, True
+        # Vibe Island may have failed, which is a 200 as well.
+        if status == 200 and (payload.get("found") or not payload.get("exit_code")):
+            return {"result": normalize_result_line(payload.get("result"))}
+        again = again and time.monotonic() + NODE_RETRY_SEC < deadline
+        if not again or STOPPING.wait(NODE_RETRY_SEC):
+            return no_conclusion(payload)
+
+
+def fetch_node_results(sids, deadline):
+    late = no_conclusion({"error": "no answer from node"})
+    results = dict.fromkeys(sids, late)
 
     def fetch(sid):
-        left = max(1, deadline - time.monotonic())
-        results[sid] = fetch_node_result(sid, timeout_s=left)
+        results[sid] = fetch_result(sid, deadline)
 
     threads = [threading.Thread(target=fetch, args=(sid,), daemon=True) for sid in sids]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join(max(0.0, deadline - time.monotonic()))
-    return {sid: results.get(sid, "") for sid in sids}
+    for thread in threads:  # The last question has a second.
+        thread.join(max(0.0, deadline + 1 - time.monotonic()))
+    return dict(results)
 
 
 def get_batch_run(run):
@@ -5749,6 +5775,7 @@ class BatchRun(object):
                     "began": None,
                     "timed_out": False,
                     "finished": False,
+                    "no_conclusion": False,
                 }
             )
         if not self.tasks:
@@ -5800,6 +5827,19 @@ class BatchRun(object):
         if exit_code is not None:
             updates["process_exit_code"] = exit_code
         self._set_task(idx, **updates)
+
+    def _turn_is_over(self, idx, sid, row):
+        """On a node or in Vibe Island, where its conclusion still is."""
+        found = fetch_result(sid, time.monotonic() + FANOUT_FETCH_SEC)
+        self._set_task(
+            idx,
+            activity=row.get("activity"),
+            duration_sec=row.get("duration_sec"),
+            process_exit_code=row.get("process_exit_code"),
+            attention=row.get("attention") or "",
+            no_conclusion="error" in found,
+            **found
+        )
 
     def _worker(self):
         while True:
@@ -5998,17 +6038,8 @@ class BatchRun(object):
                 if status == 200:
                     error_since = None
                     lost_since = None
-                    activity = payload.get("activity")
-                    if activity in WAIT_DONE:
-                        result = normalize_result_line(fetch_node_result(sid))
-                        self._set_task(
-                            idx,
-                            activity=activity,
-                            result=result,
-                            duration_sec=payload.get("duration_sec"),
-                            process_exit_code=payload.get("process_exit_code"),
-                            attention=payload.get("attention") or "",
-                        )
+                    if payload.get("activity") in WAIT_DONE:
+                        self._turn_is_over(idx, sid, payload)
                         return
                 elif status == 404 and payload.get("error") == "sid not found":
                     cur = time.monotonic()
@@ -6021,7 +6052,11 @@ class BatchRun(object):
                             duration_sec=round(cur - began, 1),
                         )
                         return
-                elif status == 410 or not again:
+                # Without `node` it is an error of the node itself: a 5xx may
+                # pass, such as the one for its Vibe Island.
+                elif status == 410 or not (
+                    again or (status >= 500 and "node" not in payload)
+                ):
                     reason = payload.get("error") or ("HTTP %d" % status)
                     self._mark_failed(
                         idx,
@@ -6054,7 +6089,8 @@ class BatchRun(object):
                     return
 
     def _wait_island(self, idx, sid, began, deadline, timeout_cap):
-        last_seen = began
+        last_seen = looked = began
+        error_since = None
         while True:
             if self.cancelled.is_set() or STOPPING.is_set():
                 reason = self.cancel_reason or "paihuo is stopping"
@@ -6064,6 +6100,8 @@ class BatchRun(object):
                 return
             row, err, detail = lookup_session(sid, began)
             now = time.monotonic()
+            before, looked = looked, now
+            error_since = (error_since or now) if err and err != "missing" else None
             if err == "missing":
                 if now - last_seen >= WAIT_MISSING_SEC:
                     self._mark_failed(
@@ -6074,35 +6112,22 @@ class BatchRun(object):
                     )
                     return
             elif err:
-                reason = detail or err
-                if err == "timeout":
-                    reason = "island timeout"
-                self._mark_failed(
-                    idx,
-                    reason,
-                    stderr=detail or "",
-                    duration_sec=round(now - began, 1),
-                )
-                return
+                last_seen += now - before  # It did not say that the session is gone.
+                if now - error_since >= FANOUT_NODE_ERROR_SEC:
+                    reason = detail or err
+                    if err == "timeout":
+                        reason = "island timeout"
+                    self._mark_failed(
+                        idx,
+                        reason,
+                        stderr=detail or "",
+                        duration_sec=round(now - began, 1),
+                    )
+                    return
             else:
                 last_seen = now
-                activity = row.get("activity")
-                if activity in WAIT_DONE:
-                    found_result = ""
-                    try:
-                        ex_status, ex_payload = exec_show_extract_result(sid)
-                        if ex_status == 200 and ex_payload.get("found"):
-                            found_result = ex_payload.get("result") or ""
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        sys.stderr.write("batch extract %s failed: %s\n" % (sid, exc))
-                    self._set_task(
-                        idx,
-                        activity=activity,
-                        result=normalize_result_line(found_result),
-                        duration_sec=row.get("duration_sec"),
-                        process_exit_code=row.get("process_exit_code"),
-                        attention=row.get("attention") or "",
-                    )
+                if row.get("activity") in WAIT_DONE:
+                    self._turn_is_over(idx, sid, row)
                     return
             if deadline is not None and now >= deadline:
                 self._stop_quietly(sid, remote=False)
@@ -6188,8 +6213,31 @@ class BatchRun(object):
                 return True
         return False
 
+    def _fetch_again(self, timeout_s):
+        """Ask once more for the conclusions that did not come."""
+        with self.lock:
+            tasks = {t["sid"]: i for i, t in enumerate(self.tasks) if t["no_conclusion"]}
+        if not tasks:
+            return
+        # Not only for the conclusion: after a /send a later turn may be running.
+        _status, answer = exec_wait_sids(list(tasks), timeout_s)
+        blank = {"attention": "", "error": "", "stderr": "", "no_conclusion": False}
+        with self.lock:
+            for row in answer["sessions"]:
+                task = self.tasks[tasks[row["sid"]]]
+                over = row["activity"] in WAIT_DONE and not row.get("error")
+                if over and task["no_conclusion"]:
+                    task.update(blank, **row)
+
     def wait(self, timeout_s, summary=True):
-        self.done.wait(max(0.0, timeout_s))
+        deadline = time.monotonic() + timeout_s
+        # In a thread, because the answer may come long after our timeout. Then it
+        # is there for the next one who waits.
+        args = (min(timeout_s, FANOUT_FETCH_SEC),)
+        thread = threading.Thread(target=self._fetch_again, args=args, daemon=True)
+        thread.start()
+        thread.join(timeout_s)
+        self.done.wait(max(0.0, deadline - time.monotonic()))
         return 200, self.snapshot(summary=summary)
 
 
@@ -6443,9 +6491,8 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
     last_seen = dict.fromkeys(island, began)
     island_active = list(island)
     island_rows = {}
-    island_failed = {}
     local_rows = {}
-    island_look_at = began
+    island_look_at = island_looked = began
 
     def poll_local():
         for sid, real in local_map.items():
@@ -6463,13 +6510,18 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
                 local_rows[sid] = local_row(real, entry)
 
     def poll_island():
-        nonlocal island_active, island_look_at
+        nonlocal island_active, island_look_at, island_looked
         if not island_active:
             return
+        asked = time.monotonic()
         found, refusal = own_run_rows(island_active, True, last_seen, began)
-        island_look_at = time.monotonic() + WAIT_POLL_SEC
+        now = time.monotonic()
+        before, island_looked = island_looked, now
+        island_look_at = now + WAIT_POLL_SEC
         if refusal:
-            _status, r_payload = refusal
+            status, r_payload = refusal
+            if status == 504 and island_look_at + (now - asked) > deadline:
+                island_look_at = float("inf")  # It would take as long, so not once more.
             island_state = r_payload.get("island")
             if island_state == "not_running":
                 reason = "island not running"
@@ -6478,19 +6530,24 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
             else:
                 reason = one_line(r_payload.get("error") or "sessions failed")
             stderr = clip(r_payload.get("stderr") or "")
+            # The session may go on, so ask again, as with a node. But an Island
+            # that is not there will not answer later either.
+            over = not island_installed()
             for isl_sid in island_active:
                 row = {
                     "sid": isl_sid,
-                    "activity": "failed",
+                    "activity": "failed" if over else None,
                     "duration_sec": None,
                     "process_exit_code": None,
                     "error": reason,
-                    "result": normalize_result_line("FAIL " + reason),
+                    "result": normalize_result_line("FAIL " + reason) if over else "",
                 }
                 if stderr:
                     row["stderr"] = stderr
-                island_failed[isl_sid] = row
-            island_active = []
+                island_rows[isl_sid] = row
+                last_seen[isl_sid] += now - before
+            if over:
+                island_active = []
             return
         for isl_sid in island_active:
             island_rows[isl_sid] = found[isl_sid]
@@ -6503,8 +6560,6 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
     def current_row(sid):
         if sid in isolated:
             return isolated[sid]
-        if sid in island_failed:
-            return island_failed[sid]
         if sid in local_rows:
             return local_rows[sid]
         if sid in island_rows:
@@ -6514,7 +6569,7 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
         return {"sid": sid, "activity": None, "duration_sec": None, "process_exit_code": None}
 
     def is_terminal(sid):
-        if sid in isolated or sid in island_failed:
+        if sid in isolated:
             return True
         return current_row(sid).get("activity") in RUN_DONE
 
@@ -6554,22 +6609,16 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
         if watch is not None:
             watch.closed = True
 
-    remote_results = {}
-    island_results = {}
     if summary:
+        until = time.monotonic() + FANOUT_FETCH_SEC  # For all of them together.
         done_remote = [
             sid for sid in remote if merged[sid].get("activity") in WAIT_DONE
         ]
-        if done_remote:
-            remote_results = fetch_node_results(done_remote)
-        for isl_sid in [s for s in island if s not in island_failed]:
+        for sid, found in fetch_node_results(done_remote, until).items():
+            merged[sid] = dict(merged[sid], **found)
+        for isl_sid in [s for s in island if not merged[s].get("error")]:
             if merged[isl_sid].get("activity") in WAIT_DONE:
-                try:
-                    ex_status, ex_payload = exec_show_extract_result(isl_sid)
-                    if ex_status == 200 and ex_payload.get("found"):
-                        island_results[isl_sid] = ex_payload.get("result") or ""
-                except (OSError, ValueError, RuntimeError) as exc:
-                    sys.stderr.write("wait_sids extract %s failed: %s\n" % (isl_sid, exc))
+                merged[isl_sid] = dict(merged[isl_sid], **fetch_result(isl_sid, until))
 
     out_rows = []
     for sid in deduped:
@@ -6593,13 +6642,7 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
         if raw.get("stderr"):
             row["stderr"] = raw["stderr"]
         if summary:
-            if sid in remote_results:
-                res_text = remote_results[sid]
-            elif sid in island_results:
-                res_text = island_results[sid]
-            else:
-                res_text = raw.get("result") or ""
-            row["result"] = normalize_result_line(res_text)
+            row["result"] = normalize_result_line(raw.get("result"))
             row["status"] = classify_branch_status(
                 row["activity"],
                 row["result"],
@@ -6674,7 +6717,8 @@ def exec_show_extract_result(sid):
         try:
             found = extract_result_from_show(stdout)
         except (ValueError, json.JSONDecodeError, TypeError, KeyError):
-            found = None
+            # Not the same as a turn without a conclusion.
+            code, stderr = 1, stderr or "failed to parse show"
     return 200, {
         "exit_code": code,
         "found": found is not None,
