@@ -75,6 +75,8 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 `/targets` 每条记录都带 `"tier": "standard"` 或 `"tier": "experimental"`。可以用 `PAIHUO_EXPERIMENTAL` 控制实验性目标（默认开启；设为 `0`/`off` 全部关闭，或填子集如 `gemini`）。
 
+对外只有一个网址的服务，例如飞书 Aily、Dify、Coze、n8n、Make，或公司自己写的机器人，用插件 [`examples/webhook`](examples/webhook/README.md) 派活给它们，目标写成 `webhook:<名字>`。
+
 ---
 
 ## 常用命令
