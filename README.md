@@ -37,7 +37,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 ## Architecture & Target Tiers
 
-Standard targets speak local CLIs or open protocols; experimental targets talk to third-party desktop/web UIs over local CDP. They are plugins that you install one by one.
+Standard targets speak local CLIs or open protocols; experimental targets talk to third-party desktop/web UIs over local CDP, or to a third-party service (`muse`). They are plugins that you install one by one.
 
 | 层级 / Tier | 目标 / Target | 协议与机制 / Transport | 说明 / Notes |
 | --- | --- | --- | --- |
@@ -47,7 +47,7 @@ Standard targets speak local CLIs or open protocols; experimental targets talk t
 | 核心 / 标准协议层 (Stable / Standard) | `<plugin>:<target>` | stdio JSON-RPC (ACP v1 子集) | `plugins.json` + `plugins/<name>/`；免改内核接入新目标 |
 | 核心 / 标准协议层 (Stable / Standard) | `<node>/<target>` | HTTP(S) 单跳转发 | `nodes.json`；跨机调用其他 paihuo 实例，禁止二跳防环 |
 | 核心 / 标准协议层 (Stable / Standard) | Island 目标 | `~/.vibe-island/bin/island --json` | Vibe Island 标准桥接；未安装或未打开时不影响其他目标 |
-| 实验性插件 (Experimental plugins) | `grokbot:desktop`、`gemini:web`、`doubao:desktop` | 本机回环 CDP（`9333`、`9222`、`9334`） | 在 [`experimental/`](experimental/README.md) 里，不随 paihuo 安装，要用的自己装一次；依赖上游界面，不保证长期维护 |
+| 实验性插件 (Experimental plugins) | `grokbot:desktop`、`gemini:web`、`doubao:desktop`、`muse:gadget` | 本机回环 CDP（`9333`、`9222`、`9334`）；`muse` 是配对后直连 Muse 的服务 | 在 [`experimental/`](experimental/README.md) 里，不随 paihuo 安装，要用的自己装一次；依赖上游的界面或服务，不保证长期维护 |
 
 `/targets` 的每一行都带 `tier` 字段（`standard` 或 `experimental`），本机标准目标始终排在实验性目标之前。插件用 `plugin.json` 里的 `tier` 说明自己是哪一类，不写就是 `standard`。写了 `"tier": "experimental"` 的插件可以用环境变量 `PAIHUO_EXPERIMENTAL` 启停（默认全部启用；设 `0`/`false`/`off`/`none` 全部关闭，或填逗号分隔的子集，写冒号前的名字，如 `gemini,grokbot`）。插件是单独的进程，出了错只影响它自己的会话。
 
@@ -62,7 +62,7 @@ paihuo  (127.0.0.1:8977)
   |-- CLI targets      cli-targets.json   -> argv, no shell, 600s default
   |-- ACP targets      acp-targets.json   -> stdio JSON-RPC (mock_acp | claude-agent-acp | codex-acp)
   |-- A2A targets      a2a-targets.json   -> JSON-RPC over HTTP(S) (1.0 / 0.3)
-  |-- Plugins          plugins.json       -> plugins/<name>/ stdio JSON-RPC (ACP subset); three more in experimental/
+  |-- Plugins          plugins.json       -> plugins/<name>/ stdio JSON-RPC (ACP subset); four more in experimental/
   |-- Nodes (1-hop)    nodes.json         -> HTTP(S) API of peer paihuo (<node>/<target>, <node>/<sid>)
   |-- Island bridge    ~/.vibe-island/bin/island --json ...
   [Local state]
@@ -477,7 +477,11 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop` 通过本机的调试端口操作别人的应用或网页，界面一改就可能失效。它们以前内置在 paihuo 里，现在是插件，在仓库的 [`experimental/`](experimental/README.md) 里，不随 paihuo 安装。要用的话，照那里的说明装一次；以前登录过的不用重新登录。没装时 `/start` 返回 400，并说明怎样安装；`paihuo scan` 也会提示。以前的会话还能看，但不能接着说：`/send` 返回 410，请新开一个。
 
+那里还有 `muse:gadget`，把任务交给 Muse。它是新的，不用调试端口，而是先把这台电脑和 Muse 配对一次，见[它的说明](experimental/muse/README.md)。
+
 `grokbot:desktop`, `gemini:web` and `doubao:desktop` work with somebody else's app or web page through a debug port of this computer, and a change there may break them. They were a part of paihuo. They are plugins now, in [`experimental/`](experimental/README.md) of the repository, and are not installed with paihuo. To use one, install it once as described there; you stay signed in. Without the plugin, `/start` returns 400 and says how to install it, and `paihuo scan` shows it too. Sessions from before can still be read, but do not go on: `/send` returns 410, so start a new one.
+
+`muse:gadget`, which gives tasks to Muse, is there too. It is new and uses no debug port: this computer is paired with Muse once, see [its README](experimental/muse/README.md).
 
 ---
 
@@ -1233,8 +1237,8 @@ If no matching option exists, the outcome is `cancelled`. Island targets keep wh
 - A plugin runs as your user, not in a sandbox. Only those listed in `plugins.json` are ever started; install only what you trust.
 - `registry.json`、`logs/`、`chrome-profile/`、`doubao-profile/`、运行日志含会话内容或浏览器状态，同样不要入仓。
 - `registry.json`, `logs/`, `chrome-profile/`, `doubao-profile/`, and process logs contain session text or browser state. Keep them out of git.
-- `experimental/` 里的插件只连接本机回环 CDP 端口，不读取登录凭据文件；不要把 Chrome 或桌面端调试端口暴露到非回环地址。调试端口开着时，本机上的任何程序都能以已登录的账号操作：用单独的账号，用完关掉那个 Chrome 或退出 Grok Bot / 豆包工作。
-- The plugins in `experimental/` connect only to loopback CDP ports and do not read login-state files; never expose remote debugging ports beyond loopback. While a debug port is open, any program on this computer can act as the signed-in account: use a separate account, and close that Chrome, or quit Grok Bot / Doubao Work, afterwards.
+- `experimental/` 里的 `grokbot`、`gemini` 和 `doubao` 只连接本机回环 CDP 端口，不读取登录凭据文件；`muse` 连接 Meta 的服务，只读写 muse-client 在这台电脑上的配对信息，那些文件没有加密，不要给别人。不要把 Chrome 或桌面端调试端口暴露到非回环地址。调试端口开着时，本机上的任何程序都能以已登录的账号操作：用单独的账号，用完关掉那个 Chrome 或退出 Grok Bot / 豆包工作。
+- `grokbot`, `gemini` and `doubao` in `experimental/` connect only to loopback CDP ports and do not read login-state files. `muse` connects to Meta's service and reads and writes only the pairing of muse-client on this computer; those files are not encrypted, so give them to nobody. Never expose remote debugging ports beyond loopback. While a debug port is open, any program on this computer can act as the signed-in account: use a separate account, and close that Chrome, or quit Grok Bot / Doubao Work, afterwards.
 - ACP agent 和 CLI 以你的用户身份运行，能读到你能读的文件，包括 `api-key.txt`。不信任的不要接入。
 - ACP agents and CLIs run as your user and can read what you can, `api-key.txt` included. Do not connect one you do not trust.
 - `folder` 的检查和 `PAIHUO_FOLDERS` 只限制任务从哪个目录开始，不是沙箱：agent 和 CLI 启动后，仍能读写你有权限的其他文件。

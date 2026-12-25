@@ -27,5 +27,8 @@ __pycache__/
 .venv/
 venv/
 
+# Node (experimental/muse)
+node_modules/
+
 # OS
 .DS_Store

@@ -56,7 +56,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 ## 支持的目标
 
-标准目标走稳定协议或本地 CLI；实验性目标依赖第三方桌面端或网页界面，都是插件，用哪个装哪个。
+标准目标走稳定协议或本地 CLI；实验性目标依赖第三方的桌面端、网页界面或服务，都是插件，用哪个装哪个。
 
 | 层级 | 目标 | 方式 | 说明 |
 | --- | --- | --- | --- |
@@ -66,7 +66,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | 标准 | `<plugin>:<target>` | stdio JSON-RPC (ACP v1 子集) | `plugins.json` + `plugins/<name>/`；写插件即可接入新目标，见 [docs/plugins.md](docs/plugins.md) |
 | 标准 | `<node>/<target>` | HTTP(S) 单跳转发 | `nodes.json`；调用其他机器上的 `paihuo` |
 | 标准 | Island 目标 | `~/.vibe-island/bin/island --json` | 可选的 Vibe Island 桥接 |
-| 实验性插件 | `grokbot:desktop`、`gemini:web`、`doubao:desktop` | 本机回环 CDP（`9333`、`9222`、`9334`） | 操作 Grok Bot、豆包工作的桌面端和 Gemini 网页版；不随 paihuo 安装，要用的照 [experimental/](experimental/README.md) 装一次 |
+| 实验性插件 | `grokbot:desktop`、`gemini:web`、`doubao:desktop`、`muse:gadget` | 本机回环 CDP（`9333`、`9222`、`9334`）；`muse` 是配对后直连 Muse 的服务 | 操作 Grok Bot、豆包工作的桌面端和 Gemini 网页版，或把任务交给 Muse；不随 paihuo 安装，要用的照 [experimental/](experimental/README.md) 装一次 |
 
 `/targets` 每条记录都带 `"tier": "standard"` 或 `"tier": "experimental"`。可以用 `PAIHUO_EXPERIMENTAL` 开关实验性插件（默认开启；设为 `0`/`off` 全部关闭，或填子集如 `gemini,grokbot`）。
 

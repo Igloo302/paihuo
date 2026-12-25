@@ -16,15 +16,17 @@ from unittest import mock
 from tests.experimental import FOLDER, TARGETS, ExperimentalCase
 from tests.harness import ROOT, load_module
 
-NAMES = tuple(sorted(TARGETS))
+PYTHON = tuple(sorted(TARGETS))  # muse is written in JavaScript.
+ALL = dict(TARGETS, muse="muse:gadget")
+NAMES = tuple(sorted(ALL))
 TARBALL = "https://github.com/Igloo302/paihuo/archive/main.tar.gz"
 
 
 def tree(folder):
-    """Every file below a folder, without what Python writes there."""
+    """Every file below a folder, without what Python and npm write there."""
     found = []
     for path, folders, files in os.walk(folder):
-        folders[:] = [name for name in folders if name != "__pycache__"]
+        folders[:] = set(folders) - {"__pycache__", "node_modules"}
         found += [os.path.relpath(os.path.join(path, name), folder) for name in files]
     return sorted(found)
 
@@ -45,13 +47,13 @@ class FolderTest(unittest.TestCase):
             self.assertEqual(problems, [])
             self.assertEqual(set(data) - set(mod.PLUGIN_FIELDS), set())
             [target] = data["targets"]
-            self.assertEqual((data["name"], name + ":" + target), (name, TARGETS[name]))
+            self.assertEqual((data["name"], name + ":" + target), (name, ALL[name]))
             self.assertEqual((data["tier"], data["concurrent"]), ("experimental", 1))
             self.assertIn("README.md", os.listdir(folder))
 
     def test_a_folder_is_complete_without_the_others(self):
         copies = set()
-        for name in NAMES:
+        for name in PYTHON:
             with open(os.path.join(FOLDER, name, "acp_loop.py"), "rb") as fh:
                 copies.add(fh.read())
         self.assertEqual(len(copies), 1, "acp_loop.py has to be the same everywhere")
