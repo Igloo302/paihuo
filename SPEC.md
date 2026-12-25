@@ -5,7 +5,7 @@
 
 This document specifies the minimal, deterministic wire contract of `paihuo`: a pure-CLI, headless, agent-friendly local multi-agent dispatch router. Any implementation in any language that conforms to this spec can interoperate with `paihuo` clients, MCP hosts, peer routers, and plugin adapters.
 
-MUST, SHOULD, and MAY are used only where a client or the conformance check (Section 8) depends on it. Everything else describes the reference implementation.
+MUST, SHOULD, and MAY are used only where a client or the conformance check (Section 8) depends on it. Everything else describes the reference implementation. Section 9 is a plan and not implemented.
 
 ---
 
@@ -338,3 +338,105 @@ python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
 - The agents are stand-ins that the check brings along, as CLI, ACP and plugin targets: without one of these three kinds a router fails. `HOME` is an empty folder, `PAIHUO_EXPERIMENTAL` is `0`, and `launchctl` and `systemctl` are commands that do nothing. At the end the folders are removed, and no process is left, also after Ctrl-C, `SIGTERM` or `SIGHUP`.
 - The lines, `--json` and the exit codes are those of the first part: `2` means wrong usage or that the command does not start a router as described here, and there is no `3`. For the reference it takes about half a minute.
 - It does not see what needs hours or a folder with a past: the end of idle ACP sessions, the clean-up of old sessions, the limit of an output. Vibe Island, peers and A2A targets are not tried.
+
+---
+
+## 9. Planned: Waiting for a Person, Pull Targets, Artifacts
+
+**Not implemented.** The current version knows nothing of this section, and `tests/conformance` does not check it. The text comes before the code, so that routers, clients and adapters agree. The Python version will not get it; Sections 1 to 8 describe that one. For a version that has it, Section 9.4 names the rules above that change. All others stay as they are.
+
+### 9.1 Waiting for a person: `waiting_approval`
+
+The `activity` of a turn is `waiting_approval` while it cannot go on until a person has done something outside the router: confirm an action in an app, sign in, solve a CAPTCHA. The router only passes this on. It MUST NOT approve anything, and it has no route for that.
+
+- **The turn is not over.** Once the person has acted, it goes on by itself as `processing`, or ends. Until then `/send` is `409` and `/stop` ends the turn, as during any turn, and slots, `duration_sec` and all time limits go on counting. If the time limit of the target ends the turn meanwhile, `result` is `FAIL needs_approval: <message>`.
+- **What is shown:** `attention` is `approval-required`, so `/pending` lists the session. Next to `attention`, wherever that is, there is `waiting`: `{"reason", "message"}`. Both are gone as soon as the turn goes on or is over.
+  - `reason` is `permission_prompt`, `login_required`, `captcha` or `other`. Any other word from an adapter MUST be shown as `other`.
+  - `message` tells the user what to do and where. It comes from the adapter or the agent and is cut to one line of at most 300 characters, like `result` in Section 2.3. A client shows it as the words of this target, not as its own, and never opens a link in it by itself.
+- **`/wait`** does not end for it by default; it tells of it when its timeout is over. With the new parameter `attention` *(boolean, default `false`, any other value `400`)* it also returns as soon as one of its sessions has an `attention` and is not over. That includes a permission question in Vibe Island. `timed_out` is `true` then, because the task still runs. After telling the user, call `wait` without `attention`: with it, the answer would come at once again. A batch with `wait: true` takes `attention` too, like `timeout`.
+- **In a batch**, a row has `attention` and `waiting` during the turn too, not only after it.
+- **`status`** is `running`, so `counts` gets no new name. In the text of `summary`, `<result>` is `approval-required: <message>`.
+- **Who can report it:** a pull target (Section 9.2), a plugin, a bridge of Section 6.1, and a peer for its own sessions. A plugin sends a `tool_call` with `"_meta": {"paihuo": {"waiting": {"reason": "...", "message": "..."}}}`. It needs a `message`, and it counts until this tool call is `completed` or `failed`, or the turn ends. If several count, the newest is shown.
+
+What does not change:
+
+- A question that the caller can answer ends the turn: `activity` is `waiting_for_input`, `attention` is `input-required` if an A2A agent asks, and `/send` is the answer.
+- A session of Vibe Island keeps the `activity` and the `attention` of its CLI and has no `waiting`. So an `attention` without `waiting` that is not `input-required` still means: go to Vibe Island.
+- The router answers `session/request_permission` at once, by the `permission` in the config. So `acp:` and `cli:` targets are never `waiting_approval`, and A2A clients of the router never see it. An A2A agent that says `auth-required` still fails its turn.
+- An adapter that cannot wait for the person ends its turn with `RESULT: FAIL needs_approval: <message>`. This turn is over and has no `attention`.
+
+### 9.2 Pull targets
+
+A `pull:<name>` target is an agent that nobody can call, for example one in the cloud. It fetches its tasks from the router and brings back the answers. The config of the router names it, with a key of its own. Its `tier` is `standard`, its `sid`s begin with `pull-`, `/health` counts it under `pull`, and a plugin cannot have the name `pull`.
+
+**For the caller** it is a target like any other, also behind a peer:
+
+- `/start` puts the task into the inbox of the target and answers at once with the `sid`, whether the agent is there or not. `folder`, `model` and `effort` are `ignored`.
+- `activity` is `queued` until the agent takes the task, then `processing`, and `done` after its answer. While it is `queued`, so is `status`, outside a batch too.
+- One time limit (in the config; the reference: 3600 seconds) counts from `/start` or `/send`, as `duration_sec` does, so the time in the inbox is part of it. After it the turn is `failed`. `result` is `FAIL not taken after <n>s` if nobody took the task, which means that nothing was done; else it is `FAIL timeout after <n>s`, or as in Section 9.1 if the turn is `waiting_approval`.
+- One inbox has at most `16` turns that are not over. For one more, `/start` and `/send` are `429`.
+- `/send` is `400`, unless the config says `resume` for this target. Then it puts another task with the same `sid` into the inbox, or is `409` while a turn is not over.
+- `/stop` ends the turn at once. A task that was not taken MUST NOT be handed out any more. An agent that has the task learns of the stop at its next call; `note` says that it may work on until then.
+- When the router restarts, every turn that is not over becomes `failed`, as with other targets. That includes tasks in the inbox.
+
+**For the agent** there are four routes. The key of an inbox MUST open only the routes below `/pull/`; on any other route that needs a key it is `401`. The main key is `401` below `/pull/`. No two inboxes have the same key: it says which inbox is meant, so no request names one.
+
+| Route | Body | Answer |
+| --- | --- | --- |
+| `GET /pull/check` | | `{"pending": <number of tasks that nobody has taken>}` |
+| `POST /pull/take` | `{}` | `{"lease", "lease_sec", "sid", "text", "artifacts"}`, or `{"lease": null}` if there is no task |
+| `POST /pull/progress` | `{"lease", "waiting"?}` | `{"lease_sec"}` |
+| `POST /pull/ack` | `{"lease", "text"}` | `{}` |
+
+A missing field, or one of a wrong form, is `400` and changes nothing.
+
+- **`check`** MUST answer at once and change nothing. A script can ask every few seconds and wake its agent only if `pending` is not `0`, so an empty inbox costs no model call.
+- **`take`** hands out the oldest task. A task MUST be handed out only once. Two calls at the same time never get the same one, and it does not come back into the inbox when its lease has run out: the agent may have done half of it, and Section 5 leaves it to the caller to repeat such a task.
+- **`lease`** is the name of this one hand-out, and `lease_sec` how long it lasts from now (in the config; the reference: 300), never more than what is left of the time limit. Every accepted call with it begins that time anew. If it runs out, the turn is `failed` with the `result` `FAIL lease ran out after <n>s`. While the turn is `waiting_approval`, the lease does not run out; only the time limit counts.
+- **`progress`** says that the agent is still at work. With `waiting`, in the form of Section 9.1, the turn is `waiting_approval`; without it, it is `processing` again.
+- **`ack`** ends the turn. `text`, which is not empty, is the whole output, and Section 3 finds the conclusion in it. An agent that has failed writes `RESULT: FAIL <reason>`.
+- **Too late:** With a `lease` that is unknown, belongs to another inbox or has run out, or whose turn has ended, every call MUST be `410` and change nothing. The answer is not kept, and the agent should stop working on the task. One exception, in case the answer got lost: once an `ack` was accepted, every further `ack` with this `lease` is `200` and changes nothing. After a restart of the router it may be `410`, although the first `text` was kept.
+
+### 9.3 Artifacts
+
+An artifact is a file that the router keeps: `{"id", "name", "size", "sha256"}`. The `id` is random. `name` has `1..100` characters, no `/`, `\`, line break or other control character, and is not `.` or `..`. `size` is in bytes, `sha256` in lower-case hex. Nothing in it tells where the file is on the machine.
+
+- **`POST /artifacts?name=<name>`** takes the bytes of one file as its body, with any `Content-Type`, and answers with the artifact. A wrong `name` is `400`.
+- **`GET /artifacts/<id>`** answers with exactly these bytes, or `404`. Whatever the file is, the answer MUST have `Content-Type: application/octet-stream`, `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`, so that a browser never runs an HTML file from here.
+- **Who may fetch:** whoever has the main key, as on every route. There is no token, and no link that works without the key.
+- **Results:** `/show` has `artifacts`, a list of the files of the latest turn: `[]` if there are none, and missing while the turn runs and for Vibe Island. It takes the place of `files` and is always next to `stdout` or `result`, outside the 6000 characters of Section 3. The lists do not have it. The files come from pull targets, from `gemini:web` and from plugins with `files: true`, whose messages stay as they are. For a plugin, the name of the file in the `uri` counts; the router replaces characters that a `name` cannot have, and shortens one that is too long but keeps its ending. The router keeps a copy: what a plugin does to its file later has no effect.
+- **Collecting a batch:** With the new parameter `collect` *(boolean, like `attention`, also in a batch with `wait: true`)*, `/wait` adds two fields for every session or task that is over: `artifacts`, and `output`, the output of that turn as far as the router keeps it (Section 3), a failed turn included. For the `run` of a batch, this answer is the list of what came: who has delivered (`output`), and who has failed and why (`status`, `result`). The client fetches the files one by one; there is no archive.
+  - `output` is an artifact with the name `<sid>.md`, without `<node>/`. It is `null` if there was no output or no session, and `{"error": "<reason>"}` if the router cannot tell or cannot hand it over, such as for Vibe Island and for a peer that does not know this section or does not answer.
+  - Like any artifact, it can be the input of another task, such as one that sums up the batch.
+  - In a batch, both fields belong to the turn of the batch, like the rest of the row, and stay after another `/send`.
+- **Input:** `/start` and `/send` take `artifacts`, an array of `id`s; a batch takes it like `text`, for each task or for all. The target gets copies.
+  - A target that takes files has `"artifacts": true` in `/targets`: pull targets, plugins with `"artifacts": true` in the manifest, a field that the Python version ignores, and ACP and CLI targets with `"artifacts": true` in the config. For any other target, and for an unknown `id`, the answer MUST be `400`, and nothing was started; in a batch, only this task is `failed`. `ignored` never names `artifacts`.
+  - A pull agent fetches the files itself. For the others, the router puts them into a folder on the machine of the target. All of them arrive: it changes a name that is there already, ignoring case, and one that is too long for the disk.
+  - A plugin gets them as data: in `session/prompt`, one `resource_link` for each file follows the text, with the `name` of the artifact and the `uri` of the copy. It takes files only from there, since a path in the text can come from anybody. For ACP and CLI targets, the router adds a line `Files:` to the text and then the path of each file on its own line, all before the sentence of `report`.
+- **For a pull agent**, `take` lists the files of the task in `artifacts`, `[]` if there are none. `GET /pull/artifacts/<id>?lease=<lease>` fetches one of them; any other `id` is `404`. `POST /pull/artifacts?lease=<lease>&name=<name>` hands back a file. It then belongs to the turn, so `ack` does not name it. The same `name` with the same content once more, in case the answer got lost, gives the same artifact and does not count again. For `lease`, Section 9.2 holds; it does not run out while a file is on its way.
+- **Limits:** The input of a turn has at most `32` files, as many as a batch has tasks, and 50,000,000 bytes in all. The same goes for the files that it hands back; `output` does not count. An upload is `413` if the file alone is larger, or if a pull agent goes over a limit with it. `/start` and `/send` over a limit are `400`. In a batch, too many `id`s are a wrong form, so nothing is started; with too many bytes, only this task is `failed`. A file of a plugin or of `gemini:web` over a limit is left out, and the last line of the output says so, such as `[2 files left out]`.
+- **How long:** The reference deletes a file, `output` included, 30 days (in the config) after a task last got it or handed it back, or earlier, together with the logs of the last session that has it. A file that no task has used goes 24 hours after its upload. After that it is `404`, even if an answer still names it.
+- **Several machines:** The `id` of a peer's artifact begins with `<node>/`, like its `sid`s, and `GET /artifacts/<node>/<id>` fetches it through this router. `/start` and `/send` take the `id`s of this router and of its peers for a target on any machine: the router first carries the file there and checks its `sha256`. If that fails or takes more than 90 seconds, the answer is `502` with an `error` that begins with `file not carried: `, whatever the peer answered, and nothing was started; only an unknown `id` is `400`, as above. A peer that does not know this section takes no files, so that is this `502` too. It also ignores `attention`: for its sessions, a wait can last until its timeout.
+
+### 9.4 Rules above that change
+
+| Section | Change |
+| --- | --- |
+| 1, Auth | There are more keys than one: each inbox has its own, and below `/pull/` the main key is not the right one |
+| 1, Content type | The answer to a `GET` of an artifact is the file, not JSON |
+| 1, Request body | The body of an upload is the file, up to 50,000,000 bytes, and a larger one is `413` |
+| 2 | The routes of `/pull/` and `/artifacts` have no MCP tool. `wait` also takes `attention` and `collect`; `start` and `send` also take `artifacts` |
+| 2.1 | A row may have `artifacts` |
+| 2.2 | An unknown `pull:` target is `400` too, and so are `artifacts` that the target cannot take. A batch with `wait: true` also takes `attention` and `collect` |
+| 2.3, `activity` | `waiting_approval` is new, and `queued` is no longer only for batches; both are not over. The same goes for the `status` `queued` |
+| 2.3, `attention` | `approval-required` is new. Any other value but `input-required` is still for Vibe Island. During a turn, it ends a wait if the caller asks for that, and the row of a batch has it too |
+| 2.3, rows | With `collect=true` they have `artifacts` and `output` |
+| 2.4 | `artifacts` takes the place of `files`; no path is shown any more |
+| 3, rule 1 | The output of a turn of a batch, and one that was handed out as an artifact, is kept after another `/send` too |
+| 3, rule 2 | `/sessions` and `/pending` also show `waiting`, which has words of the agent |
+| 3, rule 4 | `artifacts` is outside the cap |
+| 4 | `/health` also counts `pull`; the check `health-counts` has to learn this kind |
+| 5 | The `502` `file not carried: ...` is new; for it, the status that the peer gave is not passed on |
+| 6, plugins | `_meta.paihuo.waiting` in a `tool_call`, `"artifacts": true` in the manifest and then `resource_link`s in `session/prompt`, and `pull` as a reserved name |
+| 6.1 | `gemini:web` hands back `artifacts` in the place of `files`, and a bridge can be `waiting_approval` |
+| 7 | `404` is sure for `pull-` too. `410` also means a `lease` that is over, `413` a file that is too large, and `429` a full inbox. `502` also means that a file could not be carried to a peer |
