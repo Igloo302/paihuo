@@ -38,14 +38,15 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
   "multi_turn": true,
   "concurrent": 1,
   "env": ["ECHO_TOKEN"],
-  "files": true
+  "files": true,
+  "tier": "standard"
 }
 ```
 
 | 字段 | 必填 | 写什么 |
 | --- | --- | --- |
 | `api` | 是 | 数字 `1`，这份文档的版本。以后不兼容时会加一；对不上的插件不会加载 |
-| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`grokbot`、`gemini`、`doubao`、`island`、`paihuo` |
+| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`island`、`paihuo` |
 | `version` | 是 | 你的版本号，最多 40 个字符。会记在用这个插件的会话里 |
 | `about` | 否 | 一句话说明，给人看。只有 `--check-plugin` 会显示它 |
 | `cmd` | 是 | 要启动的程序。直接启动，不经过 shell |
@@ -56,6 +57,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 | `concurrent` | 否 | 这个插件最多同时有几个会话，从 1 起。多出来的 `/start` 返回 429。等着 `/send` 的空闲会话也算，能重新打开的除外：它会让出名额。不写就只受总数限制：ACP 和插件的会话加起来最多 4 个 |
 | `env` | 否 | 你需要的环境变量的名字，见下文「环境」 |
 | `files` | 否 | 写 `true` 时，你可以返回文件，见下文「返回文件」 |
+| `tier` | 否 | `standard`（默认）或 `experimental`。靠别人的界面工作、随时可能失效的，写 `experimental`：`/targets` 里会标出来、排在后面，用户还可以用环境变量 `PAIHUO_EXPERIMENTAL` 关掉它 |
 
 - `cmd` 和 `args` 里，含 `/`、以 `.` 或 `~` 开头，或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值算路径，相对于插件的文件夹；`~` 是用户目录。以 `@` 开头的值不算路径，例如 `@scope/pkg`。`--config=./x.json` 含 `/`，会被当成一个路径，请拆成两个参数。网址也一样，所以请写在程序里。其他值原样传给程序，例如 `python3`、`-u`，只去掉前后的空格。
 - 可选字段写 `null` 等于没写。不认识的字段会被忽略。
@@ -275,14 +277,15 @@ This one shows every field; the example uses only some of them:
   "multi_turn": true,
   "concurrent": 1,
   "env": ["ECHO_TOKEN"],
-  "files": true
+  "files": true,
+  "tier": "standard"
 }
 ```
 
 | Field | Required | What to write |
 | --- | --- | --- |
 | `api` | yes | The number `1`, the version of this page. It goes up when something incompatible changes; a plugin with another number is not loaded |
-| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `grokbot`, `gemini`, `doubao`, `island`, `paihuo` |
+| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `island`, `paihuo` |
 | `version` | yes | Your version, at most 40 characters. It is noted in every session with the plugin |
 | `about` | no | One line for people. Only `--check-plugin` shows it |
 | `cmd` | yes | The program to start. It is started directly, without a shell |
@@ -293,6 +296,7 @@ This one shows every field; the example uses only some of them:
 | `concurrent` | no | How many sessions of this plugin there may be at a time, from 1. One more `/start` is a 429. An idle session that waits for `/send` counts too, unless it can be opened again: then it gives way. Without it only the general limit holds: 4 sessions of ACP targets and plugins together |
 | `env` | no | The names of the environment variables you need, see "Environment" below |
 | `files` | no | With `true` you can hand back files, see "Handing back files" below |
+| `tier` | no | `standard` (the default) or `experimental`. Write `experimental` if you depend on somebody else's window or page and may break at any time: `/targets` says so and lists you later, and the user can switch you off with the environment variable `PAIHUO_EXPERIMENTAL` |
 
 - In `cmd` and `args`, a value that contains `/`, begins with `.` or `~`, or ends in `.py` `.js` `.mjs` `.cjs` `.sh` is a path, relative to the folder of the plugin. `~` is the home directory. A value that begins with `@`, such as `@scope/pkg`, is no path. `--config=./x.json` contains `/` and would be taken for one path, so write two arguments. The same goes for a URL, so keep it in your program. Anything else is passed on as it is, such as `python3` or `-u`, but without spaces around it.
 - An optional field that is `null` counts as left out. Unknown fields are ignored.

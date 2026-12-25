@@ -687,7 +687,8 @@ class InstallerEndToEndTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + "\n" + done.stderr)
         self.assertIn("paihuo 已安装并成功启动", done.stdout)
         self.assertTrue(os.path.isfile(os.path.join(self.install_dir, "paihuo.py")))
-        self.assertTrue(os.path.isfile(os.path.join(self.install_dir, "gemini_web_images.py")))
+        for plugin in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py", "experimental"):
+            self.assertFalse(os.path.exists(os.path.join(self.install_dir, plugin)), plugin)
         self.assertEqual(os.stat(os.path.join(self.install_dir, "api-key.txt")).st_mode & 0o777, 0o600)
 
         # Wrapper status & doctor succeed.
@@ -985,6 +986,97 @@ class InstallerEndToEndTest(unittest.TestCase):
         self.assertNotEqual(r3.returncode, 0)
         self.assertIn("下载安装包失败", r3.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.install_dir, "paihuo.py")))
+
+
+class MovedTargetsTest(unittest.TestCase):
+    """grokbot:desktop, gemini:web and doubao:desktop were installed with paihuo once."""
+
+    MODULES = ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py")
+    # What belongs to the user, also what these targets have left behind.
+    KEPT = {
+        "doubao-profile/Default/Cookies": "a login",
+        "chrome-profile/Default/Cookies": "another login",
+        "plugins/grokbot/plugin.json": "{}",
+        "plugins.json": '[{"name": "grokbot", "permission": "work"}]',
+        "registry.json": '{"runs": {}, "sessions": {}}',
+        "logs/acp-grokbot-1.md": "an old answer",
+        "logs/images/gemini-1/gemini-1.png": "an old picture",
+    }
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-install-moved-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.install_dir = os.path.join(self.tmp, "paihuo")
+        for name, text in self.KEPT.items():
+            self.write(self.install_dir, name, text)
+
+    def write(self, folder, name, text):
+        path = os.path.join(folder, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def add_old_modules(self, folder):
+        for name in self.MODULES:
+            self.write(folder, name, "# of an older version\n")
+
+    def there(self):
+        """The old modules that are installed."""
+        rows = sorted(os.listdir(self.install_dir))
+        self.assertNotIn("experimental", rows)
+        return [name for name in self.MODULES if name in rows]
+
+    def install(self, *more, source=ROOT):
+        done = subprocess.run(
+            ["bash", os.path.join(source, "install.sh")]
+            + ["--no-service", "--no-start", "--no-path-edit", "--dir", self.install_dir]
+            + ["--bin-dir", os.path.join(self.tmp, "bin"), "--port", str(free_port())]
+            + list(more),
+            env=_isolated_env(self.tmp),
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        for name, text in self.KEPT.items():
+            with open(os.path.join(self.install_dir, name), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), text, name)
+        return done
+
+    def test_an_upgrade_removes_the_modules_and_says_so_once(self):
+        self.add_old_modules(self.install_dir)
+        said = self.install().stdout
+        self.assertEqual(self.there(), [])
+        [line] = [line for line in said.splitlines() if "grokbot:desktop" in line]
+        self.assertIn("gemini:web、doubao:desktop", line)
+        self.assertIn("https://github.com/Igloo302/paihuo/tree/main/experimental", line)
+        self.assertNotIn("grokbot:desktop", self.install().stdout)
+
+    def test_an_upgrade_from_the_version_that_had_only_gemini(self):
+        """The other two are plugins since the version before."""
+        for name in self.MODULES[1:3]:
+            self.write(self.install_dir, name, "# of an older version\n")
+        self.assertIn("gemini:web", self.install().stdout)
+        self.assertEqual(self.there(), [])
+
+    def test_with_json_it_stays_one_line(self):
+        self.add_old_modules(self.install_dir)
+        done = self.install("--json")
+        self.assertEqual((len(done.stdout.splitlines()), done.stderr), (1, ""))
+        self.assertTrue(json.loads(done.stdout)["ok"])
+        self.assertEqual(self.there(), [])
+
+    def test_an_older_version_can_still_be_installed(self):
+        source = os.path.join(self.tmp, "source")
+        os.makedirs(source)
+        for name in os.listdir(ROOT):
+            if name.endswith((".py", ".json")) or name == "install.sh":
+                shutil.copy(os.path.join(ROOT, name), source)
+        shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(source, "examples"))
+        self.add_old_modules(source)
+        for _again in range(2):
+            self.assertNotIn("grokbot:desktop", self.install(source=source).stdout)
+            self.assertEqual(self.there(), list(self.MODULES))
 
 
 class AgentUxTest(unittest.TestCase):

@@ -19,6 +19,7 @@ Prefer the lightest layer that fits:
   python3 paihuo.py --check-plugin <folder> --prompt "hello"
   ```
 - **A2A service:** Point `a2a-targets.json` at the service's URL; no code change is needed.
+- **Somebody else's UI or service:** Plugins of this repository that drive a desktop app or a web page, or talk to a service that may change at any time, live in `experimental/<name>/`, with `"tier": "experimental"`. Each folder has to work when it is copied alone, so `acp_loop.py` is in each of the Python ones, and a test compares the copies.
 
 ## Running Tests
 

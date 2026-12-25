@@ -1,4 +1,4 @@
-"""Unit, CLI, HTTP, MCP, and cleanup tests for gemini_web_images.py and gemini:web images."""
+"""experimental/gemini/gemini_web_images.py alone, and its commands."""
 
 import base64
 import json
@@ -9,14 +9,18 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from unittest import mock
 
-import gemini_web
-import gemini_web_images
-from tests.harness import ServerCase, load_module
+from tests.experimental import FOLDER
 from tests.stub_cdp import GEMINI_START, StubDevTools
+
+sys.path.insert(0, os.path.join(FOLDER, "gemini"))
+try:
+    import gemini_web
+    import gemini_web_images
+finally:
+    del sys.path[0]
 
 # Minimal valid image payloads (magic bytes + minimal headers).
 PNG_BYTES = (
@@ -31,9 +35,7 @@ BMP_BYTES = b"BM" + b"\x00" * 28
 AVIF_BYTES = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1"
 
 PNG_DATA_URL = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode("ascii")
-SCRIPT_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gemini_web_images.py"
-)
+SCRIPT_PATH = os.path.join(FOLDER, "gemini", "gemini_web_images.py")
 
 
 class ImageValidationTest(unittest.TestCase):
@@ -353,6 +355,12 @@ class ImageDownloadStubTest(unittest.TestCase):
         self.assertEqual(latest_only["images"], [new_url])
         self.assertEqual(all_res["images"], [old_url, new_url])
 
+    def test_without_a_chrome_it_names_the_command_that_opens_one(self):
+        script = os.path.join(FOLDER, "gemini", "gemini_web.py")
+        with self.assertRaises(gemini_web.GeminiWebError) as raised:
+            gemini_web_images.fetch_images(out_dir=self.dir, port=1)
+        self.assertIn("run: python3 %s launch" % script, str(raised.exception))
+
     def test_cli_tabs_fetch_and_run(self):
         img_url = "https://lh3.googleusercontent.com/cli-img"
         self.stub.images = [img_url]
@@ -445,151 +453,6 @@ class ImageDownloadStubTest(unittest.TestCase):
         self.assertEqual(len(run_data["files"]), 1)
         self.assertIn(run_data["files"][0], run_data["text"])
         self.assertIn(run_data["files"][0], run_data["result"])
-
-
-class PaihuoGeminiImagesTest(ServerCase):
-    def setUp(self):
-        super().setUp()
-        self.gemini = self.mod.gemini_web
-        self.gemini.SETTLE_SEC = 0.1
-        self.gemini.POLL_SEC = 0.05
-        self.gemini.HISTORY_SETTLE_SEC = 0.1
-        self.stub = StubDevTools()
-        self.addCleanup(self.stub.close)
-        self.gemini.CDP_PORT = self.stub.port
-
-    def mcp_tool(self, name, arguments):
-        status, payload = self.call(
-            "POST",
-            "/mcp",
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            },
-        )
-        self.assertEqual(status, 200, payload)
-        res = payload["result"]
-        return res["isError"], json.loads(res["content"][0]["text"])
-
-    def test_http_mcp_followup_and_cleanup(self):
-        img_url = "https://lh3.googleusercontent.com/gen-1"
-        self.stub.images = [img_url]
-        self.stub.resources[img_url] = PNG_BYTES
-        self.stub.reply = "generated an image\nRESULT: done"
-
-        sid = self.start("gemini:web", text="draw a bird")
-        self.assertEqual(self.wait(sid, 20), "done")
-
-        shown = self.show(sid)
-        self.assertIn("files", shown)
-        self.assertEqual(len(shown["files"]), 1)
-        img_path = shown["files"][0]
-        self.assertTrue(os.path.isfile(img_path))
-        self.assertTrue(img_path.startswith(os.path.join(self.mod.LOGS_DIR, "images", sid)))
-        self.assertEqual(stat.S_IMODE(os.stat(img_path).st_mode), 0o600)
-        with open(img_path, "rb") as fh:
-            self.assertEqual(fh.read(), PNG_BYTES)
-        self.assertIn(img_path, shown["markdown"])
-        self.assertTrue(any(img_path in item["text"] for item in shown["items"]))
-
-        extracted = self.result(sid)
-        self.assertTrue(extracted["found"])
-        self.assertEqual(extracted["files"], [img_path])
-        self.assertEqual(extracted["result"], "done | %s" % img_path)
-
-        # MCP show (default and extract=result)
-        is_err, mcp_shown = self.mcp_tool("show", {"sid": sid})
-        self.assertFalse(is_err)
-        self.assertEqual(mcp_shown["files"], [img_path])
-        self.assertIn(img_path, mcp_shown["markdown"])
-
-        is_err, mcp_res = self.mcp_tool("show", {"sid": sid, "extract": "result"})
-        self.assertFalse(is_err)
-        self.assertEqual(mcp_res["files"], [img_path])
-        self.assertIn(img_path, mcp_res["result"])
-
-        # Follow-up text-only turn clears files from /show, keeps previous file on disk.
-        self.stub.images = []
-        self.stub.reply = "just text\nRESULT: ok"
-        status, payload = self.call("POST", "/send", {"sid": sid, "text": "describe it"})
-        self.assertEqual(status, 200, payload)
-        self.assertEqual(self.wait(sid, 20), "done")
-        shown2 = self.show(sid)
-        self.assertNotIn("files", shown2)
-        self.assertEqual(sorted(shown2), ["items", "markdown", "sid"])
-        self.assertNotIn("files", self.result(sid))
-        self.assertTrue(os.path.isfile(img_path))
-
-        # Cleanup removes logs/images/<sid>/ for expired sessions.
-        old_ts = time.time() - 10 * 86400
-        old_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old_ts))
-        self.mod.update_registry_session(sid, {"at": old_at})
-        os.utime(self.mod.acp_log_path(sid), (old_ts, old_ts))
-        self.mod.remove_old_sessions(3)
-        self.assertNotIn(sid, self.mod.load_registry()["sessions"])
-        self.assertFalse(os.path.exists(os.path.join(self.mod.LOGS_DIR, "images", sid)))
-
-    def test_custom_images_dir_not_deleted_by_cleanup(self):
-        custom_dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-custom-img-"))
-        self.addCleanup(shutil.rmtree, custom_dir, True)
-        img_url = "https://lh3.googleusercontent.com/custom-1"
-        self.stub.images = [img_url]
-        self.stub.resources[img_url] = PNG_BYTES
-        self.stub.reply = "here"
-
-        with mock.patch.dict(os.environ, GEMINI_IMAGES_DIR=custom_dir):
-            sid = self.start("gemini:web", text="draw a tree")
-            self.assertEqual(self.wait(sid, 20), "done")
-
-        shown = self.show(sid)
-        img_path = shown["files"][0]
-        self.assertTrue(img_path.startswith(custom_dir))
-        self.assertTrue(os.path.isfile(img_path))
-
-        # No RESULT: line -> result itself is the local file path.
-        extracted = self.result(sid)
-        self.assertTrue(extracted["found"])
-        self.assertEqual(extracted["result"], img_path)
-
-        old_ts = time.time() - 10 * 86400
-        old_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(old_ts))
-        self.mod.update_registry_session(sid, {"at": old_at})
-        os.utime(self.mod.acp_log_path(sid), (old_ts, old_ts))
-        self.mod.remove_old_sessions(3)
-        self.assertTrue(os.path.isfile(img_path))
-
-    def test_graceful_degradation_without_helper_script(self):
-        os.unlink(os.path.join(self.dir, "gemini_web_images.py"))
-        fresh_mod = load_module(self.dir)
-        fresh_mod.WAIT_POLL_SEC = 0.05
-        fresh_mod.ISLAND = os.path.join(self.dir, "no-island")
-        fresh_mod.ensure_logs_dir()
-        fresh_mod.gemini_web.CDP_PORT = self.stub.port
-        fresh_mod.gemini_web.SETTLE_SEC = 0.1
-        fresh_mod.gemini_web.POLL_SEC = 0.05
-        fresh_mod.gemini_web.HISTORY_SETTLE_SEC = 0.1
-        old_mod, old_httpd, old_port = self.mod, self.httpd, self.port
-        try:
-            self.mod = fresh_mod
-            self.httpd = fresh_mod.Server(("127.0.0.1", 0), fresh_mod.Handler)
-            self.port = self.httpd.server_address[1]
-            t = threading.Thread(target=self.httpd.serve_forever, args=(0.05,), daemon=True)
-            t.start()
-            img_url = "https://lh3.googleusercontent.com/no-helper"
-            self.stub.images = [img_url]
-            self.stub.reply = "ok"
-            sid = self.start("gemini:web", text="draw")
-            self.assertEqual(self.wait(sid, 20), "done")
-            shown = self.show(sid)
-            self.assertNotIn("files", shown)
-            self.assertIn(img_url, shown["markdown"])
-        finally:
-            self.httpd.shutdown()
-            self.httpd.server_close()
-            fresh_mod.stop_all("test over")
-            self.mod, self.httpd, self.port = old_mod, old_httpd, old_port
 
 
 if __name__ == "__main__":

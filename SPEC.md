@@ -38,9 +38,9 @@ For 1:1 parity with HTTP routes, the MCP server exposes 13 additional management
 
 ### 2.1 `targets`
 
-Returns available targets (local standard targets first, then local experimental targets, then configured peer nodes if any). Every target row includes `"tier": "standard"` or `"tier": "experimental"` (for peer nodes, a valid `tier` returned by the peer is preserved; otherwise it is inferred from the target ID).
+Returns available targets (local standard targets first, then local experimental targets, then configured peer nodes if any). Every target row includes `"tier": "standard"` or `"tier": "experimental"` (for peer nodes, a valid `tier` returned by the peer is preserved; otherwise it is inferred from the target ID). A plugin declares its tier with `tier` in its manifest; without it the tier is `standard`.
 
-Must not fail the whole call solely because an optional bridge (such as Vibe Island) is missing or closed, or because an experimental adapter fails to load, crashes, or hangs during probing. Experimental adapters can be toggled via `PAIHUO_EXPERIMENTAL` (unset/`1`/`true`/`all` enables all; `0`/`false`/`no`/`off`/`none` disables all; comma-separated adapter kinds such as `gemini` enable a subset; unknown tokens emit a one-time warning to `stderr`). When an experimental adapter encounters an actual fault (`load failed`, `probe failed`, or `probe timed out`), the response includes an inline `"experimental"` map (`{<kind>: <reason>}`) while keeping standard targets and healthy experimental targets available; the `"experimental"` key is omitted when no faults occur (including when bridges are absent, missing, or disabled).
+Must not fail the whole call solely because an optional bridge (such as Vibe Island) is missing or closed, or because a plugin cannot be used. Plugins with `"tier": "experimental"` can be toggled via `PAIHUO_EXPERIMENTAL` (unset/`1`/`true`/`all` enables all; `0`/`false`/`no`/`off`/`none` disables all; comma-separated names, each the part of a target ID before the colon, such as `gemini,grokbot`, enable a subset; unknown tokens emit a one-time warning to `stderr`). A plugin that is off is reported in the `plugins` map as `disabled by PAIHUO_EXPERIMENTAL`, and `start` returns `400` for it.
 
 ### 2.2 `start`
 
@@ -49,7 +49,7 @@ Single-task request body (JSON):
 - `target` *(string, required)*: Target ID from `targets` (e.g. `cli:codex`, `acp:mock`, `a2a:echo`, `<plugin>:<target>`, or `<node>/<target>`).
 - `text` *(string, required)*: Self-contained task prompt.
 - `folder` *(string, optional)*: Working directory (`/` absolute or `~`-prefixed). Validated against allowed roots (`PAIHUO_FOLDERS`); returns `400` if relative/missing, `403` if disallowed.
-- `model` *(string, optional)*: Passed only to targets that accept it (e.g. `grokbot:desktop`, plugins declaring `model`).
+- `model` *(string, optional)*: Passed only to targets that accept it (e.g. plugins declaring `model`).
 - `effort` *(string, optional)*: Passed only to targets that accept it.
 - `run` *(string, optional)*: Batch label recorded locally to group multiple sessions for `wait(run=...)`.
 - `report` *(boolean, optional)*: When `true`, appends an instruction requesting a trailing `RESULT: <one-line conclusion>` or `RESULT: FAIL <reason>` line.
@@ -108,7 +108,7 @@ Parameters:
 - `limit` *(integer, optional)*: Page size (`0` returns no items).
 - `offset` *(integer, optional)*: Pagination offset.
 
-Response includes `duration_sec`, `process_exit_code`, optional `attention`, and optional `files`: absolute paths of the files that a plugin handed back in the latest turn (in `logs/files/<sid>/` of the machine where it ran), or that `gemini:web` downloaded.
+Response includes `duration_sec`, `process_exit_code`, optional `attention`, and optional `files`: absolute paths of the files that a plugin handed back in the latest turn (in `logs/files/<sid>/` of the machine where it ran).
 
 ---
 
@@ -141,9 +141,6 @@ To protect the calling agent's context window from long transcripts:
     "acp": 2,
     "cli": 4,
     "a2a": 1,
-    "grokbot": 0,
-    "gemini": 0,
-    "doubao": 0,
     "plugins": 1,
     "nodes": 1
   },
@@ -175,11 +172,11 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 
 ## 6. Adapter & External Protocol Boundaries
 
-- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`). A plugin with `files: true` can hand back files as `resource_link`. Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
+- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`). A plugin with `files: true` can hand back files as `resource_link`; one with `tier: "experimental"` is an experimental target. Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
 - **ACP targets and plugins after the end of a session:** An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability the answer is `410`. `/stop` returns a `note` when the conversation stays; `/archive` ends it for good.
 - **A2A Server (`/a2a/<target>/`):** Exposes ACP and CLI targets over A2A 1.0 (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`) and 0.3 (`message/send`, `tasks/get`, `tasks/cancel`).
 - **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S) with Bearer token loaded from `token_file` or `token_env` (never inline).
-- **Experimental bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`):** Loopback CDP only, concurrency `1`, optional, tagged `"tier": "experimental"`. Loading and probing are strictly isolated: syntax/import/`SystemExit` errors disable only that adapter, probes run in parallel with a bounded timeout (`1.0s`), in-flight hung probes are reused without spawning duplicate threads, and faults are reported only via authenticated `/targets` (`"experimental"`) and server `stderr` (never leaked via unauthenticated `/health`). Omitted from `/targets` when absent, missing, disabled via `PAIHUO_EXPERIMENTAL`, or faulting.
+- **`grokbot:desktop`, `gemini:web` and `doubao:desktop`:** Plugins in `experimental/` of this repository, and no part of this protocol. While the plugin is not installed, `start` returns `400` with an `error` that says how to install it. Sessions from before they were plugins keep `kind` `grokbot`, `gemini` or `doubao`: they can be read, and `send` returns `410`.
 
 ---
 
@@ -195,5 +192,5 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 | `410` | Session that is archived or cannot go on, removed target, or removed node |
 | `429` | Concurrency limit reached (default `4` for ACP/plugins, CLI, and A2A turns; `16` active fan-out batches) |
 | `502` | Start or reopening failed, or peer unreachable/invalid response |
-| `503` | Experimental bridge unavailable (load, probe, or runtime fault) |
+| `503` | paihuo is stopping |
 | `504` | Upstream timeout (Island 60s or peer node 90s) |

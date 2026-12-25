@@ -1,7 +1,7 @@
-"""A DevTools port for the tests. It plays Grok Bot, or a Chrome with Gemini in it.
+"""A DevTools port for the tests. It plays Grok Bot, Doubao Work or a Chrome with Gemini.
 
-No script is run here. The stub knows each script of the two bridges by a piece
-of its text and answers as the page would; an unknown script is an error.
+No script is run here. The stub knows each script of the plugins in experimental/
+by a piece of its text and answers as the page would; an unknown script is an error.
 """
 
 import base64
@@ -26,6 +26,26 @@ class PageError(Exception):
     """The script throws."""
 
 
+class FakeSocket(object):
+    """The end of a connection on which nothing ever comes."""
+
+    def __init__(self):
+        self.sent = bytearray()
+        self.closed = False
+
+    def settimeout(self, _timeout):
+        pass
+
+    def sendall(self, data):
+        self.sent.extend(data)
+
+    def recv(self, _size):
+        return b""
+
+    def close(self):
+        self.closed = True
+
+
 class StubDevTools(object):
     """The browser. Set the times and faults of its pages before they are used."""
 
@@ -44,6 +64,7 @@ class StubDevTools(object):
         self.reply = "answer %d\nRESULT: ok %d"
         self.sends = True  # False: a prompt gets lost
         self.types = True  # False: the editor takes no text
+        self.asks = False  # True: Grok Bot waits for an answer of the user
         # One for each of the next polls, and for each prompt that Grok Bot has
         # just sent: an exception or None.
         self.faults = []
@@ -75,7 +96,8 @@ class StubDevTools(object):
             def do_GET(self):
                 if self.headers.get("Upgrade"):
                     if stub.frozen:
-                        time.sleep(60)
+                        stub.log.append(("HANGS", "", ""))
+                        stub.hang()
                     stub.talk(self)
                 elif not stub.http:
                     self.send_error(404)
@@ -109,6 +131,12 @@ class StubDevTools(object):
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+    def hang(self):
+        """Hold a new connection or a message until the pages are no longer frozen."""
+        end = time.monotonic() + 60
+        while self.frozen and time.monotonic() < end:
+            time.sleep(0.05)
 
     # What a test asks or does.
 
@@ -158,6 +186,7 @@ class StubDevTools(object):
         lock = threading.Lock()
 
         def answer(message):
+            self.hang()  # A page that hangs reads this later.
             reply = {"id": message["id"]}
             try:
                 where = message.get("sessionId") or page_id
@@ -187,7 +216,7 @@ class StubDevTools(object):
                     for frame in frames:
                         handler.wfile.write(frame)
             except OSError:
-                pass  # The bridge has hung up.
+                pass  # The plugin has hung up.
 
         while True:
             try:
@@ -196,9 +225,8 @@ class StubDevTools(object):
                 return
             if message is None:
                 return
-            if not self.frozen:
-                # A script that waits does not hold up the ones after it.
-                threading.Thread(target=answer, args=(message,), daemon=True).start()
+            # A script that waits does not hold up the ones after it.
+            threading.Thread(target=answer, args=(message,), daemon=True).start()
 
     def do(self, where, method, params):
         if method == "Target.getTargets":
@@ -514,7 +542,7 @@ class GrokBot(Page):
         replies = entries[entries.index(key) + 1 :] if found else []
         return {
             "busy": busy,
-            "needsInput": False,
+            "needsInput": self.stub.asks,
             "found": found,
             "replies": [{"key": t, "streaming": False, "text": t} for t in replies],
         }
