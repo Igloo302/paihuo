@@ -395,7 +395,9 @@ class StartTest(Store, unittest.TestCase):
         self.assertIsNone(proc.poll())
         self.add("acp-old")
         for _ in range(100):
-            if "acp-old" not in self.registry()["sessions"]:
+            # Its entry goes first and then its log.
+            gone = "acp-old" not in self.registry()["sessions"]
+            if gone and not os.path.lexists(self.path("logs", "acp-old.md")):
                 break
             time.sleep(0.05)
         self.assertRemoved("acp-old")
