@@ -38,6 +38,12 @@ python3 tests/smoke.py
 python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
 ```
 
+What no answer shows (rights of files, the end of processes, restarts; SPEC.md, section 6.2) is in its second part, `tests/conformance/lifecycle`. It starts and stops the server itself, in throwaway folders and with stand-in agents, and the same rule holds: a check there needs a line in `WITHOUT` in `tests/test_conformance.py`, which takes the matching part out of `paihuo.py`.
+
+```bash
+python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
+```
+
 ## Pull Requests
 
 - Keep each PR focused on a single change or issue.

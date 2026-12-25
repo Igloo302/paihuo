@@ -1391,9 +1391,9 @@ Standard library only. The tests need no Island CLI and start no real agent.
 python3 -m unittest discover -t . -s tests
 ```
 
-测试分成几组同时跑，最多 5 组；要改组数，设环境变量 `TEST_JOBS`，`1` 是一组一组地跑。
+测试分成几组同时跑，最多 6 组；要改组数，设环境变量 `TEST_JOBS`，`1` 是一组一组地跑。
 
-The test classes run side by side, at most 5 at a time. Set the environment variable `TEST_JOBS` for another number; with `1` they run one after another.
+The test classes run side by side, at most 6 at a time. Set the environment variable `TEST_JOBS` for another number; with `1` they run one after another.
 
 冒烟测试会真正启动两份 `paihuo.py`，派四个任务给 `examples/mock_acp.py`：通过 `/start`，通过 A2A 入口，通过指向它自己的 `a2a:` 目标，以及通过第一份派给第二份，像派给另一台机器那样；几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
 
@@ -1409,6 +1409,14 @@ Check a running paihuo against [SPEC.md](SPEC.md), or an implementation in anoth
 
 ```bash
 python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
+```
+
+第二部分检查从外面看不出来的事：重启或被 `SIGKILL` 后会话和结论还在、对话能接着说，同一目录只能跑一份，密钥和日志只有自己能读，任务的整个进程组会结束，`timeout` 和 `readonly` 有效，agent 拿不到 token 变量。它按你给的命令自己启动、停止服务，只用临时目录、空闲端口和自带的假 agent，不影响正在用的 paihuo，约半分钟。命令在临时目录里运行，`--copy` 先把文件复制进去。像 `paihuo.py` 这样把数据放在程序旁边的服务，要用 `--copy`，命令里只写文件名，不写路径；写成正在用的那份 paihuo 的路径会被拒绝。命令必须就是服务本身，不能是启动它的 shell。
+
+The second part checks what does not show from outside: sessions, conclusions and conversations are still there after a restart or a `SIGKILL`, only one paihuo runs in a folder, only you can read the key and the logs, the whole process group of a task ends, `timeout` and `readonly` work, and agents do not get the variables with tokens. It starts and stops the server itself with the command that you give it, only in temporary folders, on free ports and with stand-in agents, so your own paihuo is left alone. It takes about half a minute. The command runs in the temporary folder, and `--copy` puts a file there first. A server that keeps its data next to its program, as `paihuo.py` does, needs `--copy`, and in the command only the file name, no path; the path of the paihuo that you use is refused. The command has to be the server itself, not a shell that starts it.
+
+```bash
+python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
 ```
 
 ---

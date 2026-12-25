@@ -72,7 +72,7 @@ The call MUST NOT fail solely because an optional bridge (such as Vibe Island) i
 
 - `target` *(string, required)*: Target ID from `targets` (e.g. `cli:codex`, `acp:mock`, `a2a:echo`, `<plugin>:<target>`, `<node>/<target>`, or a Vibe Island ID without a prefix).
 - `text` *(string, required)*: Self-contained task prompt.
-- `folder` *(string, optional)*: Working directory (`/` absolute or `~`-prefixed) on the machine of the target, for ACP and CLI targets and plugins that declare it. `400` if relative, or if allowed but missing; `403` if outside the allowed roots (`PAIHUO_FOLDERS`; by default the home directory without its hidden folders and `Library`), whether it exists or not. The router's own folder and those above it are never allowed. Vibe Island gets the value unchecked. Without `folder` the task runs in a workspace of the router.
+- `folder` *(string, optional)*: Working directory (`/` absolute or `~`-prefixed) on the machine of the target, for ACP and CLI targets and plugins that declare it. `400` if relative, or if allowed but missing; `403` if outside the allowed roots (`PAIHUO_FOLDERS`; by default the home directory without its hidden folders and `Library`), whether it exists or not. The router's own folder, the folders in it except its workspace, and those above it are never allowed, not even through a link or another spelling of the path (capital letters where the file system ignores them). Vibe Island gets the value unchecked. Without `folder` the task runs in a workspace of the router.
 - `model` *(string, optional)*: Passed only to targets that accept it (e.g. Vibe Island, plugins declaring `model`).
 - `effort` *(string, optional)*: Passed only to targets that accept it.
 - `run` *(string, optional)*: Label recorded locally to group multiple sessions for `wait(run=...)`.
@@ -275,6 +275,18 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 - A bridge that cannot be loaded, or whose probe fails or takes more than 1 second (all of them run at the same time), MUST NOT affect the start of the router, `/health` or other targets. It is not listed, `/health` counts it as `0` without a reason, and `/targets` has `"experimental": {"<kind>": "<reason>"}`, where the reason begins with `load failed`, `probe failed` or `probe timed out`. The router's `stderr` has it too. A probe that hangs is not started again meanwhile, and nobody waits for it a second time. Without such a fault there is no `experimental` field: a bridge that is switched off or not found is no fault. The faults of a peer are not passed on.
 - `/start` is `400` for a bridge that is not there, not found or switched off, and `503` for one with a fault. `/send` to an earlier session is `400` if the bridge is switched off and `503` if it is not loaded; `doubao:desktop` takes a single turn, so there it is always `400`. A bridge that fails during a turn makes the turn `failed`.
 
+### 6.2 Folder, Agents and Restarts
+
+What does not show in an answer, but has to be so before another implementation can take the place of the reference in the same folder. The second part of the conformance check tests it (Section 8).
+
+- **One folder:** The router keeps the key in `api-key.txt`, the sessions in `registry.json` and the output in `logs/`, and reads its targets from `acp-targets.json`, `cli-targets.json`, `a2a-targets.json`, `nodes.json`, `plugins.json` and `plugins/` in the same folder. [README.md](README.md) describes these files, under "ACP config", "CLI config", "A2A targets", "Several machines" and "Plugins". A second router that is started there MUST end with an error and change nothing. After the end of the first, also by `SIGKILL`, the next one MUST start, and it keeps others out in the same way.
+- **Rights:** `api-key.txt`, `registry.json`, `logs/` and the files that the router itself writes there MUST be open to their owner only. A file that a plugin hands back keeps its rights: those of `logs/` protect it. If the group or others have any right to the key file, it MUST get the mode `600` at the start, and the key stays the same.
+- **Environment:** An agent MUST get the environment of the router (a plugin only a part, see [docs/plugins.md](docs/plugins.md)), but no variable that is a `token_env` in `nodes.json` or `a2a-targets.json`.
+- **`permission`:** When an ACP agent or a plugin asks for a permission, a target with `readonly` MUST choose an option whose `kind` begins with `reject_`, and one with `work` one that begins with `allow_`.
+- **Time limit:** A turn that takes longer than the `timeout` of its target, in seconds, MUST be ended soon after that. It is `failed`, and its `result` begins with `FAIL`.
+- **End of an agent:** After `/stop`, also of an idle session, after the time limit and when `SIGTERM` ends the router, no process of the agent's process group MUST be left, not even one that ignores `SIGTERM`.
+- **Restart:** After a restart, also after `SIGKILL`, every session for which `/start` has answered MUST still be there, with its `sid`, `run`, target and output. If `/wait` has told that its turn is over, the conclusion, `activity`, `duration_sec` and, for a CLI target, `process_exit_code` MUST stay the same; only `waiting_for_input` becomes `done`, because the agent has ended. A turn that was running is `failed`, with a `result` that begins with `FAIL`. A conversation that can go on after the end of a session (see above) can go on after a restart, too, in the same folder. The old messages that an agent repeats at `session/load` do not belong to the new turn.
+
 ---
 
 ## 7. Common HTTP Error Codes
@@ -299,7 +311,9 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 
 ## 8. Conformance Check
 
-[tests/conformance](tests/conformance) checks a running router against this document from outside, over HTTP and MCP. It needs only Python 3.9+, an address and a key file, so it also works for an implementation in another language; the folder can be copied.
+It has two parts: the first one is for every router, the second one for a router that is to take the place of the reference (Section 6.2).
+
+**The first part**, [tests/conformance](tests/conformance), checks a running router against this document from outside, over HTTP and MCP. It needs only Python 3.9+, an address and a key file, so it also works for an implementation in another language; the folder can be copied.
 
 ```bash
 python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
@@ -310,4 +324,17 @@ python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
 - `--queue` sends that target five more messages at the same time, to see whether a batch waits for a free slot.
 - A check that needs something the server does not have, such as a peer, is reported as skipped, with the reason.
 - Exit code: `0` if no check failed, `1` if one did, `2` for wrong usage or if no paihuo answers, or it stops answering (it gets the key only after a right answer to `GET /health`), `3` if none failed but the target did not take its first task or did not finish it within `--wait` seconds. The last line, or `error` with `--json`, then says why.
-- It cannot see what does not show from outside: how high the limits of Section 7 are, long timeouts, restarts, faults of bridges, the messages to plugins and other agents (so not whether `report` arrives), and an unused field that is missing in `ignored`. It does not look at the order of `/sessions`, at a short `sid` that fits several sessions, at a peer or a Vibe Island that fails during a batch, or at a peer or a Vibe Island that does not hand over a conclusion. Some rules show only with a fitting target and are skipped otherwise: a turn of some seconds for `/stop`, `max_concurrent` and the timeout of a task, an answer that changes for `/send`, two `RESULT:` lines for the last one. How a long conclusion and a `FAIL` come into a row shows with a target that repeats its task, such as a `cli:` target with `/bin/echo`.
+- It cannot see what does not show from outside: Section 6.2, how high the limits of Section 7 are, long timeouts, faults of bridges, the messages to plugins and other agents (so not whether `report` arrives), and an unused field that is missing in `ignored`. It does not look at the order of `/sessions`, at a short `sid` that fits several sessions, at a peer or a Vibe Island that fails during a batch, or at a peer or a Vibe Island that does not hand over a conclusion. Some rules show only with a fitting target and are skipped otherwise: a turn of some seconds for `/stop`, `max_concurrent` and the timeout of a task, an answer that changes for `/send`, two `RESULT:` lines for the last one. How a long conclusion and a `FAIL` come into a row shows with a target that repeats its task, such as a `cli:` target with `/bin/echo`.
+
+**The second part**, [tests/conformance/lifecycle](tests/conformance/lifecycle), checks Section 6.2, and what other sections say about the router's own folder (2.2) and about `/send` after a restart (6 and 7). It starts and ends the router itself, with the command that follows its options, so it needs no running router and no key:
+
+```bash
+python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
+```
+
+- Each check gets a new folder with config files, in which the command runs, a free port in `PAIHUO_PORT`, and a server of its own. `--copy <path>` puts a copy of a file or folder there first; it may be repeated. A router that keeps its files next to its program needs it, and in the command the name of the program without a path, as above. The path of a program that has an `api-key.txt` or a `registry.json` next to it is refused: that router is in use.
+- The command has to be the router itself, not a shell or another program that starts it, because it gets the signals. A first trial finds that out and ends the check. If such a program has put a router into the background, that one is left, and the error names its port.
+- Everything has to happen within 30 seconds, `/send` within 90, and a turn with a `timeout` of 4 seconds within 10.
+- The agents are stand-ins that the check brings along, as CLI, ACP and plugin targets: without one of these three kinds a router fails. `HOME` is an empty folder, `PAIHUO_EXPERIMENTAL` is `0`, and `launchctl` and `systemctl` are commands that do nothing. At the end the folders are removed, and no process is left, also after Ctrl-C, `SIGTERM` or `SIGHUP`.
+- The lines, `--json` and the exit codes are those of the first part: `2` means wrong usage or that the command does not start a router as described here, and there is no `3`. For the reference it takes about half a minute.
+- It does not see what needs hours or a folder with a past: the end of idle ACP sessions, the clean-up of old sessions, the limit of an output. Vibe Island, peers and A2A targets are not tried.
