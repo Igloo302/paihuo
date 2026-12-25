@@ -49,7 +49,7 @@ class HealthTest(ServerCase):
         self.assertEqual(status, 200, payload)
         return payload
 
-    def expected(self, state, count, acp=ACP_COUNT, cli=CLI_COUNT, gemini=1):
+    def expected(self, state, count, acp=ACP_COUNT, cli=CLI_COUNT):
         return {
             "status": "ok",
             "version": self.mod.VERSION,
@@ -58,7 +58,6 @@ class HealthTest(ServerCase):
                 "acp": acp,
                 "cli": cli,
                 "a2a": 0,
-                "gemini": gemini,
                 "plugins": 0,
                 "nodes": 0,
             },

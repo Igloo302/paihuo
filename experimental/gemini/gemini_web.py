@@ -19,7 +19,9 @@ import urllib.parse
 import urllib.request
 from urllib.parse import urlparse
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# The folder of paihuo, seen from plugins/gemini. An update replaces the folder of the
+# plugin, and the sign-in has to last.
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
 def _port(name, default):
@@ -31,18 +33,20 @@ def _port(name, default):
 
 CDP_PORT = _port("GEMINI_CDP_PORT", "9222")
 CHROME_BIN = os.environ.get("GEMINI_CHROME_BIN") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-CHROME_PROFILE = os.environ.get("GEMINI_CHROME_PROFILE") or os.path.join(
-    BASE_DIR, "chrome-profile"
+# Relative to the folder of paihuo, not to workspace/, where a plugin runs.
+CHROME_PROFILE = os.path.join(
+    BASE_DIR, os.environ.get("GEMINI_CHROME_PROFILE") or "chrome-profile"
 )
 GEMINI_URL = os.environ.get("GEMINI_WEB_URL") or "https://gemini.google.com/app"
 SETTLE_SEC = 5
 TURN_HARD_SEC = 600
 LOAD_TIMEOUT_SEC = 30
+IMAGES_SEC = 120  # for all pictures of an answer: without one it is still an answer
 HISTORY_SETTLE_SEC = 2
 POLL_SEC = 1
 POLL_TRIES = 5  # so many failed polls in a row end the turn
 SEND_CHECK_SEC = 8
-STOP_TRY_SEC = 4  # less than paihuo waits for the end of a turn
+STOP_TRY_SEC = 4  # less than the 5 seconds until paihuo kills the plugin
 STOP_AGAIN_SEC = 0.3
 WS_MAX_BYTES = 100 * 1024 * 1024  # upper bound for a single CDP WebSocket message
 DEVTOOLS_ACTIVE_PORT_PATHS = (
@@ -165,11 +169,6 @@ def cdp_status(port=None):
     return {"ok": False, "mode": "none", "port": port, "ws_url": ""}
 
 
-def child_env():
-    """The environment for Chrome. paihuo puts its own function here."""
-    return dict(os.environ)
-
-
 def launch_profile_chrome(port=None, profile_dir=None, timeout=20, stop_event=None):
     """Launch a dedicated Chrome instance with a persistent user-data-dir (never touches default profile)."""
     port = CDP_PORT if port is None else port
@@ -199,10 +198,10 @@ def launch_profile_chrome(port=None, profile_dir=None, timeout=20, stop_event=No
             "--no-default-browser-check",
             GEMINI_URL,
         ],
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env=child_env(),
-        start_new_session=True,  # It stays open when paihuo ends.
+        start_new_session=True,  # It stays open when the session ends.
     )
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -226,7 +225,7 @@ def _open_own_chrome(port, stop_event):
 
 
 class _WS(object):
-    def __init__(self, url, timeout=10):
+    def __init__(self, url, timeout=10, stop_event=None):
         parsed = _validate_loopback_ws(url)
         host = parsed.hostname
         port = parsed.port or 80
@@ -247,12 +246,15 @@ class _WS(object):
                 "\r\n" % (path, host, port, key)
             )
             self.sock.sendall(req.encode("ascii"))
+            deadline = time.time() + timeout
             buf = b""
             while b"\r\n\r\n" not in buf:
-                chunk = self.sock.recv(4096)
-                if not chunk:
-                    raise GeminiWebError("CDP websocket handshake closed")
-                buf += chunk
+                _pause(stop_event)  # A Chrome that hangs takes the connection and is silent.
+                if time.time() >= deadline:
+                    raise GeminiWebError("CDP websocket handshake timed out")
+                self._rx = bytearray()
+                if self.wait(0.2):
+                    buf += self._rx
             header, rest = buf.split(b"\r\n\r\n", 1)
             if b"101" not in header.split(b"\r\n", 1)[0]:
                 raise GeminiWebError("CDP websocket handshake failed")
@@ -498,7 +500,7 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None, stop_
     if not st.get("ok"):
         raise GeminiWebError(
             "Chrome debug port %s not reachable. Enable chrome://inspect/#remote-debugging "
-            "or run: python3 gemini_web.py launch" % port
+            "or run: python3 %s launch" % (port, os.path.abspath(__file__))
         )
 
     # Path A: HTTP /json/list available (classic --remote-debugging-port)
@@ -510,7 +512,8 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None, stop_
             open_url = _url_to_open(target_id, tab_url, create_new)
             chosen = _create_tab_http(st["port"], open_url)
         if chosen and chosen.get("webSocketDebuggerUrl"):
-            cdp = CDP(_WS(chosen["webSocketDebuggerUrl"]), stop_event=stop_event)
+            ws = _WS(chosen["webSocketDebuggerUrl"], stop_event=stop_event)
+            cdp = CDP(ws, stop_event=stop_event)
             try:
                 cdp.send("Page.enable", timeout=5)
             except Exception:
@@ -521,7 +524,7 @@ def connect_tab(target_id=None, tab_url=None, create_new=False, port=None, stop_
     browser_ws = st.get("ws_url")
     if not browser_ws:
         raise GeminiWebError("Chrome debug port reachable, but no WebSocket URL available")
-    cdp = CDP(_WS(browser_ws), stop_event=stop_event)
+    cdp = CDP(_WS(browser_ws, stop_event=stop_event), stop_event=stop_event)
     try:
         infos = (cdp.send("Target.getTargets", timeout=10, session_id="") or {}).get("targetInfos") or []
         pages = [t for t in infos if isinstance(t, dict) and t.get("type") == "page"]
@@ -827,7 +830,8 @@ def _load_image_helper():
         return _IMAGE_HELPER
     _IMAGE_HELPER_CHECKED = True
     try:
-        path = os.path.join(BASE_DIR, "gemini_web_images.py")
+        folder = os.path.dirname(os.path.abspath(__file__))
+        path = os.path.join(folder, "gemini_web_images.py")
         if not os.path.lexists(path):
             return None
         if not os.path.isfile(path):
@@ -1062,7 +1066,7 @@ def run_turn(
                                 out_dir=image_dir or default_image_dir(),
                                 stop_event=stop_event,
                                 stopped_cls=Stopped,
-                                deadline=t0 + timeout,
+                                deadline=min(t0 + timeout, time.time() + IMAGES_SEC),
                             )
                             downloaded = dl.get("downloaded") or []
                             files = dl.get("files") or []

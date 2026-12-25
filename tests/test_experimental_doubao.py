@@ -124,14 +124,24 @@ class AppTest(DoubaoCase):
         self.assertIn("--user-data-dir=" + profile, line)
         self.assertEqual(os.stat(profile).st_mode & 0o777, 0o700)
 
-    def test_another_profile(self):
-        profile = os.path.join(self.dir, "mine")
+    def opened_with(self, profile):
+        """How a task opens the app with this DOUBAO_PROFILE."""
         app = threading.Thread(target=self.open_window)
         app.start()
         with mock.patch.dict(os.environ, DOUBAO_PROFILE=profile):
             self.ends(self.start(self.target))
         app.join()
-        self.assertIn("--user-data-dir=" + profile, self.opened()[0])
+        return self.opened()[0]
+
+    def test_another_profile(self):
+        profile = os.path.join(self.dir, "mine")
+        self.assertIn("--user-data-dir=" + profile, self.opened_with(profile))
+
+    def test_a_profile_that_is_not_absolute_is_in_the_folder_of_paihuo(self):
+        """Not in workspace/, where a plugin runs, and other agents too."""
+        profile = os.path.join(self.dir, "mine")
+        self.assertIn("--user-data-dir=" + profile, self.opened_with("mine"))
+        self.assertEqual(os.listdir(self.mod.WORKSPACE_DIR), [])
 
     def test_an_app_without_its_debug_port_is_not_quit(self):
         self.program(self.dir + "/tools/ps", "echo %s\n" % WORK)

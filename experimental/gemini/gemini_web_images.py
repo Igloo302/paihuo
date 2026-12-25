@@ -564,7 +564,7 @@ def list_gemini_tabs(port=None):
     if not st.get("ok"):
         raise gw.GeminiWebError(
             "Chrome debug port %s not reachable. Enable chrome://inspect/#remote-debugging "
-            "or run: python3 gemini_web.py launch" % target_port
+            "or run: python3 %s launch" % (target_port, os.path.abspath(gw.__file__))
         )
     if st.get("mode") == "http":
         targets = gw.list_targets(st["port"]) or []

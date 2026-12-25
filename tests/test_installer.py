@@ -687,8 +687,7 @@ class InstallerEndToEndTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + "\n" + done.stderr)
         self.assertIn("paihuo 已安装并成功启动", done.stdout)
         self.assertTrue(os.path.isfile(os.path.join(self.install_dir, "paihuo.py")))
-        self.assertTrue(os.path.isfile(os.path.join(self.install_dir, "gemini_web_images.py")))
-        for plugin in ("grokbot_desktop.py", "doubao_desktop.py", "experimental"):
+        for plugin in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py", "experimental"):
             self.assertFalse(os.path.exists(os.path.join(self.install_dir, plugin)), plugin)
         self.assertEqual(os.stat(os.path.join(self.install_dir, "api-key.txt")).st_mode & 0o777, 0o600)
 
@@ -990,10 +989,10 @@ class InstallerEndToEndTest(unittest.TestCase):
 
 
 class MovedTargetsTest(unittest.TestCase):
-    """grokbot:desktop and doubao:desktop were installed with paihuo once."""
+    """grokbot:desktop, gemini:web and doubao:desktop were installed with paihuo once."""
 
-    MODULES = ("grokbot_desktop.py", "doubao_desktop.py")
-    # What belongs to the user, also what the two targets have left behind.
+    MODULES = ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py")
+    # What belongs to the user, also what these targets have left behind.
     KEPT = {
         "doubao-profile/Default/Cookies": "a login",
         "chrome-profile/Default/Cookies": "another login",
@@ -1001,6 +1000,7 @@ class MovedTargetsTest(unittest.TestCase):
         "plugins.json": '[{"name": "grokbot", "permission": "work"}]',
         "registry.json": '{"runs": {}, "sessions": {}}',
         "logs/acp-grokbot-1.md": "an old answer",
+        "logs/images/gemini-1/gemini-1.png": "an old picture",
     }
 
     def setUp(self):
@@ -1024,7 +1024,6 @@ class MovedTargetsTest(unittest.TestCase):
         """The old modules that are installed."""
         rows = sorted(os.listdir(self.install_dir))
         self.assertNotIn("experimental", rows)
-        self.assertIn("gemini_web.py", rows)
         return [name for name in self.MODULES if name in rows]
 
     def install(self, *more, source=ROOT):
@@ -1044,14 +1043,21 @@ class MovedTargetsTest(unittest.TestCase):
                 self.assertEqual(fh.read(), text, name)
         return done
 
-    def test_an_upgrade_removes_the_two_modules_and_says_so_once(self):
+    def test_an_upgrade_removes_the_modules_and_says_so_once(self):
         self.add_old_modules(self.install_dir)
         said = self.install().stdout
         self.assertEqual(self.there(), [])
         [line] = [line for line in said.splitlines() if "grokbot:desktop" in line]
-        self.assertIn("doubao:desktop", line)
+        self.assertIn("gemini:web、doubao:desktop", line)
         self.assertIn("https://github.com/Igloo302/paihuo/tree/main/experimental", line)
         self.assertNotIn("grokbot:desktop", self.install().stdout)
+
+    def test_an_upgrade_from_the_version_that_had_only_gemini(self):
+        """The other two are plugins since the version before."""
+        for name in self.MODULES[1:3]:
+            self.write(self.install_dir, name, "# of an older version\n")
+        self.assertIn("gemini:web", self.install().stdout)
+        self.assertEqual(self.there(), [])
 
     def test_with_json_it_stays_one_line(self):
         self.add_old_modules(self.install_dir)

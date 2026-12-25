@@ -477,9 +477,8 @@ class NodeTest(SessionCase):
         self.assertEqual(payload["nodes"], {"box": "ok"})
         self.assertEqual(payload["plugins"], {"echo": "ok"})  # Those of this machine.
         ids = [row["id"] for row in data["targets"]]
-        self.assertEqual(ids[-3:], ["box/echo:plain", "box/echo:loud", "box/gemini:web"])
-        self.assertLess(ids.index("echo:mine"), ids.index("gemini:web"))
-        self.assertLess(ids.index("gemini:web"), ids.index("box/acp:mock"))
+        self.assertEqual(ids[-2:], ["box/echo:plain", "box/echo:loud"])
+        self.assertLess(ids.index("echo:mine"), ids.index("box/acp:mock"))
 
     def test_a_task_for_a_plugin_there(self):
         status, payload = self.try_start("box/echo:loud", model="big", effort="high")

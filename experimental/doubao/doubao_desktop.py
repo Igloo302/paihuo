@@ -53,7 +53,8 @@ def _default_app_path():
 
 
 APP_PATH = _default_app_path()
-PROFILE_DIR = os.environ.get("DOUBAO_PROFILE") or os.path.join(BASE_DIR, "doubao-profile")
+# Relative to the folder of paihuo, not to workspace/, where a plugin runs.
+PROFILE_DIR = os.path.join(BASE_DIR, os.environ.get("DOUBAO_PROFILE") or "doubao-profile")
 TURN_HARD_SEC = 600
 LOAD_TIMEOUT_SEC = 30
 CONNECT_SEC = 20

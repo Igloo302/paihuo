@@ -86,10 +86,6 @@ class CliAgentUxBase(unittest.TestCase):
         os.makedirs(self.bin_dir)
         shutil.copy(os.path.join(ROOT, "paihuo.py"), self.install_dir)
         shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.install_dir)
-        for bridge in ("gemini_web.py", "gemini_web_images.py"):
-            src = os.path.join(ROOT, bridge)
-            if os.path.isfile(src):
-                shutil.copy(src, self.install_dir)
         shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(self.install_dir, "examples"))
         self.key_secret = "tok-" + secrets.token_hex(10)
         self.key_path = os.path.join(self.install_dir, "api-key.txt")
@@ -252,9 +248,6 @@ class ScanAndDoctorTest(CliAgentUxBase):
         island_bin = os.path.join(self.home, ".vibe-island", "bin")
         _make_exec(island_bin, "island")
 
-        # Fake Chrome path exists, no profile -> needs_login
-        fake_chrome = _make_exec(self.tmp, "fake-chrome")
-
         # Config files
         with open(os.path.join(self.install_dir, "cli-targets.json"), "w", encoding="utf-8") as fh:
             json.dump([{"name": "grok", "cmd": "grok", "args": ["-p", "{prompt}"], "extract": "last-line"}], fh)
@@ -277,7 +270,6 @@ class ScanAndDoctorTest(CliAgentUxBase):
         env_extra = {
             "PATH": fake_bin + os.pathsep + "/usr/bin:/bin",
             "XAI_API_KEY": dummy_secret,
-            "GEMINI_CHROME_BIN": fake_chrome,
         }
         with mock.patch.dict(os.environ, _clean_env(self.home, env_extra), clear=True), mock.patch.object(
             paihuo_cli, "_is_vibe_island_app_running", return_value=False
@@ -303,31 +295,13 @@ class ScanAndDoctorTest(CliAgentUxBase):
         self.assertEqual(by_id["node:tokyo"]["status"], "needs_login")
         self.assertEqual(by_id["plugin:broken"]["status"], "error")
         self.assertEqual(by_id["grokbot:desktop"]["status"], "ready")
-        self.assertEqual(by_id["gemini:web"]["status"], "needs_login")
+        self.assertEqual(by_id["gemini:web"]["status"], "not_installed")
         self.assertEqual(by_id["doubao:desktop"]["status"], "not_installed")
         self.assertIn("/tree/main/experimental", by_id["doubao:desktop"]["fix"])
 
         rendered = json.dumps(res, ensure_ascii=False)
         self.assertNotIn(dummy_secret, rendered)
         self.assertNotIn(self.key_secret, rendered)
-
-        # Disabled experimental + live error reporting
-        with mock.patch.dict(
-            os.environ, _clean_env(self.home, {"PAIHUO_EXPERIMENTAL": "gemini"}), clear=True
-        ):
-            probe = {
-                "owned": True,
-                "health": {"status": "ok", "island": "missing", "targets": {}},
-                "targets": {},
-                "experimental_errors": {"gemini": "probe timed out after 1.0s"},
-            }
-            res2 = paihuo_cli.scan_all_targets(
-                self.install_dir, 8977, probe=probe, search_path=fake_bin, home=self.home
-            )
-        by_id2 = {row["id"]: row for row in res2["targets"]}
-        self.assertEqual(by_id2["grokbot:desktop"]["status"], "disabled")
-        self.assertEqual(by_id2["doubao:desktop"]["status"], "disabled")
-        self.assertEqual(by_id2["gemini:web"]["status"], "error")
 
     def test_scan_cli_filters_and_doctor_json_integration(self):
         res_all = self._run_cli("scan", "--dir", self.install_dir, "--json")
@@ -372,9 +346,9 @@ class ScanAndDoctorTest(CliAgentUxBase):
 
 
 class PluginScanTest(CliAgentUxBase):
-    """grokbot:desktop and doubao:desktop are plugins, and scan always shows them."""
+    """The targets that were built in are plugins, and scan always shows them."""
 
-    IDS = {"grokbot": "grokbot:desktop", "doubao": "doubao:desktop"}
+    IDS = {"grokbot": "grokbot:desktop", "gemini": "gemini:web", "doubao": "doubao:desktop"}
     NOT_INSTALLED = ("not_installed", False, "现在是插件，不随 paihuo 安装")
     READY = ("ready", True, "插件已启用；应用是否安装、是否登录，派任务时才检查", "")
     DISABLED = ("disabled", True, "已通过 PAIHUO_EXPERIMENTAL 禁用")
@@ -444,7 +418,7 @@ class PluginScanTest(CliAgentUxBase):
         self.assertEqual(self.state("grokbot", grokbot="bad")[:3], ("error", True, "bad"))
 
     def test_switched_off(self):
-        off = {"PAIHUO_EXPERIMENTAL": "gemini"}
+        off = {"PAIHUO_EXPERIMENTAL": "lab"}
         for name in self.IDS:
             state = self.state(name, off)
             self.assertEqual(state[:3], ("disabled", False, self.DISABLED[2]))
@@ -503,6 +477,25 @@ class PluginScanTest(CliAgentUxBase):
         off = self.scan({"PAIHUO_EXPERIMENTAL": "0"})
         self.assertEqual(off["plugin:lab"]["status"], "disabled")
         self.assertEqual(off["plugin:echo"]["status"], "ready")
+
+    def test_a_plugin_of_somebody_else_may_be_called_gemini(self):
+        """It is gemini:web only if it has that target, and it says its tier itself."""
+        self.enable("gemini")
+        path = self.copy("gemini")
+        with open(path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+        off = _clean_env(self.home, {"PAIHUO_EXPERIMENTAL": "0"})
+        for targets, tier, expected in (
+            (["pro", "flash"], None, ("plugin:gemini", "standard", "ready")),
+            (["pro", "flash"], "experimental", ("plugin:gemini", "experimental", "disabled")),
+            (["pro", "web"], None, ("gemini:web", "standard", "ready")),
+        ):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(dict(manifest, targets=targets, tier=tier), fh)
+            with mock.patch.dict(os.environ, off, clear=True):
+                found = paihuo_cli.scan_all_targets(self.install_dir, 1, home=self.home)
+            rows = [(row["id"], row["tier"], row["status"]) for row in found["targets"]]
+            self.assertEqual([row for row in rows if "gemini" in row[0]], [expected])
 
 
 class McpConfigTest(CliAgentUxBase):

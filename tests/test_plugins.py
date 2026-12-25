@@ -33,7 +33,7 @@ BAD_FIELDS = (
         "tier must be standard or experimental",
     ),
 )
-RESERVED = ("acp", "cli", "a2a", "gemini", "island", "paihuo")
+RESERVED = ("acp", "cli", "a2a", "island", "paihuo")
 
 
 class ManifestTest(PluginCase):
@@ -305,10 +305,7 @@ class ListingTest(PluginCase):
             }
             for name in ("plain", "loud")
         ]
-        # Standard targets precede experimental targets on this machine.
-        self.assertEqual(data["targets"][-3:-1], rows)
-        self.assertEqual(data["targets"][-1]["id"], "gemini:web")
-        self.assertEqual(data["targets"][-1]["tier"], "experimental")
+        self.assertEqual(data["targets"][-2:], rows)
 
     def test_the_mcp_tool_says_the_same(self):
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}

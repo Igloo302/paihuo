@@ -6,6 +6,8 @@ keeps them so: a plugin is one folder that is copied alone.
 
 import fcntl
 import json
+import os
+import pathlib
 import signal
 import sys
 import threading
@@ -59,8 +61,11 @@ def one_turn(request, turn, stop, cancelled, told):
             raise RuntimeError("the plugin was ended")
         if done["status"] != "stopped" and not done["text"].strip():
             raise RuntimeError("the answer is empty")
-        if done["text"]:
-            content = {"type": "text", "text": done["text"]}
+        parts = [{"type": "text", "text": done["text"]}] if done["text"] else []
+        for path in done.get("files", ()):
+            uri, name = pathlib.Path(path).as_uri(), os.path.basename(path)
+            parts.append({"type": "resource_link", "uri": uri, "name": name})
+        for content in parts:
             update(session, "agent_message_chunk", content=content)
     except Exception as exc:
         refuse(request, exc)
@@ -73,8 +78,9 @@ def serve(begin, turn, resume=None):
     """Talk to paihuo until it closes stdin.
 
     begin(told) returns the id of a new session. turn(prompt, stop, id, told) returns
-    the status and the text. resume(id, told) raises if the session is gone; without
-    it paihuo cannot open one again. `told` is _meta.paihuo.
+    the status, the text and, if there are any, the files. resume(id, told) raises if
+    the session is gone; without it paihuo cannot open one again. `told` is
+    _meta.paihuo.
     """
     can = {"sessionCapabilities": {"resume": {}}} if resume else {}
     stop, cancelled, told = threading.Event(), threading.Event(), {}

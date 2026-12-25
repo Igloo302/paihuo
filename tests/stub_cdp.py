@@ -1,8 +1,7 @@
 """A DevTools port for the tests. It plays Grok Bot, Doubao Work or a Chrome with Gemini.
 
-No script is run here. The stub knows each script of gemini_web.py and of the
-plugins in experimental/ by a piece of its text and answers as the page would; an
-unknown script is an error.
+No script is run here. The stub knows each script of the plugins in experimental/
+by a piece of its text and answers as the page would; an unknown script is an error.
 """
 
 import base64
@@ -134,7 +133,7 @@ class StubDevTools(object):
         self.httpd.server_close()
 
     def hang(self):
-        """Hold a new connection until the pages are no longer frozen."""
+        """Hold a new connection or a message until the pages are no longer frozen."""
         end = time.monotonic() + 60
         while self.frozen and time.monotonic() < end:
             time.sleep(0.05)
@@ -187,6 +186,7 @@ class StubDevTools(object):
         lock = threading.Lock()
 
         def answer(message):
+            self.hang()  # A page that hangs reads this later.
             reply = {"id": message["id"]}
             try:
                 where = message.get("sessionId") or page_id
@@ -216,7 +216,7 @@ class StubDevTools(object):
                     for frame in frames:
                         handler.wfile.write(frame)
             except OSError:
-                pass  # The bridge has hung up.
+                pass  # The plugin has hung up.
 
         while True:
             try:
@@ -225,9 +225,8 @@ class StubDevTools(object):
                 return
             if message is None:
                 return
-            if not self.frozen:
-                # A script that waits does not hold up the ones after it.
-                threading.Thread(target=answer, args=(message,), daemon=True).start()
+            # A script that waits does not hold up the ones after it.
+            threading.Thread(target=answer, args=(message,), daemon=True).start()
 
     def do(self, where, method, params):
         if method == "Target.getTargets":

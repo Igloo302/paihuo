@@ -76,10 +76,6 @@ MODES = (
 
 def write_state_dir(path):
     shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
-    for bridge in ("gemini_web.py", "gemini_web_images.py"):
-        src = os.path.join(ROOT, bridge)
-        if os.path.exists(src):
-            shutil.copy(src, path)
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(path, "examples"))
     targets = [
         {
@@ -132,8 +128,6 @@ def load_module(path):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    if module.gemini_web is not None:
-        module.gemini_web.DEVTOOLS_ACTIVE_PORT_PATHS = ()  # Not of the real Chrome.
     return module
 
 
