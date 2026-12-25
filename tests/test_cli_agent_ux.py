@@ -1,5 +1,7 @@
 """Agent-friendly CLI tests: unified --json, exit codes, scan/doctor, and mcp-config."""
 
+from __future__ import annotations
+
 import contextlib
 import io
 import json
