@@ -1,5 +1,6 @@
 """What happens to sessions when paihuo itself stops or restarts."""
 
+import http.client
 import json
 import os
 import signal
@@ -154,7 +155,7 @@ class RestartTest(unittest.TestCase):
             try:
                 http_json(self.port, "GET", "/health")
                 break
-            except OSError:
+            except (OSError, http.client.HTTPException):  # Its end may cut the answer off.
                 if proc.poll() is not None:
                     break
                 time.sleep(0.05)
