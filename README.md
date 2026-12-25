@@ -940,7 +940,7 @@ Vibe Island is optional. Without it, `island` in `/health` is `missing`, and all
 | --- | --- | --- |
 | `auto-claude` | `cli:claude`，`args` 里写上能动手的权限 / `cli:claude`, with the rights to change things in `args` | 在示例配置里 / in the example config |
 | `auto-codex` | `cli:codex`，同上 / `cli:codex`, likewise | 在示例配置里 / in the example config |
-| `antigravity-launch` | `acp:antigravity` | 没有试过，见下文 / not tried, see below |
+| `antigravity-launch` | `a2a:antigravity`，任务出现在应用里；或 `acp:antigravity`，只用命令行 / `a2a:antigravity` for tasks in the app, or `acp:antigravity` for the command line only | 没有试过，见下文 / not tried, see below |
 | Hermes 的两个目标 / the two of Hermes | `acp:hermes` | 没有试过，见下文 / not tried, see below |
 
 只有 Island 才有的：`/usage`、`/earlier`、`/find`、`/tasks`、`/inbox`、`/resume`、`/restart`，用 `steer` 在运行中插话，每次任务单独选 `model` 和 `effort`（直接目标要写成两项），能问到你的权限问题，前面各轮的文字（直接目标的 `/show` 只有最近一轮），以及你自己在终端或应用里开始的会话。Island 里的旧对话不会搬到直接目标里。
@@ -962,14 +962,18 @@ The next two entries are written from the documentation of these tools and were 
 - Check each one yourself first: start with "Remember the word plum", restart paihuo, then `/send` "Which word?". After that let it run `sleep 120`, use `/stop`, and look in `ps` whether that command has ended too.
 - `work` 会同意它们的每一个权限请求。只想让它们看，就写 `readonly`，见「权限两档」。
 - `work` agrees to every permission request they send. If they should only read, write `readonly`, see "Two permission tiers".
-- Antigravity 要 `agy` 1.6.1 或更新的版本。
-- Antigravity needs `agy` 1.6.1 or later.
+- Antigravity 要 `agy` 1.6.1 或更新的版本，先用 `agy` 或 `agy acp --login` 登录一次。它自己的 `settings.json` 里已经允许的操作不会来问 paihuo，写了 `readonly` 也一样。
+- Antigravity needs `agy` 1.6.1 or later. Sign in once with `agy` or `agy acp --login`. What its own `settings.json` allows is done without asking paihuo, with `readonly` too.
 - 装过旧版桌面应用的 Mac 上，`agy` 可能打开那个应用。先运行 `agy acp --help`，看它是不是命令行程序。
 - On a Mac that had the older desktop app, `agy` may open that app. Run `agy acp --help` first to see whether it is the command-line program.
 - 按文档，两个都能重新打开结束了的会话，见「ACP 配置」。
 - According to the documentation, both can open a session again after its end, see "ACP config".
 - `hermes acp` 只是连到 Hermes 的后台网关，真正做事的是网关。paihuo 崩溃时，做到一半的那一轮会在那里继续，paihuo 看不到：先在 Hermes 里看它结束了没有，再 `/send`。
 - `hermes acp` only connects to the background gateway of Hermes, which does the work. If paihuo crashes, a turn that was under way goes on there, and paihuo does not see it: look in Hermes whether it has ended before you `/send`.
+
+要让任务出现在 Antigravity 应用里，用 [`examples/antigravity`](examples/antigravity/README.md)：把它复制到应用的插件文件夹，在 `a2a-targets.json` 里加一项，目标就是 `a2a:antigravity`。paihuo 能看状态、拿答案、接着说、停止；权限问题在应用里回答。只用替身测过，还没有在真的应用上试过。
+
+To have tasks appear in the Antigravity app, use [`examples/antigravity`](examples/antigravity/README.md): copy it into the plugin folder of the app and add one entry to `a2a-targets.json`. The target is `a2a:antigravity`. paihuo can follow a task, get the answer, go on and stop it; permission questions are answered in the app. Tested with stand-ins only, not yet with the real app.
 
 ---
 

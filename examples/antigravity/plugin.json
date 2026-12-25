@@ -1,0 +1,9 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "paihuo",
+  "displayName": "paihuo",
+  "version": "0.1.0",
+  "description": "Lets paihuo on this computer start, follow, continue and stop tasks in the Antigravity app.",
+  "homepage": "https://github.com/Igloo302/paihuo",
+  "license": "MIT"
+}
