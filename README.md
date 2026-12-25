@@ -35,6 +35,40 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 ---
 
+## Supported Agents
+
+Run `paihuo scan` to see which of these are ready on this machine. These agents ship with working entries in the example configs; install the CLI and sign in (or set an API key) before dispatching.
+
+| Agent | Target ID | Transport | Notes |
+| --- | --- | --- | --- |
+| Claude Code | `cli:claude` | CLI (`claude -p`) | Read-only by default, can continue a conversation |
+| Claude Code | `acp:claude-acp` | ACP (`@agentclientprotocol/claude-agent-acp`) | Multi-turn ACP session |
+| Codex | `cli:codex` | CLI (`codex exec --json`) | Read-only by default, can continue a conversation |
+| Codex | `acp:codex-acp` | ACP (`@agentclientprotocol/codex-acp`) | Multi-turn ACP session |
+| DeepSeek Harness | `cli:dsh` | CLI (`dsh headless --json`) | Read-only, API key, can continue a conversation |
+| Grok CLI | `cli:grok` | CLI (`grok -p`) | Single turn |
+| OpenCode | `cli:opencode` | CLI (`opencode run`) | Free built-in model, no login required |
+| OpenCode 1.19.6 | `acp:<your-name>` | ACP (`opencode acp`) | Tested for session resume; add an entry to `acp-targets.json` |
+
+**Through optional bridges and open protocols**
+
+- **Vibe Island** (`island` bridge): optional; exposes whatever agents Island has installed on this machine (e.g. `auto-claude`, `auto-codex`, `antigravity-launch`, Hermes). Not required—see "Without Vibe Island".
+- **A2A agents**: any A2A 1.0 / 0.3 endpoint can be added to `a2a-targets.json`; `a2a:hermes` is in the example config. Verified against servers built with the official `a2a-sdk` 1.4.1 and paihuo's own A2A server.
+- **Hermes and Antigravity over ACP**: `acp:hermes` (`hermes acp`) and `acp:antigravity` (`agy acp`, 1.6.1+) are documented but not yet verified; see "Without Vibe Island".
+- **Custom CLIs, plugins, and other machines**: any CLI that runs once and prints its answer to stdout, any plugin in `plugins/<name>/`, and any peer `paihuo` in `nodes.json` can be dispatched as `cli:`, `<plugin>:`, and `<node>/<target>`.
+
+**Experimental CDP bridges** (optional, loopback debug port only, concurrency 1)
+
+| Agent | Target ID | Notes |
+| --- | --- | --- |
+| Grok Bot desktop | `grokbot:desktop` | Multi-turn; starts the app with a debug port if needed |
+| Gemini Web | `gemini:web` | `gemini.google.com`; multi-turn, downloads generated images |
+| Doubao Work / Desktop | `doubao:desktop` | One-shot Q&A, unmaintained |
+
+`acp:mock` is a stdlib ACP test stub for self-checks, not a real agent.
+
+---
+
 ## Architecture & Target Tiers
 
 Standard targets speak local CLIs or open protocols; experimental targets talk to third-party desktop/web UIs over local CDP and are optional.
