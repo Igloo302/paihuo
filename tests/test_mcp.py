@@ -191,7 +191,7 @@ class McpTest(McpCalls, ServerCase):
             {"jsonrpc": "2.0", "id": 4, "method": "tools/list"}, path="/mcp/"
         )
         tools = payload["result"]["tools"]
-        names = "targets start wait show send stop archive resume restart sessions"
+        names = "targets start wait show send stop archive open resume restart sessions"
         names += " pending usage earlier find tasks inbox health"
         self.assertEqual([t["name"] for t in tools], names.split())
         show_schema = next(t for t in tools if t["name"] == "show")["inputSchema"]

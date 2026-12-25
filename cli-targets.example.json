@@ -7,6 +7,7 @@
              "{session}", "{prompt}"],
     "new": ["--session-id", "{id}"],
     "resume": ["--resume", "{id}"],
+    "open": ["claude", "--desktop", "--resume", "{id}"],
     "extract": "last-line"
   },
   {
@@ -14,6 +15,7 @@
     "cmd": "codex",
     "args": ["exec", "--json", "--sandbox", "read-only", "{session}", "{prompt}"],
     "resume": ["resume", "{id}"],
+    "open": ["open", "-b", "com.openai.codex", "codex://threads/{id}"],
     "session_id": "json-field:thread_id",
     "extract": "json-field:item.text",
     "error": "json-field:error.message"

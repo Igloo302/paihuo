@@ -2677,6 +2677,10 @@ def stop_all(reason):
     deadline = time.monotonic() + A2A_LAST_ANSWER_SEC
     for thread in list(A2A_CALLS):
         thread.join(max(0, deadline - time.monotonic()))
+    # An `open` that fails has to take the mark off its session. One that hangs is
+    # ended by run_in_terminal(), which may take kill_process_group() some seconds.
+    while CLI_OPENING and time.monotonic() < deadline + 5:
+        time.sleep(0.02)
 
 
 FOLDER_MAX_CHARS = 4096
@@ -3132,6 +3136,9 @@ CLI_SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:-]{0,199}")
 CLI_RULE = re.compile(r"(--[\w-]+=)?([\w*:-]+[, ]+)*\w+\(")
 CLI_LIVE = {}
 CLI_LIVE_LOCK = threading.Lock()
+CLI_OPEN_SEC = 20
+CLI_OPENING = set()  # Sessions whose `open` command runs. Also under CLI_LIVE_LOCK.
+CLI_OPENED = "opened in the app of the agent: go on there"
 
 
 def _load_bridge_module(name, kind=None):
@@ -3249,11 +3256,19 @@ def parse_cli_session(item):
     ours = any("{id}" in a for a in new)
     if ours == ("session_id" in item) or not any("{id}" in a for a in resume):
         return None
+    # A whole command: it shows the conversation in the app of the agent.
+    opener = item.get("open", [])
+    if not isinstance(opener, list) or any(not isinstance(a, str) for a in opener):
+        return None
+    if "open" in item and not any("{id}" in a for a in opener[1:]):
+        return None
     return {
         "new": [resolve_cli_exec_path(a) for a in new],
         "resume": [resolve_cli_exec_path(a) for a in resume],
         "session_path": paths["session_id"],
         "error_path": paths["error"],
+        # Only the command may be a path: codex://threads/{id} looks like one.
+        "open": [resolve_cli_exec_path(a) for a in opener[:1]] + opener[1:],
     }
 
 
@@ -3711,7 +3726,7 @@ def cli_next_turn(sid, text):
         return 400, {"error": "cli session cannot send"}, 0
     job = new_cli_job(target)
     with CLI_LIVE_LOCK:
-        if real in CLI_LIVE:
+        if real in CLI_LIVE or real in CLI_OPENING:
             return 409, {"error": "cli turn in progress"}, 0
         if STOPPING.is_set() or len(CLI_LIVE) >= CLI_MAX_CONCURRENT:
             return no_slot("cli") + (0,)
@@ -3719,6 +3734,9 @@ def cli_next_turn(sid, text):
     entry = None
     try:
         cwd, session, refusal = cli_next_place(real, target)
+        if not refusal and (registry_session(real) or {}).get("opened"):
+            # paihuo does not see the turns of the app, and only one may write.
+            refusal = 410, {"error": CLI_OPENED}
         if not refusal:
             args = cli_turn_args(target, session, "resume")
             # First: if the disk is full, the old log has to stay.
@@ -3759,6 +3777,103 @@ def cli_send(sid, text):
     return turn and turn[:2]
 
 
+def run_in_terminal(cmd, timeout, **options):
+    """(exit code, the end of what it wrote) of a command that may want a terminal.
+
+    What it leaves behind, such as an app, is neither waited for nor ended. A command
+    that takes too long is ended with all that it started; when paihuo stops, that is
+    soon.
+    """
+    ours, its = os.openpty()
+    try:
+        os.set_blocking(ours, False)
+        deadline = time.monotonic() + timeout
+        proc = subprocess.Popen(
+            cmd, stdin=its, stdout=its, stderr=its, start_new_session=True, **options
+        )
+        output = b""
+        while True:
+            if STOPPING.is_set():
+                deadline = min(deadline, time.monotonic() + A2A_LAST_ANSWER_SEC)
+            # Asked before the read, so that its last words are not missed.
+            ended, late = proc.poll() is not None, time.monotonic() > deadline
+            try:
+                part = os.read(ours, 4096)
+            except BlockingIOError:
+                part = b""
+            output = (output + part)[-MAX_CHARS:]
+            if late or (ended and not part):
+                # Without the titles, colors and carriage returns that a terminal gets.
+                codes = r"\r|\x1b\][^\x07\x1b]*(\x07|\x1b\\)"
+                codes += r"|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]"
+                text = re.sub(codes, "", output.decode("utf-8", "replace"))
+                if ended:
+                    return proc.returncode, text
+                kill_process_group(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout, text)
+            if not part:
+                time.sleep(0.02)
+    finally:
+        os.close(its)  # Not before: a read fails if nobody has the other end.
+        threading.Thread(target=read_on, args=(ours,), daemon=True).start()
+
+
+def read_on(ours):
+    """Until nobody has the other end: an app that writes there would get an error."""
+    os.set_blocking(ours, True)
+    with open(ours, "rb", buffering=0) as terminal:
+        try:
+            while terminal.read(4096):
+                pass
+        except OSError:  # So Linux says that it is over.
+            pass
+
+
+def cli_open(sid):
+    """Show the conversation in the app of the agent. From then on it goes on there."""
+    real = resolve_cli_sid(sid)
+    entry = registry_session(real) if real else None
+    if not is_cli_entry(entry):
+        return None
+    target = cli_target_of(entry)
+    if not target.get("open"):
+        return 400, {"error": "cli target has no open"}
+    with CLI_LIVE_LOCK:
+        # Until this is over, no turn can begin: a /send in between is told 409.
+        if real in CLI_LIVE or real in CLI_OPENING:
+            return 409, {"error": "cli turn in progress"}
+        if STOPPING.is_set():
+            return no_slot("cli")
+        CLI_OPENING.add(real)
+    try:
+        cwd, session, refusal = cli_next_place(real, target)
+        return refusal or open_conversation(real, target, session, cwd)
+    finally:
+        with CLI_LIVE_LOCK:
+            CLI_OPENING.discard(real)
+
+
+def open_conversation(sid, target, session, cwd):
+    """Run the `open` command of a session that is in CLI_OPENING."""
+    before = (registry_session(sid) or {}).get("opened")
+    # First: if paihuo ends in between, the app may have the conversation.
+    update_registry_session(sid, {"opened": True})
+    cmd = [a.replace("{id}", session) for a in target["open"]]
+    try:
+        code, output = run_in_terminal(cmd, CLI_OPEN_SEC, cwd=cwd, env=child_env())
+    except subprocess.TimeoutExpired as exc:
+        # It may be open by now: the mark stays. Or it asked something, and nobody saw it.
+        said = {"exit_code": 124, "stdout": "", "stderr": exc.output}
+        return 504, dict(said, error="timeout")
+    except (OSError, ValueError) as exc:
+        code, output = 127, "`open` in cli-targets.json cannot start: %s" % exc
+    if code and not output.strip():
+        output = "`open` ended with exit code %d and said nothing" % code
+    if code and not before:
+        with_registry(lambda data: data["sessions"].get(sid, {}).pop("opened", None))
+    return 200, {"exit_code": code, "stdout": "", "stderr": output if code else ""}
+
+
 def stop_cli_job(sid, reason="", only=None):
     """End a running job and wait until its outcome is recorded.
 
@@ -3789,7 +3904,7 @@ def cli_stop(sid):
     if not ended and cli_runs_on(real, entry):
         return 409, {"error": RUNS_ON}
     payload = {"exit_code": 0, "stdout": "", "stderr": ""}
-    if cli_conversation(real, entry, cli_target_of(entry)):
+    if cli_conversation(real, entry, cli_target_of(entry)) and not entry.get("opened"):
         payload["note"] = SESSION_STAYS
     return 200, payload
 
@@ -4973,6 +5088,21 @@ MCP_TOOLS = [
             "End a session if it is still running, and hide it from sessions. "
             "Its log stays, so show can still read it, but send cannot continue it; "
             "a Vibe Island session is archived by Vibe Island itself."
+        ),
+        "annotations": MCP_ACTS,
+        "inputSchema": MCP_SID_INPUT,
+    },
+    {
+        "name": "open",
+        "description": (
+            "Show the conversation of a finished CLI session in the desktop app of the "
+            "agent, on the computer that has the session. Only when the user asks for "
+            "it: it should bring the app to the front, and from then on the user goes "
+            "on there and send is refused. exit_code 0 only says that the command "
+            "worked: ask the user whether the app shows the conversation. After the "
+            "error timeout the app may have it as well: ask the user. With any other "
+            "exit_code it did not open: tell the user the reason in stderr; send works "
+            "as it did before."
         ),
         "annotations": MCP_ACTS,
         "inputSchema": MCP_SID_INPUT,
@@ -6736,6 +6866,19 @@ def exec_archive(body, hop=False):
     return answer or archive_local(sid) or exec_island(["archive", sid])
 
 
+def exec_open(body, hop=False):
+    sid = body.get("sid")
+    if not isinstance(sid, str) or not sid.strip():
+        return 400, {"error": "sid required"}
+    sid = sid.strip()
+    answer = post_to_node("/open", sid, hop)
+    if answer and answer[0] == 404 and answer[1].get("error") == "not found":
+        # That is about the route. Without the session it would be "sid not found".
+        return 404, dict(answer[1], error="node has no /open: update paihuo there")
+    answer = answer or local_sid_error(sid) or cli_open(sid)
+    return answer or (400, {"error": "only cli sessions can open"})
+
+
 def exec_resume(command, body, hop=False):
     """`command` is resume or restart. Only Island can do that."""
     sid = body.get("sid")
@@ -6944,6 +7087,8 @@ def _mcp_call_tool(name, arguments, hop):
 
     if name == "archive":
         answer = exec_archive(arguments, hop)
+    elif name == "open":
+        answer = exec_open(arguments, hop)
     elif name in ("resume", "restart"):
         answer = exec_resume(name, arguments, hop)
     elif name == "usage":
@@ -10302,6 +10447,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/archive":
             self._send_json(*exec_archive(body, self._from_node()))
+            return
+
+        if path == "/open":
+            self._send_json(*exec_open(body, self._from_node()))
             return
 
         if path == "/stop":
