@@ -19,6 +19,9 @@ paihuo scan
 
 # 3. Print an MCP config snippet for Claude Code / Cursor
 paihuo mcp-config --client claude-code
+
+# 4. Or hand out a task right here, and wait for its conclusion
+paihuo run cli:codex "Run the tests and tell me what fails"
 ```
 
 The core loop takes four calls: `targets` → `start` → `wait` → `show(extract="result")`. The MCP endpoint exposes 17 tools total, matching the HTTP routes 1:1. Every route except `GET /health` and A2A Agent Cards expects `Authorization: Bearer <api-key.txt>`.
@@ -117,6 +120,9 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo status` | 查看运行状态与已就绪目标 / show running status and ready targets |
 | `paihuo doctor` | 逐项检查环境、配置、权限、服务健康并扫描全机目标状态 / check environment, configs, permissions, health, and target readiness |
 | `paihuo scan` | 一键扫描全机可用目标（可用 / 缺登录 / 未安装等）与修复提示，支持 `--tier` / `--status` 筛选 / scan machine targets and readiness with fix hints |
+| `paihuo targets` / `sessions` | 列出能派给谁、所有的活 / list what you can hand tasks to, and all sessions |
+| `paihuo run` | 派活，等它做完，只打印结论，见「从命令行派活」 / hand out a task, wait for it and print only the conclusion, see "Dispatch from the command line" |
+| `paihuo wait` / `show` / `send` / `cancel` | 接着等、看全文、接着说、停下一个活 / wait again, show the full text, go on with a conversation, stop a task |
 | `paihuo mcp-config` | 按宿主（`claude-code` / `cursor` / `generic` / `all`）输出 MCP 配置片段（终端默认带本机 Bearer Token，`--mask` 脱敏；`--json` 默认占位符，`--include-token` 包含真实密钥） / print ready-to-use MCP config snippets |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
@@ -140,11 +146,48 @@ paihuo scan --json
 paihuo mcp-config --client claude-code --json
 ```
 
-所有 CLI 子命令（含 `check-plugin`、`serve`）均支持 `--json` / `PAIHUO_JSON=1`，输出单行 JSON（含 `ok`、`command`、`exit_code`）。退出码约定：`0` 成功，`1` 运行或检查失败，`2` 参数无效，`130` 用户中断。
+所有 CLI 子命令（含 `check-plugin`、`serve`）均支持 `--json` / `PAIHUO_JSON=1`，输出单行 JSON（含 `ok`、`command`、`exit_code`）。退出码约定：`0` 成功，`1` 运行或检查失败，`2` 参数无效，`130` 用户中断；派活的命令另有 `3`、`4`，见下一节。
 
-All CLI subcommands (including `check-plugin` and `serve`) support `--json` / `PAIHUO_JSON=1` and emit single-line JSON with `ok`, `command`, and `exit_code`. Exit codes: `0` success, `1` operational/check error, `2` invalid arguments, `130` interrupted.
+All CLI subcommands (including `check-plugin` and `serve`) support `--json` / `PAIHUO_JSON=1` and emit single-line JSON with `ok`, `command`, and `exit_code`. Exit codes: `0` success, `1` operational/check error, `2` invalid arguments, `130` interrupted; the dispatch commands also use `3` and `4`, see the next section.
 
 关键字段 / Key fields：`ok`、`exit_code`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`targets_by_tier`（`status` / `doctor`）、`service_mode`、`service_fallback`、`service_note`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
+
+### 从命令行派活 / Dispatch from the command line
+
+```bash
+# 能派给谁 / what you can hand tasks to
+paihuo targets
+# 等它做完，只打印结论 / waits, prints only the conclusion
+paihuo run cli:codex "跑一遍测试，告诉我哪些失败"
+# 每个目标一行 / one line for each target
+paihuo run cli:claude cli:codex "Review this repo"
+# 任务从标准输入读 / the task from standard input
+paihuo run cli:codex - < task.md
+# 最多等 60 秒；任务不会停 / wait 60 s at most; the task goes on
+paihuo run cli:codex "..." --timeout 60
+# 接着等 / wait again
+paihuo wait <sid>
+# 看全文 / the full text
+paihuo show <sid>
+# 接着说 / go on with the conversation
+paihuo send <sid> "再检查一遍 README"
+# 所有的活 / all sessions
+paihuo sessions
+# 停下这个活 / stop this task
+paihuo cancel <sid>
+```
+
+- 标准输出上只有结论，进度和说明在标准错误上。`sid` 写前面一段就行，例如 `cli-9e3b330c`。`--no-wait` 不等结果，只打印 `sid`；几个目标时打印一个 `run-…`，`wait` 和 `cancel` 都认它。只有一个目标而它要排队时，轮到它才有 `sid`，所以最多要等 60 秒。
+- 任务默认在你现在所在的目录里做，要换就用 `--folder`。在用户目录或 `/` 里时，用 paihuo 的 `workspace/`。这和 HTTP、MCP 不同：那里不写 `folder` 就是 `workspace/`。目标在别的机器上时，不会带上你的目录。
+- 退出码：`0` 都做完了，`1` 有任务失败，或对方在等你回答，`2` 命令写错了，`3` 服务没运行或连不上，`4` 还没有结论，再 `wait` 一次，不要重新派（时间到了，任务还没做完；或者已经结束，但结论没取到），`130` 按了 Ctrl-C，任务会继续。
+- 一次最多同时做 4 个，其余排队。排在别的命令后面时，最多等 60 秒，还轮不到就算失败。`cancel run-…` 停下一批时，排队的活要等轮到它才能停：可能要等满这 60 秒，很快的那种也可能已经做完。
+- paihuo 重启之后，`wait run-…` 还能用，只是不一定按原来的顺序。那时还没开始的活就没有了：退出码是 `1`，要重新派。
+
+- Only the conclusion goes to standard output; progress and explanations go to standard error. The beginning of a `sid` is enough, such as `cli-9e3b330c`. `--no-wait` prints the `sid` and does not wait; with several targets it prints one `run-…`, which `wait` and `cancel` take as well. A single target that has to wait in line gets its `sid` only when its turn comes, so this may take up to 60 seconds.
+- A task runs in the directory you are in; `--folder` names another one. From your home directory and from `/`, it is the `workspace/` of paihuo. HTTP and MCP differ: there, no `folder` always means `workspace/`. A target on another machine never gets your directory.
+- Exit codes: `0` all done, `1` a task failed or asks you something, `2` wrong command, `3` the service is not running or cannot be reached, `4` no conclusion yet, so `wait` again and do not hand the task out again (the time is up and it is not finished, or it has ended but its conclusion could not be fetched), `130` Ctrl-C, and the tasks go on.
+- At most 4 tasks of one command run at once; the others wait in line. Behind the tasks of other commands, a task waits 60 seconds at most and then fails. `cancel run-…` can stop one that waits only when its turn comes: that may take these 60 seconds, and a quick one may be done by then.
+- After a restart of paihuo, `wait run-…` still works, but maybe not in the same order. Tasks that had not begun are lost: the exit code is `1`, and you have to hand them out again.
 
 ### 手动安装 / Manual Install
 
@@ -536,12 +579,12 @@ headers = { "Authorization" = "Bearer <PAIHUO_API_KEY>" }
 Muse 运行在独立云端 VM 中，无法直接访问本机 `127.0.0.1`，需先通过 Tailscale Serve 或受控 HTTPS 隧道准备私有 HTTPS 入口（`https://<your-host>/mcp`）：
 
 - **方式一（优先：MCP Streamable HTTP）**：在 Muse 的外部 MCP / 连接器设置中添加 Streamable HTTP 服务，URL 填 `https://<your-host>/mcp`，Header 填 `Authorization: Bearer <api-key>`（将密钥保存在 Muse 的密钥/环境变量设置中，勿发在普通对话里）。
-- **方式二（其次：Skill / HTTP 回退）**：如果当前环境不便直配 Streamable HTTP MCP，可将 [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 作为 Skill 或指令交给 Muse，将其中的 `PAIHUO_URL` 改为 `https://<your-host>`，并把密钥配置到 Muse 的密钥/环境变量中，按 HTTP 接口调用 `/targets`、`/start`、`/wait`、`/show?extract=result`。
+- **方式二（其次：Skill / HTTP 回退）**：如果当前环境不便直配 Streamable HTTP MCP，可将 [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 作为 Skill 或指令交给 Muse，将最后一节里的地址改为 `https://<your-host>`，并把密钥配置到 Muse 的密钥/环境变量中，按 HTTP 接口调用 `/targets`、`/start`、`/wait`、`/show?extract=result`。
 
 Muse runs inside its own cloud VM and cannot reach `127.0.0.1` directly. Set up a private HTTPS endpoint first via Tailscale Serve or a controlled HTTPS tunnel (`https://<your-host>/mcp`):
 
 - **Option 1 (Preferred: MCP Streamable HTTP)**: Add a Streamable HTTP MCP server in Muse's connector / tool settings with URL `https://<your-host>/mcp` and header `Authorization: Bearer <api-key>` (store the key in Muse's secrets/env settings rather than plain chat).
-- **Option 2 (Fallback: Skill / HTTP)**: If Streamable HTTP MCP is not available in your Muse environment, give Muse [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) as a skill or custom instruction, point `PAIHUO_URL` to `https://<your-host>`, and store the Bearer key in Muse's secret/env settings to call `/targets`, `/start`, `/wait`, and `/show?extract=result` over HTTP.
+- **Option 2 (Fallback: Skill / HTTP)**: If Streamable HTTP MCP is not available in your Muse environment, give Muse [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) as a skill or custom instruction, put `https://<your-host>` in place of the address in its last section, and store the Bearer key in Muse's secret/env settings to call `/targets`, `/start`, `/wait`, and `/show?extract=result` over HTTP.
 
 #### 快速连通性检查 / Quick connectivity check
 
@@ -609,7 +652,7 @@ For all of these targets: at the time limit, or after an error once the task was
 **Prefer the MCP (Streamable HTTP) setup above first.** If a caller does not support MCP, or you also want to guide an MCP caller (such as Claude Code, Grok Bot, or Muse) to stick to the conclusion-only `RESULT:` workflow, use [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md). It explains how to dispatch, wait, inspect status, handle errors, and respect guardrails. Any personal agent that can run commands or send HTTP requests can use it. Three steps:
 
 1. 把 `skills/paihuo` 文件夹复制到 agent 放 Skill 的地方，例如 Claude Code 是 `~/.claude/skills/`、Grok CLI 是 `~/.grok/skills/`。没有 Skill 目录功能的 agent（如 Grok Bot / Muse 对话指令），把 `SKILL.md` 的内容贴进它的自定义指令 / Copy the folder `skills/paihuo` to where the agent keeps its skills, for example `~/.claude/skills/` for Claude Code or `~/.grok/skills/` for Grok CLI. If the agent has no skills directory (such as Grok Bot or Muse custom instructions), paste the content of `SKILL.md` into its custom instructions
-2. 本机调用方把里面的 `PAIHUO_DIR` 改成你的 `paihuo.py` 所在目录（一键安装默认 `~/.paihuo`），换过端口的把 `8977` 也改掉；云端 / VM 调用方把 `PAIHUO_URL` 改为你的 Tailscale Serve 或受控 HTTPS 隧道地址 / For local callers, set `PAIHUO_DIR` to the directory that holds your `paihuo.py` (`~/.paihuo` for quick install) and update `8977` if needed; for cloud/VM callers, point `PAIHUO_URL` to your Tailscale Serve or controlled HTTPS tunnel URL
+2. 本机的 agent 能跑 `paihuo` 命令就不用再配置，它自己会找到服务和密钥；云端 / VM 上的 agent 只能发 HTTP，把 `SKILL.md` 最后一节里的地址换成你的 Tailscale Serve 或受控 HTTPS 隧道地址 / An agent on this computer that can run the `paihuo` command needs no settings: the command finds the service and the key. One in the cloud or on a VM can only send HTTP: in the last section of `SKILL.md`, put your Tailscale Serve or controlled HTTPS tunnel URL in place of the address
 3. 只能发 HTTP 的 agent，把 `api-key.txt` 里的密钥填进它的密钥设置，不要发在聊天里 / For an agent that can only send HTTP, enter the key from `api-key.txt` in its settings for secrets, not in the chat
 
 默认 `127.0.0.1` 仅限本机运行的 agent 直连；运行在云端或独立 VM 的 agent（如 Muse、Grok Bot）需先通过 Tailscale Serve 或受控 HTTPS 隧道转发，绝不要把 `paihuo` 绑定到 `0.0.0.0`。能读 `api-key.txt` 或持有 Bearer 密钥的 agent 可以使用 paihuo 的全部功能，只给信任的 agent 接入。

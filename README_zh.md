@@ -22,6 +22,9 @@ paihuo scan
 
 # 3. 生成 MCP 配置，贴进 Claude Code / Cursor 即可
 paihuo mcp-config --client claude-code
+
+# 4. 或者直接在终端里派一个活，等它做完，只打印结论
+paihuo run cli:codex "跑一遍测试，告诉我哪些失败"
 ```
 
 装好后，主力 Agent 只需四个动作就能派完一个活：
@@ -82,6 +85,9 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | `paihuo status` | 查看运行状态与已就绪目标 |
 | `paihuo doctor` | 检查环境、配置、权限和服务健康 |
 | `paihuo scan` | 扫描本机可用目标、登录状态与修复提示（支持 `--tier` / `--status`） |
+| `paihuo targets` / `sessions` | 列出能派给谁、所有的活 |
+| `paihuo run` | 派活，等它做完，只打印结论；可以一次写几个目标 |
+| `paihuo wait` / `show` / `send` / `cancel` | 接着等、看全文、接着说、停下一个活 |
 | `paihuo mcp-config` | 生成 `claude-code` / `cursor` / `generic` 的 MCP 配置片段（`--mask` 脱敏） |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） |
@@ -91,7 +97,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | `paihuo check-plugin` | 自查插件清单与一轮协议交互 |
 | `paihuo uninstall` | 卸载服务和命令入口（加 `--purge` 一并删除数据目录） |
 
-所有子命令均支持 `--json`（或 `PAIHUO_JSON=1`），方便脚本和 AI Agent 调用。
+所有子命令均支持 `--json`（或 `PAIHUO_JSON=1`），方便脚本和 AI Agent 调用。派活的命令怎么用、退出码是什么意思，见 `paihuo run --help`。
 
 ---
 

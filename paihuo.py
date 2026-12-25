@@ -6038,6 +6038,7 @@ class BatchRun(object):
                 if status == 200:
                     error_since = None
                     lost_since = None
+                    self._set_task(idx, attention=payload.get("attention") or "")
                     if payload.get("activity") in WAIT_DONE:
                         self._turn_is_over(idx, sid, payload)
                         return
@@ -6126,6 +6127,7 @@ class BatchRun(object):
                     return
             else:
                 last_seen = now
+                self._set_task(idx, attention=row.get("attention") or "")
                 if row.get("activity") in WAIT_DONE:
                     self._turn_is_over(idx, sid, row)
                     return

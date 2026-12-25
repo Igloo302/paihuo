@@ -47,6 +47,8 @@ EXIT_ERROR = 1
 EXIT_USAGE = 2
 EXIT_CANCELLED = 130
 USAGE_ERROR_CODES = frozenset(("invalid_args", "invalid_port", "invalid_label"))
+# They work with the running service, and are in paihuo_tasks.py.
+TASK_COMMANDS = ("targets", "run", "wait", "show", "send", "sessions", "cancel")
 
 # The entries for the CLIs and ACP targets that init/scan look for.
 CLI_EXAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli-targets.example.json")
@@ -109,6 +111,16 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
   paihuo check-plugin ...    转发给 paihuo.py --check-plugin 检查插件
   paihuo serve               在前台运行 paihuo（调试用）
 
+派活：
+  paihuo targets                    能派给谁
+  paihuo run <目标> "任务内容"      派活，等它做完，只打印结论；可以一次写几个目标
+  paihuo wait <sid>                 接着等
+  paihuo show <sid>                 看全文
+  paihuo send <sid> "接着说的话"    接着说，等下一个结论
+  paihuo sessions                   看所有的活
+  paihuo cancel <sid>               停下一个活（paihuo stop 停的是服务）
+  选项和退出码见 paihuo run --help
+
 常见选项：
   --dir PATH                 指定安装/数据目录（也可用 PAIHUO_HOME）
   --port PORT                指定监听端口（默认 8977，也可用 PAIHUO_PORT）
@@ -121,6 +133,7 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
   0    成功
   1    运行或检查失败（如服务未运行、端口冲突、缺少密钥、插件自查失败）
   2    命令行参数无效（如无效端口/选项/参数组合）
+  3、4  只用于派活的命令，见 paihuo run --help
   130  操作被用户中断（Ctrl-C）
 """
 
@@ -161,7 +174,10 @@ def emit_json(payload: Dict[str, object]) -> None:
     out = dict(payload)
     if "exit_code" not in out:
         out["exit_code"] = EXIT_OK if out.get("ok") else EXIT_ERROR
-    sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")) + "\n")
+    # Readers of JSON expect UTF-8. Where the locale has another encoding, ASCII is that too.
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    escaped = encoding.lower() not in ("utf-8", "utf8")
+    sys.stdout.write(json.dumps(out, ensure_ascii=escaped, separators=(",", ":")) + "\n")
     sys.stdout.flush()
 
 
@@ -175,8 +191,14 @@ def say(text: str = "") -> None:
 def err_say(text: str) -> None:
     if JSON_MODE:
         return
-    sys.stderr.write(text + "\n")
-    sys.stderr.flush()
+    try:
+        sys.stderr.write(text + "\n")
+        sys.stderr.flush()
+    except BrokenPipeError:
+        # Nobody reads it any more. That must not cost the work or what goes to stdout.
+        nobody = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(nobody, sys.stderr.fileno())
+        os.close(nobody)
 
 
 def format_cli_error(exc: CliError) -> str:
@@ -1274,6 +1296,12 @@ def read_api_key(install_dir: str) -> str:
             hints=["请检查文件权限，确保当前用户可读。"],
             code="permission_denied",
         )
+    except UnicodeDecodeError:  # Its text names a byte of the file.
+        raise CliError(
+            "密钥文件不是 UTF-8 文本：%s" % key_path,
+            hints=["请删除该文件后运行 paihuo init（或重新运行安装脚本）重新生成。"],
+            code="key_invalid",
+        ) from None
     if not key:
         raise CliError(
             "密钥文件是空的：%s" % key_path,
@@ -4174,6 +4202,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(p_serve)
     p_serve.set_defaults(func=cmd_serve)
 
+    for name in TASK_COMMANDS:  # main() takes them; here an unknown command names them.
+        sub.add_parser(name, add_help=False)
+
     def _refuse(message: str) -> None:
         raise CliError(
             "命令行参数有误：%s" % message,
@@ -4186,6 +4217,25 @@ def build_parser() -> argparse.ArgumentParser:
         subparser.error = _refuse  # type: ignore[method-assign]
 
     return parser
+
+
+def load_tasks():
+    """The module with TASK_COMMANDS. Without it, all other commands still work."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:  # PYTHONSAFEPATH leaves it out.
+        sys.path.insert(0, here)
+    # As a script this file is __main__. An import under its own name would load it
+    # again, with a JSON_MODE and a CliError of its own.
+    sys.modules.setdefault("paihuo_cli", sys.modules[__name__])
+    try:
+        import paihuo_tasks
+    except ModuleNotFoundError:
+        raise CliError(
+            "安装不完整：找不到 paihuo_tasks.py。",
+            hints=["重新运行安装脚本。"],
+            code="missing_file",
+        )
+    return paihuo_tasks
 
 
 def _guess_command(argv: Sequence[str]) -> str:
@@ -4218,6 +4268,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser = build_parser()
         verbose = "--verbose" in args_list
         try:
+            if cmd_name in TASK_COMMANDS:
+                args_list.remove(cmd_name)
+                return int(load_tasks().main(cmd_name, args_list))
             args = parser.parse_args(args_list)
             JSON_MODE = bool(JSON_MODE or getattr(args, "json", False))
             if getattr(args, "help", False):
