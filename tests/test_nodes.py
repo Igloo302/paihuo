@@ -54,6 +54,7 @@ ROUTES = (
     ("POST", "/resume"),
     ("POST", "/restart"),
     ("POST", "/archive"),
+    ("POST", "/open"),
 )
 Seen = namedtuple("Seen", "method path query headers body target")
 
@@ -729,7 +730,7 @@ class SessionTest(NodeCase):
         self.assertEqual(payload["error"], "acp session expired")
         failed, payload = self.tool("stop", sid="tokyo/cli-000000")
         self.assertEqual((failed, payload["error"]), (True, "sid not found"))
-        for name in ("wait", "show", "archive", "resume", "restart"):
+        for name in ("wait", "show", "archive", "open", "resume", "restart"):
             failed, payload = self.tool(name, sid="tokyo/cli-000000")
             self.assertEqual((failed, payload["error"]), (True, "sid not found"))
         for name in ("resume", "restart"):
@@ -873,6 +874,7 @@ class HopTest(NodeCase):
             ("wait", {"run": "far", "timeout": 5}),
             ("show", {"sid": "box/cli-1"}),
             ("archive", {"sid": "box/cli-1"}),
+            ("open", {"sid": "box/cli-1"}),
             ("resume", {"sid": "box/cli-1"}),
             ("restart", {"sid": "box/cli-1"}),
         ):

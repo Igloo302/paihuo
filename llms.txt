@@ -21,7 +21,7 @@ Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977
    - Generate snippet: `<bin_path> mcp-config --client claude-code --json` (safe template by default; `--client cursor` / `generic` / `all`)
    - URL: `<mcp_url>` (default `http://127.0.0.1:8977/mcp`)
    - Header: `Authorization: Bearer <contents of key_path>` (never put key in URL query)
-   - Core dispatch tools: `targets` -> `start(target, text, folder?, report=true)` -> `wait(sid|run)` -> `show(sid, extract="result")` (17 tools total for 1:1 HTTP parity).
+   - Core dispatch tools: `targets` -> `start(target, text, folder?, report=true)` -> `wait(sid|run)` -> `show(sid, extract="result")` (18 tools total for 1:1 HTTP parity).
    - No MCP? Follow `skills/paihuo/SKILL.md` with HTTP/curl using the same routes.
    - To add CLIs later: `<bin_path> init --refresh`.
 

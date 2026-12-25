@@ -20,7 +20,7 @@ from .client import (
 )
 
 NEEDED = {"send": {"sid", "text"}, "find": {"q"}}
-NEEDED.update({name: {"sid"} for name in ("show", "stop", "archive", "resume", "restart")})
+NEEDED.update({name: {"sid"} for name in ("show", "stop", "archive", "open", "resume", "restart")})
 TAKEN = {"start": {"target", "text", "folder", "model", "effort", "run", "report"}}
 TAKEN["start"] |= {"tasks", "max_concurrent", "task_timeout", "wait", "timeout"}
 TAKEN["wait"] = {"sid", "sids", "run", "summary", "timeout"}
@@ -220,7 +220,7 @@ def mcp_errors(v):
     return every(rows)
 
 
-@check("2", "tool-list", "a tool for each of the 17 routes, all in one tools/list")
+@check("2", "tool-list", "a tool for each of the 18 routes, all in one tools/list")
 def tool_list(v):
     answer = v.rpc("tools/list")
     tools = answer.field("result", "tools")
@@ -270,7 +270,7 @@ def tool_result(v):
 def tool_refusal(v):
     sid = "cli-" + v.nobody
     calls = [(name, {}) for name in ("start", "wait", "show") + POSTS[1:]]
-    calls += [(name, {"sid": sid}) for name in ("wait", "show", "stop", "archive")]
+    calls += [(name, {"sid": sid}) for name in ("wait", "show", "stop", "archive", "open")]
     calls += [("wait", {"run": v.nobody}), ("start", {"target": "cli:" + v.nobody, "text": TEXT})]
     calls += [("wait", {"sids": []}), ("start", {"tasks": []})]
     rows = []
@@ -399,7 +399,7 @@ def show_refusals(v):
     return every(rows + [("extract=result", result, result.refuses(404))])
 
 
-@check("7", "sid-refusals", "send, stop, archive, resume, restart: 400 without sid, 404 if unknown")
+@check("7", "sid-refusals", "all POST routes but start: 400 without sid, 404 if it is unknown")
 def sid_refusals(v):
     rows = []
     for name in POSTS[1:]:
@@ -407,7 +407,8 @@ def sid_refusals(v):
         sid = v.post("/" + name, sid="cli-" + v.nobody, text=TEXT)
         rows.append((name + " without sid", none, none.refuses(400)))
         rows.append((name + " of an unknown sid", sid, sid.refuses(404)))
-    return every(rows)
+    other = v.post("/open", sid=v.nobody)  # The others look for it in Vibe Island.
+    return every(rows + [("open of a sid of no kind", other, other.refuses(400))])
 
 
 # 4. Health, 5. Peers

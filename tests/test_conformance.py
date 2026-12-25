@@ -525,6 +525,7 @@ def basic_rules(key):
         ("wait-sids", edits_tool("wait", without("summary"), lambda given: "sids" in given)),
         ("show-refusals", answers(about_nobody("/show"), **ok)),
         ("sid-refusals", answers(about_nobody("/archive"), **ok)),
+        ("sid-refusals", answers(lambda c: b'"sid": "conformance-' in c.body, status=404)),
         ("health-fields", edits(path("/health"), having(island="closed"))),
         ("health-counts", edits(path("/health"), having(targets={"acp": ["acp:mock"]}))),
         ("health-counts", edits(path("/health"), having(names=["acp:mock"]))),
@@ -550,6 +551,10 @@ def task_rules():
 
     def a2a(method):
         return lambda call: call.path.startswith("/a2a/") and method_of(call) == method
+
+    def no_note(result):
+        said = without("note")(result["task"]["metadata"]["paihuo"])
+        return {"task": dict(result["task"], metadata={"paihuo": said})}
 
     def fat(call, ask):
         reply = ask(call)
@@ -621,6 +626,7 @@ def task_rules():
         ("send", lost(first(path("/send")))),
         ("stop", after("/stop", edits(waited, having(activity="waiting_for_input")))),
         ("archive", asks(path("/archive"), lambda c: c._replace(path="/stop"))),
+        ("open", answers(real("/open"), status=200, body=FINE)),
         ("start-tool", edits_tool("start", without("sid"), lambda given: "report" in given)),
         ("end-tools", edits_tool("wait", wrapped, lambda given: {"sid", "timeout"} <= set(given))),
         ("wait-summary", edits(waits("summary=true"), one_more)),
@@ -643,6 +649,8 @@ def task_rules():
         ("a2a-card", edits(lambda c: "well-known" in c.path, having(supportedInterfaces=[]))),
         ("a2a-task", edits_result(a2a("GetTask"), having(id="another"))),
         ("a2a-old", edits_result(a2a("tasks/get"), having(status={"state": "COMPLETED"}))),
+        ("a2a-context", after("/a2a/acp:mock", lost(path("/archive")))),  # It just goes on.
+        ("a2a-context", edits_result(a2a("SendMessage"), no_note)),
         ("a2a-errors", answers(a2a("CancelTask"), status=409)),
     )
 
@@ -832,7 +840,7 @@ class ConformanceCase(PluginCase):
 
 QUEUE = {"batch-slots"}  # Skipped without --queue.
 NEED_TARGET = {check.name for check in CHECKS if check.needs_target} - QUEUE
-A2A = {"a2a-card", "a2a-task", "a2a-old", "a2a-errors"}
+A2A = {"a2a-card", "a2a-task", "a2a-old", "a2a-context", "a2a-errors"}
 RUNNING = {"wait-running", "send-running", "stop-running", "batch-queue", "batch-timeout"}
 ONE_LINE = {"result-line"}  # Skipped if the output has a single RESULT: line.
 
@@ -909,15 +917,21 @@ class PaihuoTest(ConformanceCase):
     def test_a_session_that_goes_on_after_its_end(self):
         memory = os.path.join(self.dir, "memory")
         os.mkdir(memory)
-        self.write("cli-targets.json", memory_targets(memory))
+        opened = os.path.join(self.dir, "opened")
+        opener = ["/usr/bin/touch", opened, opened + "-{id}"]
+        targets = [dict(row, open=opener) for row in memory_targets(memory)]
+        self.write("cli-targets.json", targets)
         code, states, came = self.report("--target", "cli:ours")
         self.assertEqual((code, states["send"]), (0, "ok"), came)
         self.assertRegex(came["send"], r'^HTTP 200 .*"activity": "done"')
+        # The checker does not bring up the app, although the target has one.
+        self.assertRegex(came["open"], "^HTTP 410 ")
+        self.assertFalse(os.path.exists(opened))
 
     def test_what_it_started_is_archived(self):
         self.passes("--target", "acp:mock")
         sessions = self.mod.load_registry()["sessions"]
-        self.assertEqual(len(sessions), 4)
+        self.assertEqual(len(sessions), 5)
         self.assertTrue(all(entry["archived"] for entry in sessions.values()))
         self.assertEqual(self.mod.ACP_LIVE, {})
 

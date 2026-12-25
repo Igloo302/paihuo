@@ -21,7 +21,7 @@ paihuo scan
 paihuo mcp-config --client claude-code
 ```
 
-The core loop takes four calls: `targets` → `start` → `wait` → `show(extract="result")`. The MCP endpoint exposes 17 tools total, matching the HTTP routes 1:1. Every route except `GET /health` and A2A Agent Cards expects `Authorization: Bearer <api-key.txt>`.
+The core loop takes four calls: `targets` → `start` → `wait` → `show(extract="result")`. The MCP endpoint exposes 18 tools total, matching the HTTP routes 1:1. Every route except `GET /health` and A2A Agent Cards expects `Authorization: Bearer <api-key.txt>`.
 
 ```bash
 KEY=$(cat ~/.paihuo/api-key.txt)
@@ -342,12 +342,13 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
 | POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。也支持批派 `tasks`（与 `target` 互斥，最多 32 路），可选 `max_concurrent`（默认 4，最大 16）、`task_timeout`、`wait`、`timeout`，内置并发上限、429 排队背压与单路失败/超时隔离。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 和 `doubao:desktop` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径返回 400；不允许的目录返回 403，不管它存不存在；允许但不存在的返回 400。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / Also accepts batch `tasks` (mutually exclusive with `target`, up to 32 items) with optional `max_concurrent` (default 4, max 16), `task_timeout`, `wait`, and `timeout`, adding concurrency capping, 429 backpressure queuing, and per-branch failure/timeout isolation. ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` and `doubao:desktop` ignore `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path is 400. A directory that is not allowed is 403, whether it exists or not; an allowed one that is missing is 400. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
-| POST | `/send` | `sid`, `text`；Island 可选 `steer`。没有写 `resume` 的 CLI 目标（见「CLI 配置」）和 `doubao:desktop` 的会话返回 400（仅一问一答），声明了只做一轮的插件也是，其他都支持。已结束的 ACP 会话会重新打开，agent 不支持时返回 410，见「ACP 配置」。已归档的 ACP / CLI / `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. Sessions of a CLI target without `resume` (see "CLI config") and of `doubao:desktop` return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An ACP session that has ended is opened again; it is 410 if the agent cannot do that, see "ACP config". An archived ACP, CLI, `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
+| POST | `/send` | `sid`, `text`；Island 可选 `steer`。没有写 `resume` 的 CLI 目标（见「CLI 配置」）和 `doubao:desktop` 的会话返回 400（仅一问一答），声明了只做一轮的插件也是，其他都支持。已结束的 ACP 会话会重新打开，agent 不支持时返回 410，见「ACP 配置」。已归档的 ACP / CLI / `grokbot:desktop` / `gemini:web` 会话返回 410，用 `/open` 打开过的 CLI 会话也是。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. Sessions of a CLI target without `resume` (see "CLI config") and of `doubao:desktop` return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An ACP session that has ended is opened again; it is 410 if the agent cannot do that, see "ACP config". An archived ACP, CLI, `grokbot:desktop` or `gemini:web` session is 410, and so is a CLI session after `/open`. For A2A it continues the conversation, or answers the question of the remote agent |
 | POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
+| POST | `/open` | `sid`；把一个已做完的 CLI 会话在 agent 的桌面应用里打开，见「在应用里接着说」；其他会话返回 400 / show a finished CLI session in the desktop app of its agent, see "Going on in the app"; any other session is 400 |
 | POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` / `doubao:desktop` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。ACP、CLI 或插件会话的对话保留时，回答里有 `note`，之后可以接着 `/send`；CLI 命令或 ACP agent 是 paihuo 重启前启动的、停不了时，返回 409。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop`, `gemini:web` and `doubao:desktop` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. If the conversation of an ACP, CLI or plugin session stays, the answer has a `note`, and `/send` goes on with it; it is 409 if a CLI command or an ACP agent was started before paihuo restarted and cannot be stopped. The session becomes `done`, a failed one stays `failed` |
 | POST | `/resume` `/restart` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）返回 400 / local sessions return 400 |
 | POST | `/mcp` | 原生 MCP（Streamable HTTP，JSON-RPC 2.0）入口；`GET /mcp` 返回 405（`Allow: POST, DELETE`），`DELETE /mcp` 返回 204 / native MCP Streamable HTTP (JSON-RPC 2.0) endpoint; `GET /mcp` returns 405 (`Allow: POST, DELETE`), `DELETE /mcp` returns 204 |
-| — | `sid=<node>/<sid>` | `/wait`、`/show`、`/send`、`/stop`、`/archive`、`/resume`、`/restart` 由那台机器回答，见「多台机器」 / `/wait`, `/show`, `/send`, `/stop`, `/archive`, `/resume` and `/restart` are answered by that machine, see "Several machines" |
+| — | `sid=<node>/<sid>` | `/wait`、`/show`、`/send`、`/stop`、`/archive`、`/open`、`/resume`、`/restart` 由那台机器回答，见「多台机器」 / `/wait`, `/show`, `/send`, `/stop`, `/archive`, `/open`, `/resume` and `/restart` are answered by that machine, see "Several machines" |
 | GET | `/a2a/<target>/.well-known/agent-card.json` | 无鉴权，一个 ACP / CLI 目标的 Agent Card，见「A2A 入口」 / no auth, the Agent Card of one ACP or CLI target, see "A2A server" |
 | POST | `/a2a/<target>/` | 发给这个目标的 A2A 请求（JSON-RPC），见「A2A 入口」 / A2A calls to this target (JSON-RPC), see "A2A server" |
 
@@ -428,9 +429,9 @@ The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere i
 
 ## MCP 入口 / MCP endpoint (Streamable HTTP)
 
-**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。日常派活只需 4 个核心工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）。为与 HTTP 路由一一对应，端点同时暴露其余 13 个工具（共 17 个）：`send`、`stop`、`archive`、`resume`、`restart`、`sessions`、`pending`、`usage`、`earlier`、`find`、`tasks`、`inbox`、`health`。节点的目标和 `sid` 用法相同，`targets`、`sessions`、`pending` 的结果里也有 `nodes`。
+**中文。** `paihuo.py` 在 `http://127.0.0.1:8977/mcp`（也接受 `/mcp/`）提供原生 **MCP Streamable HTTP** 入口（JSON-RPC 2.0 over `POST /mcp`；`GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`），复用 `api-key.txt` 的 Bearer 鉴权与现有 HTTP 处理逻辑。日常派活只需 4 个核心工具：`targets`、`start`、`wait`、`show`（支持 `limit: 0` 与 `extract: "result"`）。为与 HTTP 路由一一对应，端点同时暴露其余 14 个工具（共 18 个）：`send`、`stop`、`archive`、`open`、`resume`、`restart`、`sessions`、`pending`、`usage`、`earlier`、`find`、`tasks`、`inbox`、`health`。节点的目标和 `sid` 用法相同，`targets`、`sessions`、`pending` 的结果里也有 `nodes`。
 
-**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic. The core dispatch loop uses 4 tools: `targets`, `start`, `wait`, and `show` (including `limit: 0` and `extract: "result"`). For 1:1 parity with HTTP routes, the endpoint also exposes 13 additional tools (17 total): `send`, `stop`, `archive`, `resume`, `restart`, `sessions`, `pending`, `usage`, `earlier`, `find`, `tasks`, `inbox`, and `health`. Targets and `sid`s of nodes work in the same way, and the results of `targets`, `sessions` and `pending` have `nodes` too.
+**English.** `paihuo.py` serves a native **MCP Streamable HTTP** endpoint at `http://127.0.0.1:8977/mcp` (and `/mcp/`), speaking JSON-RPC 2.0 over `POST /mcp` (`GET /mcp` returns `405`, `DELETE /mcp` returns `204`). It reuses the `api-key.txt` Bearer key and the HTTP route logic. The core dispatch loop uses 4 tools: `targets`, `start`, `wait`, and `show` (including `limit: 0` and `extract: "result"`). For 1:1 parity with HTTP routes, the endpoint also exposes 14 additional tools (18 total): `send`, `stop`, `archive`, `open`, `resume`, `restart`, `sessions`, `pending`, `usage`, `earlier`, `find`, `tasks`, `inbox`, and `health`. Targets and `sid`s of nodes work in the same way, and the results of `targets`, `sessions` and `pending` have `nodes` too.
 
 使用时要知道：
 
@@ -682,8 +683,8 @@ Messages with the same `contextId` belong to one conversation, and each message 
 
 - ACP agent 记得前面的内容。会话已经结束时（闲置 15 分钟、超时、被取消、让出名额、agent 进程已退出，或 paihuo 重启过），paihuo 会重新打开它，见「ACP 配置」；打开失败时返回错误 `-32603` 和原因，可以再发一次；一直失败时，可能是 agent 已经没有这段对话了，只是没有说清楚：换一个 `contextId`，或用 `/archive` 归档原来的会话。agent 不支持，或回答说没有这段对话时，paihuo 会另开一个，并在 `metadata.paihuo.note` 里说明它不记得之前的任务。
 - An ACP agent remembers what came before. If its session is over (idle for 15 minutes, timed out, canceled, its slot given up, the agent process gone, or paihuo restarted), paihuo opens it again, see "ACP config". If that fails, the answer is error `-32603` with the reason, and you can send the message again. If it keeps failing, the agent may no longer have the conversation without saying so clearly: use another `contextId`, or `/archive` the old session. If the agent cannot do it, or says that it does not have the conversation, paihuo starts a new one and says in `metadata.paihuo.note` that it does not remember the earlier tasks.
-- 写了 `resume` 的 CLI 目标也记得，闲置、被取消或 paihuo 重启之后都能接着说；不能接着说时（例如已归档），同样另开一个并加上说明。任务失败、原因是 `No conversation found` 之类的话时，是 agent 自己没有这段对话了，换一个 `contextId`。没有写的每次都重新开始，不记得前面的内容。
-- A CLI target with `resume` remembers too, also after a long pause, a canceled task or a restart of paihuo. If it cannot go on (the session is archived, for example), paihuo starts a new one with the same note. If a task fails with words like `No conversation found`, the agent itself no longer has the conversation: use another `contextId`. A CLI target without `resume` starts afresh each time and remembers nothing.
+- 写了 `resume` 的 CLI 目标也记得，闲置、被取消或 paihuo 重启之后都能接着说；不能接着说时（例如已归档，或已在应用里打开），同样另开一个并加上说明。任务失败、原因是 `No conversation found` 之类的话时，是 agent 自己没有这段对话了，换一个 `contextId`。没有写的每次都重新开始，不记得前面的内容。
+- A CLI target with `resume` remembers too, also after a long pause, a canceled task or a restart of paihuo. If it cannot go on (the session is archived or was opened in the app, for example), paihuo starts a new one with the same note. If a task fails with words like `No conversation found`, the agent itself no longer has the conversation: use another `contextId`. A CLI target without `resume` starts afresh each time and remembers nothing.
 - 同一段对话一次只能有一个任务；还在运行时发来的消息会被拒绝（`-32004`）。
 - A conversation has one task at a time. A message that comes while one is running is refused (`-32004`).
 
@@ -771,9 +772,9 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:dsh`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，`open` 让你在应用里接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:dsh`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:dsh`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, and `open` lets you go on in the app, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:dsh`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
 
 `cmd` 和 `args` 里的路径，规则同 ACP：带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.sh` 等结尾的值，相对于 `paihuo.py` 所在目录解析。带 `{prompt}` 的，和 `Bash(./test.sh)`、`Edit(src/**)` 这样的权限规则除外，它们原样传给命令。
 
@@ -826,10 +827,12 @@ A target with `resume` remembers the conversation. For every `/send`, paihuo sta
             "--disallowedTools", "Edit,Write,NotebookEdit,Bash,mcp__*",
             "{session}", "{prompt}"],
    "new": ["--session-id", "{id}"], "resume": ["--resume", "{id}"],
+   "open": ["claude", "--desktop", "--resume", "{id}"],
    "extract": "last-line"},
   {"name": "codex", "cmd": "codex",
    "args": ["exec", "--json", "--sandbox", "read-only", "{session}", "{prompt}"],
    "resume": ["resume", "{id}"], "session_id": "json-field:thread_id",
+   "open": ["open", "-b", "com.openai.codex", "codex://threads/{id}"],
    "extract": "json-field:item.text", "error": "json-field:error.message"}
 ]
 ```
@@ -841,13 +844,14 @@ A target with `resume` remembers the conversation. For every `/send`, paihuo sta
 | `new` | 第一轮的参数，可以不写 / the arguments for the first turn; may be left out |
 | `session_id` | `json-field:<path>`：输出里的哪个字段是编号。`new` 里有 `{id}` 时编号由 paihuo 生成，就不写它；没有时必须写 / `json-field:<path>`: the field of the output that has the id. If `new` has `{id}`, paihuo makes the id: then leave this out. Otherwise it is needed |
 | `error` | 可选，`json-field:<path>`：退出码不为 0 时，哪个字段是原因 / optional, `json-field:<path>`: the field that has the reason when the exit code is not 0 |
+| `open` | 可选，一条完整的命令，在应用里打开这段对话；`{id}` 要在第一项之后。只有第一项按 `cmd` 的规则解析路径，见下一节 / optional, a whole command that shows the conversation in the app, with `{id}` after the first item. Only the first item follows the rule for paths in `cmd`; see the next section |
 
-写得不对的一项会被跳过，不出现在 `/targets` 里。没有 `resume` 时，另外四个不起作用，会话不能 `/send`。
+写得不对的一项会被跳过，不出现在 `/targets` 里。没有 `resume` 时，另外五个不起作用，会话不能 `/send`。
 
-An entry that breaks these rules is skipped and does not appear in `/targets`. Without `resume` the other four mean nothing, and its sessions cannot `/send`.
+An entry that breaks these rules is skipped and does not appear in `/targets`. Without `resume` the other five mean nothing, and its sessions cannot `/send`.
 
-- 停止、超时、失败，或 paihuo 重启之后，都可以接着 `/send`。归档之后不行，第一轮的命令没能启动、或还没报出编号就结束的也不行，返回 410。
-- `/send` works after a stop, a timeout, a failure or a restart of paihuo. It is 410 after `/archive`, or if the command of the first turn could not start or ended before it said its id.
+- 停止、超时、失败，或 paihuo 重启之后，都可以接着 `/send`。归档或用 `/open` 打开之后不行，第一轮的命令没能启动、或还没报出编号就结束的也不行，返回 410。
+- `/send` works after a stop, a timeout, a failure or a restart of paihuo. It is 410 after `/archive` or `/open`, or if the command of the first turn could not start or ended before it said its id.
 - 编号由 paihuo 生成时（`claude`），paihuo 不知道 agent 有没有存下对话。第一轮很早就结束了（例如参数写错，或马上被停止），或者对话已经被 agent 删掉时，`/send` 照样返回 200，但这一轮会失败，原因是 agent 自己的话，例如 `No conversation found`。这时要重新 `/start`。Claude Code 默认在 30 天后删除对话，由它设置里的 `cleanupPeriodDays` 决定。
 - If paihuo makes the id (`claude`), it does not know whether the agent has stored the conversation. If the first turn ended very early (a wrong argument, or stopped at once), or the agent has deleted the conversation since, `/send` is still 200, but the turn fails with the agent's own words, such as `No conversation found`. Then use `/start` again. Claude Code deletes conversations after 30 days, unless `cleanupPeriodDays` in its settings says otherwise.
 - 每一轮都按现在的 `cli-targets.json` 运行，其余参数和第一轮相同。改了参数，下一轮就生效；目标删掉了或没有 `resume` 了，返回 400。目录也重新检查：不在了返回 400，不再允许返回 403。
@@ -860,6 +864,42 @@ An entry that breaks these rules is skipped and does not appear in `/targets`. W
 - A session runs one turn at a time; while one runs, the answer is 409. If paihuo crashes, the command it started may go on. Until that ends, `/send` is 409 as well. `/stop` cannot end it and is 409 too; `/archive` only hides the session and says so in `note`. Wait for the command, or end the process yourself.
 - 对话存在 agent 自己的目录里。`/archive` 和 `PAIHUO_KEEP_DAYS` 都不会删除它。
 - The conversation is stored by the agent, in its own folder. Neither `/archive` nor `PAIHUO_KEEP_DAYS` deletes it there.
+
+### 在应用里接着说 / Going on in the app
+
+有 `resume` 的目标可以再写一项 `open`：一条完整的命令，用来在 agent 自己的桌面应用里打开这段对话。示例里的 `claude` 和 `codex` 已经写好。活还是由 `cli:` 目标来做；做完一轮以后调用 `POST /open`，应用应该会到前台并显示这段对话，由你在那里接着说。`claude` 的命令和 `codex` 的链接照各自的文档写成，还没有用真实的应用试过。
+
+A target with `resume` may also have `open`: a whole command that shows the conversation in the desktop app of the agent. `claude` and `codex` in the example have it. The work is still done by the `cli:` target. After a turn, call `POST /open`: the app should come to the front with the conversation, and you go on there. The command for `claude` and the link for `codex` come from the documentation of the apps; they have not been tried with the real apps yet.
+
+旧的条目不会自动改。还没有 `resume` 的，先照下一节改，否则 `open` 不起作用，返回 400。给 `cli-targets.json` 里已经有 `resume` 的条目加上这一行，改完马上生效，之前的会话也能打开：
+
+Old entries are not changed. If an entry has no `resume` yet, change it as in the next section first; without that, `open` does nothing and the answer is 400. Add this line to an entry in `cli-targets.json` that has `resume`; it counts at once, also for the sessions you have:
+
+| 条目 / Entry | 加上这一行 / The line to add |
+| --- | --- |
+| `claude` | `"open": ["claude", "--desktop", "--resume", "{id}"]` |
+| `codex` (macOS) | `"open": ["open", "-b", "com.openai.codex", "codex://threads/{id}"]` |
+
+- 只在有人要求时才打开，paihuo 不会自己打开。还在跑时返回 409，归档后返回 410，目标没有 `open` 时返回 400。
+- It opens only when somebody asks for it, never by itself. While a turn runs it is 409, after `/archive` 410, and 400 if the target has no `open`.
+- 打开以后，对话归应用：`/send` 返回 410，因为 paihuo 看不到你在应用里做的事，而两个程序不能同时写同一段对话。这不能改回来，paihuo 重启之后也一样。`/show` 仍是 paihuo 跑的最后一轮。`/open` 可以再调用。
+- From then on the conversation belongs to the app: `/send` is 410, because paihuo cannot see what you do in the app, and two programs must not write to one conversation at the same time. This cannot be taken back, and it stays so after a restart of paihuo. `/show` keeps the last turn that paihuo ran. `/open` may be called again.
+- 在应用里，权限由应用决定，不再是 `args` 里写的只读。
+- In the app, the rights are those of the app, no longer the read-only ones in `args`.
+- `exit_code` 为 0 只表示命令成功，不表示应用已经显示出来。不为 0 时，原因在 `stderr`（命令什么都没说时，只写退出码），会话和调用之前一样，原来能 `/send` 的仍然能；命令没能启动时是 127。
+- `exit_code` 0 only says that the command worked, not that the app shows the conversation. With any other code, the reason is in `stderr` (only the exit code, if the command said nothing), and the session is as it was before: if `/send` worked, it still does. 127 means that the command could not start.
+- 命令 20 秒还没结束时，paihuo 结束它并返回 504，`stderr` 里是命令说过的话，它可能在等人回答。这时应用可能已经打开了对话，所以 `/send` 也返回 410。paihuo 停止时，还在运行的命令最多再等 2 秒，然后同样被结束。
+- If the command has not ended after 20 seconds, paihuo ends it, and the answer is 504. `stderr` has what the command said: it may have waited for an answer. The app may have the conversation by then, so `/send` is 410 as well. When paihuo stops, a command that still runs gets 2 more seconds, then paihuo ends it in the same way.
+- 按文档，`claude` 要用 Claude 订阅登录，Claude Code 不低于 2.1.285；在 Linux 上不低于 2.1.335，还要有图形桌面，通过 SSH 或在 Docker 里不行。`codex` 打开的是 ChatGPT 应用；有用户说，离开这段对话后，它可能不在侧栏里，这时可以再调用一次 `/open`。
+- According to its documentation, `claude` needs a sign-in with a Claude subscription and Claude Code 2.1.285 or later; on Linux 2.1.335 or later and a graphical desktop, and it does not work over SSH or in Docker. `codex` opens the ChatGPT app; users say that the conversation may be missing in the sidebar after you leave it. Then you can call `/open` again.
+- 示例里 `codex` 的命令只用于 macOS。在别的系统上它打不开应用，没有 `open` 这个命令时 `exit_code` 是 127：换成那里能打开 `codex://` 链接的命令，或者删掉这一行。
+- The `codex` command in the example is for macOS only. On other systems it cannot open the app, and `exit_code` is 127 if there is no command called `open`: write one that opens `codex://` links there, or remove the line.
+- 自己写的命令要马上结束，不能就是应用本身，也不能等应用退出：20 秒后，paihuo 会结束它和它启动的一切。用 systemd 时，它直接启动的应用，可能会在 paihuo 重启时一起结束。
+- A command of your own has to end at once. It must not be the app itself or wait for the app to quit: after 20 seconds, paihuo ends the command and all that it started. With systemd, an app that the command starts directly may also end when paihuo restarts.
+- 命令在会话的目录里运行，标准输入、标准输出和标准错误都是终端。命令结束后还在运行的程序，例如应用，paihuo 不等，也不结束。只有没打开应用时，命令才可以用 0 以外的退出码结束：不然 `/send` 仍然能用，两个程序就可能同时写同一段对话。
+- The command runs in the folder of the session, with a terminal as stdin, stdout and stderr. A program that still runs when the command has ended, such as the app, is neither waited for nor ended. The command may end with a code other than 0 only if it has not opened the app: otherwise `/send` still works, and two programs may write to one conversation at the same time.
+- 会话在别的机器上时，应用在那台机器的屏幕上打开。A2A 入口没有这个操作。
+- If the session is on another machine, the app opens on the screen of that machine. The A2A server does not offer this.
 
 ### 给旧条目加上记忆 / Give an old entry memory
 
@@ -1280,6 +1320,7 @@ Errors of the node, such as 400, 403, 404, 409 and 429, are passed on with `node
 | 502 | `invalid answer from node` | 回答不是 JSON、超过 5 MB 或 50 万个值，或是跳转（paihuo 不跟随跳转），或者状态码不是 200、4xx、5xx。`/start` 和 `/send` 的任务也可能已经在运行 / the answer is not JSON, larger than 5 MB or 500,000 values, or a redirect, which paihuo does not follow; or the status is not 200, 4xx or 5xx. After `/start` and `/send` the task may be running as well |
 | 504 | `no answer from node` | 请求已经发出，但没有收到回答。`/start` 和 `/send` 不会重发：任务可能已经在运行，先看 `/sessions` / the request went out, but no answer came. `/start` and `/send` are not repeated: the task may be running, so look at `/sessions` first |
 | 410 | `node is gone` | 会话所在的节点已经不在 `nodes.json` 里 / the node of the session is no longer in `nodes.json` |
+| 404 | `node has no /open: update paihuo there` | 节点上的 paihuo 太旧，还没有 `/open` / the paihuo on the node is too old and does not have `/open` |
 | 400 | `no second hop` | 请求来自另一个 paihuo，却又要转给别的节点 / the request came from another paihuo and names yet another node |
 
 ### 它不做什么 / What it does not do
@@ -1381,9 +1422,9 @@ The smoke test starts two real copies of `paihuo.py` and sends four tasks to `ex
 python3 tests/smoke.py
 ```
 
-检查一份正在运行的 paihuo 是否符合 [SPEC.md](SPEC.md)，用别的语言写的实现也行：只要地址和密钥文件。它默认不派任何任务；加上 `--target <目标>`，那个目标会收到最多六条短消息（服务没守规则时可能更多），要选一个不会造成影响的；再加上 `--queue`，会同时多发五条，看名额不够时排不排队。每行写明对应的章节、应该怎样、实际怎样；`--json` 只输出一行 JSON。
+检查一份正在运行的 paihuo 是否符合 [SPEC.md](SPEC.md)，用别的语言写的实现也行：只要地址和密钥文件。它默认不派任何任务；加上 `--target <目标>`，那个目标会收到最多七条短消息（服务没守规则时可能更多），要选一个不会造成影响的；再加上 `--queue`，会同时多发五条，看名额不够时排不排队。每行写明对应的章节、应该怎样、实际怎样；`--json` 只输出一行 JSON。
 
-Check a running paihuo against [SPEC.md](SPEC.md), or an implementation in another language: this needs only its address and a key file. By default it starts no task. With `--target <target>`, that target gets up to six short messages (more only if the server breaks a rule), so name one that can do no harm; `--queue` sends it five more at the same time, to see whether they wait for a free slot. Each line names the section, what was expected and what came; `--json` prints one line of JSON instead.
+Check a running paihuo against [SPEC.md](SPEC.md), or an implementation in another language: this needs only its address and a key file. By default it starts no task. With `--target <target>`, that target gets up to seven short messages (more only if the server breaks a rule), so name one that can do no harm; `--queue` sends it five more at the same time, to see whether they wait for a free slot. Each line names the section, what was expected and what came; `--json` prints one line of JSON instead.
 
 ```bash
 python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt

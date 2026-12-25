@@ -91,6 +91,14 @@ paihuo '/show?sid=<sid>&extract=result'
 | 中途停下 | `paihuo /stop -d '{"sid": "<sid>"}'`。`acp:`、`cli:` 和插件会话的回答里有 `note` 时，对话还在，可以接着说；没有就要重新派 |
 | 彻底结束，并从列表里去掉 | `paihuo /archive -d '{"sid": "<sid>"}'`。之后不能再接着说，日志还在。只归档自己派的，或用户点名的 |
 
+用户想在 agent 自己的桌面应用里接着说时，用 `/open`，写法同 `/stop`；没有要求就不要用。应用应该会在做这个活的电脑上到前台来，有没有显示出这段对话，请用户看一眼。之后对话归应用，`/send` 返回 410：请用户在应用里接着说，不要重新派。
+
+`/open` 没有成功时：
+
+- 200，但 `exit_code` 不是 0：没有打开。把 `stderr` 里的原因告诉用户；会话和之前一样，原来能 `/send` 的仍然能
+- 504 `timeout`：可能已经打开了，请用户看一眼；`stderr` 里有命令说过的话，它可能在等人回答，也告诉用户。`/send` 返回 410
+- 400 `cli target has no open`：请用户按 README 的「在应用里接着说」给配置加一行
+
 ## 出错时
 
 | 返回 | 意思 | 怎么办 |
@@ -118,4 +126,4 @@ paihuo '/show?sid=<sid>&extract=result'
 
 - 地址 `http://127.0.0.1:8977`，路径和参数同上
 - 请求头 `Authorization: Bearer <密钥>`。请用户把密钥填进你的密钥设置，不要让用户发到聊天里
-- `/start`、`/send`、`/stop`、`/archive` 用 POST，正文是 JSON；其他用 GET
+- `/start`、`/send`、`/stop`、`/archive`、`/open` 用 POST，正文是 JSON；其他用 GET

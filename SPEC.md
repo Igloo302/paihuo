@@ -38,10 +38,10 @@ The minimal dispatch loop uses four primitives, exposed over both HTTP and MCP (
 | `wait` | `GET /wait?sid=...`, `?sids=...` or `?run=...` | `wait` | Yes | Block until the turns are over, or until the timeout |
 | `show` | `GET /show?sid=...` | `show` | Yes | Fetch the conclusion line (`extract=result`) or paged output |
 
-For 1:1 parity with HTTP routes, the MCP server exposes 13 additional management/bridge tools (17 total). Each has a route of the same name and takes the same fields (`?` = optional):
+For 1:1 parity with HTTP routes, the MCP server exposes 14 additional management/bridge tools (18 total). Each has a route of the same name and takes the same fields (`?` = optional):
 
 - `GET`, with the fields in the query: `sessions`, `pending`, `health`; from Vibe Island only: `usage`, `earlier` (`limit?`), `find` (`q`, `timeout?`), `tasks` (`pending?`), `inbox` (`limit?`).
-- `POST`, with the fields in a JSON body: `send` (`sid`, `text`, and for Vibe Island sessions `steer?`), `stop`, `archive` (`sid`); for Vibe Island sessions only: `resume`, `restart` (`sid`).
+- `POST`, with the fields in a JSON body: `send` (`sid`, `text`, and for Vibe Island sessions `steer?`), `stop`, `archive` (`sid`); for CLI sessions only: `open` (`sid`); for Vibe Island sessions only: `resume`, `restart` (`sid`).
 
 Tools for `GET` routes MUST have `readOnlyHint: true`, the others `readOnlyHint: false` and `destructiveHint: true`.
 
@@ -52,7 +52,7 @@ Tools for `GET` routes MUST have `readOnlyHint: true`, the others `readOnlyHint:
 - **Characters** are Unicode code points in all limits, not bytes or UTF-16 units.
 - **`sid`:** Its first characters MUST do as well if they are at least `6`, without `<node>/`, and fit exactly one session, archived ones included. If they fit none it is `404`, if several `409`. Answers have the full `sid`; only with `sids`, the row of a session of a peer or of Vibe Island has what was asked for. For Vibe Island only `wait` does this, with `404` in both cases; else its CLI decides.
 
-**Form of an answer.** Over HTTP, `/targets`, `/sessions`, `/pending` and `/show` (without `extract`) answer `{"exit_code", "stdout", "stderr", ...}`, where `stdout` MUST hold a JSON object as text. `exit_code` is that of the router or of the Vibe Island CLI, never that of the agent (`process_exit_code`). `/send`, `/stop` and `/archive` answer in the same form, with an empty `stdout` unless the session is one of Vibe Island; next to it `/send` has the `sid`, and the other two may have a `note` (Section 6). What the Vibe Island CLI answers is passed on with `200` even if the command failed (but for `/wait` and timeouts, see Section 7): a client MUST look at `exit_code` too, and finds the reason in `stderr`.
+**Form of an answer.** Over HTTP, `/targets`, `/sessions`, `/pending` and `/show` (without `extract`) answer `{"exit_code", "stdout", "stderr", ...}`, where `stdout` MUST hold a JSON object as text. `exit_code` is that of the router or of the Vibe Island CLI, never that of the agent (`process_exit_code`). `/send`, `/stop`, `/archive` and `/open` answer in the same form, with an empty `stdout` unless the session is one of Vibe Island; next to it `/send` has the `sid`, and `/stop` and `/archive` may have a `note`. For `/open`, `exit_code` is that of the command it runs (Section 6). What the Vibe Island CLI answers is passed on with `200` even if the command failed (but for `/wait` and timeouts, see Section 7): a client MUST look at `exit_code` too, and finds the reason in `stderr`.
 
 For `/sessions` and `/pending`, `stdout` holds `{"sessions": [{"sid", "activity", "attention", "result", "preview": {"user"}, "target", "mine", "duration_sec", "process_exit_code", ...}]}`. `preview` MUST hold nothing but `user`. `attention` is empty or `null` if no action is needed; `/pending` has only the rows where it is not. `mine` says whether this router started the session. The newest session comes first; those of peers follow after all others, and have `node` and `run` too.
 
@@ -155,7 +155,7 @@ Key response fields:
 - `counts`: `{"total", "ok", "failed", "timed_out", "running", "queued"}`: how many rows there are, and how many with each `status`.
 - `summary`: The same as text for a reader, made by fixed rules: first `<ok>/<total> ok`, with `, <number> <status>` for each other status that occurs, in the order of `counts`, then a line `- [<status>] <name>: <result>` for each row. `<name>` is `<id> (<target>)` in a batch, else `<target> (<sid>)`, or only the `sid` if the target is not known. `<result>` is cut at 200 characters; if it is empty, the `error`, the `attention` or a remark is in its place. The whole has at most 4000 characters, and its last line tells how many rows are missing if they do not all fit.
 
-In the response for a batch, `max_concurrent` and, in every row, `id`, `target`, `status` and `result` are always there; `summary=false` leaves out only `counts` and `summary`. `sid` is `null` if no session was started; if one was, the row also has `ignored`, as in Section 2.2. A row does not change any more once its task is over, not even after another `/send`: ask for a later turn with `sid` or `sids`.
+In the response for a batch, `max_concurrent` and, in every row, `id`, `target`, `status` and `result` are always there; `summary=false` leaves out only `counts` and `summary`. `sid` is `null` if no session was started; if one was, the row also has `ignored`, as in Section 2.2. A row does not change any more once its task is over, not even after another `/send` or an `/open`: ask for a later turn with `sid` or `sids`.
 
 With `sids`, with `summary` and in a batch, trouble with one session MUST NOT hide the others: the answer is `200`, and the row tells of it. With `sids` and for the `run` of single tasks:
 
@@ -253,9 +253,14 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 - **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`, optionally `session/resume` or `session/load`). A plugin with `files: true` can hand back files as `resource_link`. Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
 - **ACP targets and plugins after the end of a session:** A session that has been idle for some time (reference: 15 minutes) ends by itself: its `waiting_for_input` becomes `done`. An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability, or if the agent has lost the conversation, the answer is `410`. After a `502` `/send` can be tried again.
 - **CLI targets after the end of a turn:** With `resume` in its config, a target accepts `/send`, which runs the command again in the same conversation. Without it, `/send` is always `400`.
+- **Going on in the app of the agent (`/open`):** With `resume` and `open` in its config, a CLI target accepts `/open` while no turn runs. The router then runs the command in `open`, on the machine of the session: it shows the conversation in the desktop app of the agent. The router never does this by itself.
+  - The command runs in the folder of the session, with a terminal as its stdin, stdout and stderr: it may refuse to work without one. A program that still runs when the command has ended, such as the app, is neither waited for nor ended, and can write to that terminal as long as the router runs.
+  - From then on the conversation belongs to the app, because the router does not see what happens there: `/send` MUST be `410`, also after a restart, and `/stop` has no `note`. `/wait` and `/show` keep the last turn, and `/open` can be called again.
+  - `exit_code` `0` says only that the command worked. With any other one (`127` if it cannot start), `stderr` has the reason, or names the code if the command said nothing, and the session is as it was before. If the command takes too long (reference: 20 seconds), the router ends it and answers `504`; the app may have the conversation by then, so `/send` is `410`. The same goes for a command that still runs a moment after the router was told to stop (reference: 2 seconds).
+  - Refusals, in which case nothing is opened: `400` for a session of any other kind and for a target without `open`, `409` during a turn, and `410` for an archived session and one without a conversation. While the command runs, `/send` and another `/open` are `409`. For a peer without this route it is `404` with `node has no /open: update paihuo there`.
 - **End of a session:** `/stop` ends the turn and returns a `note` when the conversation stays. `/archive` ends it for good: the session leaves `/sessions`, `/send` is refused, and `/show` still works. Its `note` says that a command from before a restart could not be ended.
 - **A2A Server (`/a2a/<target>/`):** Exposes ACP and CLI targets over A2A 1.0 (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`) and 0.3 (`message/send`, `tasks/get`, `tasks/cancel`). There is no streaming and no push.
-  - `SendMessage` answers when the task is over, unless the configuration has `returnImmediately: true` (0.3: `blocking: false`). The `sid` is in `metadata.paihuo.sid`. The same `contextId` continues the conversation.
+  - `SendMessage` answers when the task is over, unless the configuration has `returnImmediately: true` (0.3: `blocking: false`). The `sid` is in `metadata.paihuo.sid`. The same `contextId` continues the conversation. If its session cannot go on, as after `/archive` or `/open`, a new one MUST start, and `metadata.paihuo.note` says so.
   - Errors are JSON-RPC errors with HTTP `200`; only `401`, `404` and `413` are HTTP errors.
 - **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S), with an optional Bearer token loaded from `token_file` or `token_env` (never inline). Other machines need HTTPS unless `allow_http` is set.
 
@@ -275,19 +280,19 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 
 | Status | Meaning |
 | --- | --- |
-| `400` | Unknown target (see Section 2.2), invalid parameters, relative/missing `folder`, unsupported `/send`, or `no second hop` |
+| `400` | Unknown target (see Section 2.2), invalid parameters, relative/missing `folder`, unsupported `/send` or `/open`, or `no second hop` |
 | `401` | Missing or invalid Bearer key |
 | `403` | Disallowed `folder`, or rejected `Origin` header on `/mcp` |
-| `404` | Unknown path, `run`, or `sid`, or the wrong method (`GET /start`). Only a `sid` that begins like one of the router's own (`acp-`, `cli-`, `a2a-`, or as in Section 6.1) is surely `404`; any other is looked up in Vibe Island |
+| `404` | Unknown path, `run`, or `sid`, or the wrong method (`GET /start`). Only a `sid` that begins like one of the router's own (`acp-`, `cli-`, `a2a-`, or as in Section 6.1) is surely `404`; any other is looked up in Vibe Island, but for `/open`, where it is `400` |
 | `405` | `GET /mcp`, `DELETE` on any other path, and `PUT` and `PATCH` on all |
-| `409` | Turn already in progress, a command or agent from before a restart still running, a session stopped while it was being reopened, a shortened `sid` that fits more than one session, or a new batch with a `run` that was used before |
-| `410` | Session that is archived or cannot go on, removed ACP, plugin, or A2A target, or removed node |
+| `409` | Turn or `/open` already in progress, a command or agent from before a restart still running, a session stopped while it was being reopened, a shortened `sid` that fits more than one session, or a new batch with a `run` that was used before |
+| `410` | Session that is archived, was opened in the app of its agent, or cannot go on, removed ACP, plugin, or A2A target, or removed node |
 | `413` | Body too large, on `/mcp` and `/a2a/` |
 | `429` | Concurrency limit reached. `error` MUST contain `concurrency limit`: over MCP, nothing else tells. By default `4` live ACP and plugin sessions together, `4` CLI turns, `4` A2A turns, `1` for each bridge of Section 6.1, and `16` batches that are not over. An idle ACP session counts until `/stop` or its idle limit (Section 6), unless its last turn failed, it can be reopened, or it was started in a batch or over A2A |
 | `500` | Unexpected error in the router |
 | `502` | Start or reopening failed, Vibe Island failed during a wait (Section 2.3), or peer unreachable/invalid response |
 | `503` | The router is stopping, or a bridge has a fault (Section 6.1) |
-| `504` | Upstream timeout (Island 60s or peer node 90s; `/wait` on a peer, shortly after its own timeout) |
+| `504` | Upstream timeout (Island 60s or peer node 90s; `/wait` on a peer, shortly after its own timeout), or the command of `/open` took too long |
 
 ---
 
@@ -300,8 +305,8 @@ python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
 ```
 
 - Every line names a check, its section here, what was expected, and what came. `--json` prints all of it as one line of JSON.
-- By default no task is started. `--target <id>` adds the checks of `start` with one task and with a batch, `wait`, `show`, `send`, `stop`, `archive` and A2A: that target gets up to six short messages, more only if the server breaks a rule, in sessions that are archived at the end. Name one that can do no harm, such as `acp:mock` with [examples/mock_acp.py](examples/mock_acp.py).
+- By default no task is started. `--target <id>` adds the checks of `start` with one task and with a batch, `wait`, `show`, `send`, `stop`, `archive`, `open` (only that it is refused, so no app opens) and A2A: that target gets up to seven short messages, more only if the server breaks a rule, in sessions that are archived at the end. Name one that can do no harm, such as `acp:mock` with [examples/mock_acp.py](examples/mock_acp.py).
 - `--queue` sends that target five more messages at the same time, to see whether a batch waits for a free slot.
 - A check that needs something the server does not have, such as a peer, is reported as skipped, with the reason.
 - Exit code: `0` if no check failed, `1` if one did, `2` for wrong usage or if no paihuo answers, or it stops answering (it gets the key only after a right answer to `GET /health`), `3` if none failed but the target did not take its first task or did not finish it within `--wait` seconds. The last line, or `error` with `--json`, then says why.
-- It cannot see what does not show from outside: how high the limits of Section 7 are, long timeouts, restarts, faults of bridges, the messages to plugins and other agents (so not whether `report` arrives), and an unused field that is missing in `ignored`. It does not look at the order of `/sessions`, at a short `sid` that fits several sessions, or at a peer that fails during a batch. Some rules show only with a fitting target and are skipped otherwise: a turn of some seconds for `/stop`, `max_concurrent` and the timeout of a task, an answer that changes for `/send`, two `RESULT:` lines for the last one. How a long conclusion and a `FAIL` come into a row shows with a target that repeats its task, such as a `cli:` target with `/bin/echo`.
+- It cannot see what does not show from outside: how high the limits of Section 7 are, long timeouts, restarts, faults of bridges, the messages to plugins and other agents (so not whether `report` arrives), an `/open` that works, and an unused field that is missing in `ignored`. It does not look at the order of `/sessions`, at a short `sid` that fits several sessions, or at a peer that fails during a batch. Some rules show only with a fitting target and are skipped otherwise: a turn of some seconds for `/stop`, `max_concurrent` and the timeout of a task, an answer that changes for `/send`, two `RESULT:` lines for the last one. How a long conclusion and a `FAIL` come into a row shows with a target that repeats its task, such as a `cli:` target with `/bin/echo`.

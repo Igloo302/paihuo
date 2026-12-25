@@ -64,6 +64,12 @@ class ExampleConfigTest(ServerCase):
         self.assertTrue(all("resume" in target for target in targets))
         with open(os.path.join(ROOT, "cli-targets.example.json")) as fh:
             self.assertEqual(config, json.load(fh)[:2])
+        self.assertIn("codex://threads/{id}", targets[1]["open"])
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        for item in config:  # Once in the entry, once as the line for an old entry.
+            line = '"open": ' + json.dumps(item["open"])
+            self.assertEqual(readme.count(line), 2, line)
 
     def test_the_acp_entries_of_the_readme_are_usable(self):
         self.readme_config("## 不用 Vibe Island", self.mod.ACP_TARGETS_PATH)
