@@ -2427,12 +2427,23 @@ def reap_acp_idle():
             client.retire()
 
 
+def reap_gemini_idle():
+    if gemini_web is None or not callable(getattr(gemini_web, "reap_idle", None)):
+        return
+    with GEMINI_LIVE_LOCK:
+        busy = bool(GEMINI_LIVE)
+    if busy:
+        return
+    gemini_web.reap_idle(busy=False)
+
+
 def acp_reaper_loop(keep_days):
     cleaned = time.monotonic()
     while True:
         time.sleep(REAP_EVERY_SEC)
         try:
             reap_acp_idle()
+            reap_gemini_idle()
             record_ends()
             if keep_days and time.monotonic() - cleaned >= CLEANUP_EVERY_SEC:
                 cleaned = time.monotonic()
@@ -3111,6 +3122,19 @@ def archive_local(sid):
     stop_doubao_job(real)
     remote_stop(real)
     entry = update_registry_session(real, {"archived": True, "expired": True})
+    if (
+        entry
+        and entry.get("kind") == "gemini"
+        and gemini_web is not None
+        and callable(getattr(gemini_web, "close_tab", None))
+        and (entry.get("target_id") or entry.get("tab_url"))
+    ):
+        try:
+            gemini_web.close_tab(
+                target_id=entry.get("target_id"), tab_url=entry.get("tab_url")
+            )
+        except Exception:
+            pass
     payload = {"exit_code": 0, "stdout": "", "stderr": ""}
     if acp_runs_on(real, entry) or (not ended and cli_runs_on(real, entry)):
         payload["note"] = RUNS_ON
@@ -4002,7 +4026,7 @@ def probe_experimental_target(kind, module=_UNSET):
 
 
 def _experimental_row(spec):
-    return {
+    row = {
         "id": spec["target"],
         "label": spec["label"],
         "agent": spec["kind"],
@@ -4010,6 +4034,14 @@ def _experimental_row(spec):
         "folder": None,
         "tier": spec["tier"],
     }
+    if spec["kind"] == "gemini" and gemini_web is not None:
+        models = getattr(gemini_web, "GEMINI_MODELS", None)
+        efforts = getattr(gemini_web, "GEMINI_EFFORTS", None)
+        if models:
+            row["models"] = [dict(item) for item in models]
+        if efforts:
+            row["efforts"] = [dict(item) for item in efforts]
+    return row
 
 
 def collect_experimental_targets():
@@ -4335,17 +4367,23 @@ def gemini_image_dir(sid):
     return os.path.join(LOGS_DIR, "images", sid)
 
 
-def _gemini_run_turn_accepts_image_dir(fn):
+def _gemini_run_turn_accepts(fn, name):
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         return False
-    return "image_dir" in params or any(
+    return name in params or any(
         p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
     )
 
 
-def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
+def _gemini_run_turn_accepts_image_dir(fn):
+    return _gemini_run_turn_accepts(fn, "image_dir")
+
+
+def run_gemini_job(
+    sid, prompt, target_id=None, tab_url=None, create_new=True, model=None, effort=None
+):
     with GEMINI_LIVE_LOCK:
         job = GEMINI_LIVE[sid]
     began = job["began"]
@@ -4377,6 +4415,10 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
             }
             if _gemini_run_turn_accepts_image_dir(gemini_web.run_turn):
                 turn_kwargs["image_dir"] = gemini_image_dir(sid)
+            if model and _gemini_run_turn_accepts(gemini_web.run_turn, "model"):
+                turn_kwargs["model"] = model
+            if effort and _gemini_run_turn_accepts(gemini_web.run_turn, "effort"):
+                turn_kwargs["effort"] = effort
             result = gemini_web.run_turn(prompt, **turn_kwargs)
         except (Exception, SystemExit) as exc:
             error = exc
@@ -4405,6 +4447,10 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
                     extra_fields["target_id"] = result["target_id"]
                 if result.get("url"):
                     extra_fields["tab_url"] = result["url"]
+                if result.get("selected_model"):
+                    extra_fields["model"] = result["selected_model"]
+                if result.get("selected_effort"):
+                    extra_fields["effort"] = result["selected_effort"]
                 raw_files_in = result.get("files")
                 raw_files = (
                     [p for p in raw_files_in if isinstance(p, str) and p]
@@ -4450,7 +4496,7 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
         job["done"].set()
 
 
-def start_gemini_session(text, run):
+def start_gemini_session(text, run, model=None, effort=None):
     problem = bridge_problem(gemini_web, "gemini")
     if problem:
         return problem
@@ -4467,6 +4513,10 @@ def start_gemini_session(text, run):
         "preview": text[:80],
         "expired": False,
     }
+    if model:
+        extra["model"] = model
+    if effort:
+        extra["effort"] = effort
     try:
         record_dispatch(sid, GEMINI_TARGET, run, extra=extra)
     except Exception:
@@ -4474,7 +4524,9 @@ def start_gemini_session(text, run):
             GEMINI_LIVE.pop(sid, None)
         raise
     worker = threading.Thread(
-        target=run_gemini_job, args=(sid, text, None, None, True), daemon=True
+        target=run_gemini_job,
+        args=(sid, text, None, None, True, model, effort),
+        daemon=True,
     )
     worker.start()
     payload = {
@@ -4488,7 +4540,7 @@ def start_gemini_session(text, run):
     return 200, payload
 
 
-def gemini_send(sid, text):
+def gemini_send(sid, text, model=None, effort=None):
     real = resolve_gemini_sid(sid)
     if real is None:
         return None
@@ -4512,7 +4564,9 @@ def gemini_send(sid, text):
         return refusal
     target_id, tab_url = entry.get("target_id"), entry.get("tab_url")
     worker = threading.Thread(
-        target=run_gemini_job, args=(real, text, target_id, tab_url, False), daemon=True
+        target=run_gemini_job,
+        args=(real, text, target_id, tab_url, False, model, effort),
+        daemon=True,
     )
     worker.start()
     return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
@@ -4948,6 +5002,14 @@ MCP_TOOLS = [
                     "type": "boolean",
                     "description": "Vibe Island sessions only: passed on to Island as --steer.",
                 },
+                "model": {
+                    "type": "string",
+                    "description": "Optional model override for targets that support switching on send (e.g. gemini:web).",
+                },
+                "effort": {
+                    "type": "string",
+                    "description": "Optional thinking level override for targets that support switching on send (e.g. gemini:web).",
+                },
             },
             "required": ["sid", "text"],
             "additionalProperties": False,
@@ -5282,9 +5344,14 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
         report, run, folder = task_options(body)
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    if report:
-        text = add_report_suffix(text)
     target = target.strip()
+    if report and not (
+        target == GEMINI_TARGET
+        and gemini_web is not None
+        and callable(getattr(gemini_web, "is_image_prompt", None))
+        and gemini_web.is_image_prompt(text)
+    ):
+        text = add_report_suffix(text)
     model = body.get("model")
     effort = body.get("effort")
     if model is not None:
@@ -5312,8 +5379,8 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
     if target == GEMINI_TARGET or target.startswith("gemini:"):
         if target != GEMINI_TARGET:
             return 400, {"error": "unknown gemini target"}
-        status, payload = start_gemini_session(text, run)
-        return status, name_ignored(payload, body, ("folder", "model", "effort"))
+        status, payload = start_gemini_session(text, run, model=model, effort=effort)
+        return status, name_ignored(payload, body, ("folder",))
     if target == DOUBAO_TARGET or target.startswith("doubao:"):
         if target != DOUBAO_TARGET:
             return 400, {"error": "unknown doubao target"}
@@ -6687,13 +6754,22 @@ def exec_send(body, hop=False):
         return 400, {"error": "sid required"}
     if not isinstance(text, str) or text == "":
         return 400, {"error": "text required"}
+    model = body.get("model")
+    effort = body.get("effort")
+    if model is not None and (not isinstance(model, str) or not model):
+        return 400, {"error": "model must be a string"}
+    if effort is not None and (not isinstance(effort, str) or not effort):
+        return 400, {"error": "effort must be a string"}
     sid = sid.strip()
-    fields = {key: body[key] for key in ("text", "steer") if key in body}
+    fields = {key: body[key] for key in ("text", "steer", "model", "effort") if key in body}
     answer = post_to_node("/send", sid, hop, fields, NODE_MAY_RUN)
     if answer:
         return answer
     for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send, doubao_send):
-        reply = send(sid, text)
+        if send is gemini_send:
+            reply = send(sid, text, model=model, effort=effort)
+        else:
+            reply = send(sid, text)
         if reply is not None:
             return reply
     # Not before: the clean-up may just have removed the session.

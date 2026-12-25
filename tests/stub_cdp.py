@@ -57,6 +57,8 @@ class StubDevTools(object):
         self.io_chunk_size = 0  # if > 0, cap each IO.read chunk
         self.eval_images = {}  # url -> dict returned by in-page fetch/canvas script
         self.fragment_size = 0  # if > 0, split WS frames into fragments with a ping
+        self.ui_download_bytes = None  # bytes written when Download menuitem is clicked
+        self.download_path = ""
         self.next_stream = 0
         self.doubao_signed_in = True
         self.doubao_cloud_ok = True
@@ -206,8 +208,18 @@ class StubDevTools(object):
             return {"targetInfos": rows}
         if method == "Target.createTarget":
             return {"targetId": self.open_tab(params["url"]).id}
+        if method == "Target.closeTarget":
+            tid = params.get("targetId")
+            self.pages.pop(tid, None)
+            self.log.append(("CLOSE", tid or "", ""))
+            return {"success": True}
         if method == "Target.attachToTarget":
             return {"sessionId": params["targetId"]}
+        if method == "Emulation.setFocusEmulationEnabled":
+            return {}
+        if method in ("Browser.setDownloadBehavior", "Page.setDownloadBehavior"):
+            self.download_path = params.get("downloadPath") or ""
+            return {}
         if method == "Page.getResourceTree":
             return {"frameTree": {"frame": {"id": "frame-main"}, "childFrames": []}}
         if method == "Page.getResourceContent":
@@ -259,6 +271,7 @@ class StubDevTools(object):
             self.closed_streams.append(handle)
             return {}
         if method == "Browser.close":
+            self.log.append(("BROWSER_CLOSE", "", ""))
             return {}
         page = self.pages.get(where)
         if page is None:
@@ -358,6 +371,12 @@ class GeminiTab(Page):
         self.url = GEMINI_START if bare else url  # Gemini goes there itself.
         self.draft = ""
         self.polls = 0  # since the first earlier message has shown up
+        self.mode = "Neon"
+        self.effort = "Low"
+        self.locked_models = {"carbon"}
+        self.no_thinking_models = {"auto"}
+        self.menu_open = False
+        self.sub_open = False
 
     def row(self):
         return {"type": "page", "url": self.url}
@@ -372,15 +391,26 @@ class GeminiTab(Page):
                 self.end(self.text)
             self.url = url
 
+    def _submit(self):
+        if self.stub.sends and self.draft:
+            prompt, self.draft = self.draft, ""
+            if self.url == GEMINI_START:
+                self.url += "/chat-" + self.id
+            self.begin(self.id, prompt)
+
     def input(self, what, params):
         if what == "insertText":
             self.type(params["text"])
+        elif what == "dispatchKeyEvent" and params.get("type") == "keyDown":
+            key = params.get("key")
+            if key == "Enter":
+                self._submit()
+            elif key == "Escape":
+                self.menu_open = False
+                self.sub_open = False
         elif what == "dispatchMouseEvent" and params["type"] == "mouseReleased":
-            if params["x"] == SEND_BUTTON["x"] and self.stub.sends and self.draft:
-                prompt, self.draft = self.draft, ""
-                if self.url == GEMINI_START:
-                    self.url += "/chat-" + self.id
-                self.begin(self.id, prompt)
+            if params["x"] == SEND_BUTTON["x"]:
+                self._submit()
 
     def type(self, text):
         self.stub.log.append(("TYPE", self.id, text))
@@ -398,6 +428,88 @@ class GeminiTab(Page):
         if 'state: "loading"' in script:
             state = "ready" if self.ready() else "loading"
             return {"state": state, "href": self.url}
+        if "labelRe = /^(Acknowledge|" in script:
+            return None
+        if script.startswith('!!document.querySelector(\'button[data-test-id="bard-mode-menu-button"]'):
+            return True
+        if 'bard-mode-menu-button' in script and "btn.click();" in script:
+            self.menu_open = True
+            self.sub_open = False
+            return True
+        if "hasThinking:" in script:
+            rows = [
+                ("Auto", "Auto\nAdapts to your needs", "bard-mode-option-auto"),
+                ("Helium", "Everyday help\nHelium", "bard-mode-option-helium"),
+                ("Neon", "Deeper analysis\nNeon", "bard-mode-option-neon"),
+                ("Carbon", "Code & complex work\nCarbon", "bard-mode-option-upsell_MODE_CATEGORY_ULTRA"),
+            ]
+            models = [
+                {
+                    "idx": idx,
+                    "text": label,
+                    "checked": self.mode.lower() == name.lower(),
+                    "disabled": False,
+                    "testid": testid,
+                    "locked": name.lower() in self.locked_models,
+                }
+                for idx, (name, label, testid) in enumerate(rows)
+            ]
+            return {
+                "open": self.menu_open,
+                "btnText": self.mode,
+                "models": models,
+                "hasThinking": self.mode.lower() not in self.no_thinking_models,
+                "thinkingDisabled": False,
+            }
+        if "primary.querySelectorAll('[role=\"menuitemradio\"]')" in script and "items[idx].click();" in script:
+            m = re.search(r"\)\((\d+)\)$", script)
+            idx = int(m.group(1)) if m else -1
+            names = ["Auto", "Helium", "Neon", "Carbon"]
+            if 0 <= idx < len(names):
+                self.mode = names[idx]
+                self.menu_open = False
+                self.sub_open = False
+                return True
+            return False
+        if "thinking level|思考" in script and "tl.click();" in script:
+            if self.mode.lower() in self.no_thinking_models:
+                return False
+            self.sub_open = True
+            return True
+        if "sub.querySelectorAll('[role=\"menuitemradio\"]')" in script and "items[idx].click();" in script:
+            m = re.search(r"\)\((\d+)\)$", script)
+            idx = int(m.group(1)) if m else -1
+            efforts = ["Low", "Medium", "High"]
+            if 0 <= idx < len(efforts):
+                self.effort = efforts[idx]
+                self.menu_open = False
+                self.sub_open = False
+                return True
+            return False
+        if "sub.querySelectorAll('[role=\"menuitemradio\"]')" in script:
+            if not self.sub_open:
+                return None
+            return [
+                {"idx": 0, "text": "Low\nFast and efficient", "checked": self.effort == "Low", "disabled": False},
+                {"idx": 1, "text": "Medium\nBalanced depth", "checked": self.effort == "Medium", "disabled": False},
+                {"idx": 2, "text": "High\nExtra thorough", "checked": self.effort == "High", "disabled": False},
+            ]
+        if "directCount:" in script:
+            if self.stub.ui_download_bytes is not None:
+                return {"mode": "overflow", "found": True}
+            return {"mode": "none", "found": False, "directCount": 0, "overflowCount": 0}
+        if "download-generated-image" in script and "scrollIntoView" in script:
+            return self.stub.ui_download_bytes is not None
+        if "download-generated-image" in script and "btns[btnIdx].click()" in script:
+            return self.stub.ui_download_bytes is not None
+        if "/^(Download|下载)/i.test" in script:
+            if self.stub.ui_download_bytes is not None and self.stub.download_path:
+                import os as _os
+                dest = _os.path.join(self.stub.download_path, "Gemini_Generated_Image_stub.jpg")
+                with open(dest, "wb") as _fh:
+                    _fh.write(self.stub.ui_download_bytes)
+                return True
+            return False
         if "blobToDataUrl" in script:
             m = re.search(r'\)\((".*"), \d+\)$', script)
             target_url = json.loads(m.group(1)) if m else ""
@@ -407,8 +519,16 @@ class GeminiTab(Page):
         if 'querySelectorAll("model-response")' in script:
             self.stub.fault()
             return self.snapshot()
+        if 'new ClipboardEvent("paste"' in script:
+            m = re.search(r'\)\((".*")\)$', script, re.S)
+            if m:
+                self.type(json.loads(m.group(1)))
+            return None
         if "ed.scrollIntoView" in script:
-            return {"x": 1, "y": 1}
+            if self.draft:
+                self.stub.log.append(("DELETE", self.id, self.draft))
+                self.draft = ""
+            return True
         if 'execCommand("selectAll"' in script:
             if self.draft:
                 self.stub.log.append(("DELETE", self.id, self.draft))
@@ -418,6 +538,9 @@ class GeminiTab(Page):
             self.type(json.loads(script[script.rindex('("') + 1 : -1]))
             return None
         if "button.send-button" in script:
+            if "b.click()" in script:
+                self._submit()
+                return None
             return SEND_BUTTON
         if "b.click()" in script:
             return self.stop(self.id)
@@ -441,7 +564,16 @@ class GeminiTab(Page):
             is_last = idx == len(shown) - 1
             imgs = list(self.stub.images) if (is_last and not busy) else []
             loading = bool(self.stub.images_loading and is_last and not busy)
-            responses.append({"text": text, "images": imgs, "imagesLoading": loading})
+            dl_btns = len(imgs) if (imgs and self.stub.ui_download_bytes is not None) else 0
+            responses.append(
+                {
+                    "text": text,
+                    "images": imgs,
+                    "imagesLoading": loading,
+                    "hasImageContainer": bool(imgs or loading),
+                    "downloadButtons": dl_btns,
+                }
+            )
         return {
             "url": self.url,
             "count": len(shown),
