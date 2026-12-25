@@ -13,8 +13,9 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# More would not help: then the tests with a time limit begin to fail.
-JOBS = int(os.environ.get("TEST_JOBS") or min(5, os.cpu_count() or 1))
+# They use a processor for a fifth of their time, so there may be more of them than
+# processors. With many more, the tests with a time limit begin to fail.
+JOBS = int(os.environ.get("TEST_JOBS") or min(6, 2 * (os.cpu_count() or 1)))
 LIMIT = float(os.environ.get("TEST_LIMIT") or 300)  # Seconds for one class.
 KINDS = ("failures", "errors", "skipped", "expectedFailures")
 
