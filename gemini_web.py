@@ -826,16 +826,18 @@ def _load_image_helper():
     if _IMAGE_HELPER_CHECKED:
         return _IMAGE_HELPER
     _IMAGE_HELPER_CHECKED = True
-    path = os.path.join(BASE_DIR, "gemini_web_images.py")
-    if not os.path.exists(path):
-        return None
-    spec = importlib.util.spec_from_file_location("gemini_web_images_helper", path)
-    if spec is None or spec.loader is None:
-        return None
-    module = importlib.util.module_from_spec(spec)
     try:
+        path = os.path.join(BASE_DIR, "gemini_web_images.py")
+        if not os.path.lexists(path):
+            return None
+        if not os.path.isfile(path):
+            raise OSError("gemini_web_images.py is not a regular file")
+        spec = importlib.util.spec_from_file_location("gemini_web_images_helper", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         sys.stderr.write("gemini_web_images.py is not used: %s\n" % exc)
         return None
     _IMAGE_HELPER = module

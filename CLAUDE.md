@@ -14,7 +14,7 @@ This file provides repository guidance for Claude Code and other coding agents w
 ## Key Files
 
 - `paihuo.py`: Core HTTP server (`127.0.0.1:8977`), MCP Streamable HTTP endpoint (`/mcp`), A2A server/client, ACP/CLI/plugin/node dispatch.
-- `paihuo_cli.py`: CLI installer & service manager (`setup`, `init`, `start`, `stop`, `restart`, `status`, `doctor`, `logs`, `key`, `uninstall`, `check-plugin`, `serve`).
+- `paihuo_cli.py`: CLI installer & service manager (`setup`, `init`, `start`, `stop`, `restart`, `status`, `doctor`, `scan`, `mcp-config`, `logs`, `key`, `uninstall`, `check-plugin`, `serve`). All subcommands support `--json` / `PAIHUO_JSON=1` with exit codes `0` / `1` / `2` / `130`.
 - `install.sh`: Non-interactive installer (supports `--json` / `PAIHUO_JSON=1`).
 - `SPEC.md`: Language-agnostic wire protocol contract.
 - `AGENTS.md`: Non-interactive install & health-check guide for AI agents.

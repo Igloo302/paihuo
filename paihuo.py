@@ -131,6 +131,107 @@ ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
 STOPPING = threading.Event()
 FAIL_STOPPED = "FAIL stopped"
+
+ADAPTER_TIER_STANDARD = "standard"
+ADAPTER_TIER_EXPERIMENTAL = "experimental"
+ADAPTER_TIERS = (ADAPTER_TIER_STANDARD, ADAPTER_TIER_EXPERIMENTAL)
+
+# Declarative adapter stability registry:
+# - standard: CLI / ACP / A2A / plugins / Vibe Island bridge (protocol or CLI driven)
+# - experimental: loopback CDP debug port / web login-state bridges
+STANDARD_ADAPTERS = {
+    "island": {"tier": ADAPTER_TIER_STANDARD, "transport": "island-cli"},
+    "acp": {"tier": ADAPTER_TIER_STANDARD, "transport": "acp-stdio"},
+    "cli": {"tier": ADAPTER_TIER_STANDARD, "transport": "cli-argv"},
+    "a2a": {"tier": ADAPTER_TIER_STANDARD, "transport": "a2a-http"},
+    "plugin": {"tier": ADAPTER_TIER_STANDARD, "transport": "plugin-acp"},
+}
+
+EXPERIMENTAL_ADAPTERS = (
+    {
+        "kind": "grokbot",
+        "target": "grokbot:desktop",
+        "module": "grokbot_desktop",
+        "label": "Grok Bot desktop (experimental)",
+        "tier": ADAPTER_TIER_EXPERIMENTAL,
+        "transport": "cdp-debug-port",
+    },
+    {
+        "kind": "gemini",
+        "target": "gemini:web",
+        "module": "gemini_web",
+        "label": "Gemini Web via Chrome CDP (experimental)",
+        "tier": ADAPTER_TIER_EXPERIMENTAL,
+        "transport": "cdp-web-session",
+    },
+    {
+        "kind": "doubao",
+        "target": "doubao:desktop",
+        "module": "doubao_desktop",
+        "label": "Doubao Work desktop (experimental, unmaintained)",
+        "tier": ADAPTER_TIER_EXPERIMENTAL,
+        "transport": "cdp-debug-port",
+    },
+)
+EXPERIMENTAL_BY_KIND = {spec["kind"]: spec for spec in EXPERIMENTAL_ADAPTERS}
+EXPERIMENTAL_BY_TARGET = {spec["target"]: spec for spec in EXPERIMENTAL_ADAPTERS}
+EXPERIMENTAL_DISABLED_VALUES = ("0", "false", "no", "off", "none")
+EXPERIMENTAL_ENABLED_VALUES = ("1", "true", "yes", "on", "all")
+EXPERIMENTAL_PROBE_TIMEOUT_SEC = 1.0  # Well below paihuo_cli.py's 2.0s /targets timeout.
+EXPERIMENTAL_LOAD_ERRORS = {}  # kind -> "load failed: <reason>"
+EXPERIMENTAL_PROBES_LOCK = threading.Lock()
+EXPERIMENTAL_PROBES = {}  # kind -> in-flight probe state dict
+EXPERIMENTAL_FAULT_LOGGED = {}  # kind -> last logged fault string
+_EXPERIMENTAL_ENV_WARNED = None
+_UNSET = object()
+
+
+def adapter_tier(kind):
+    return (
+        ADAPTER_TIER_EXPERIMENTAL
+        if kind in EXPERIMENTAL_BY_KIND
+        else ADAPTER_TIER_STANDARD
+    )
+
+
+def target_tier_for_id(target_id):
+    if not isinstance(target_id, str):
+        return ADAPTER_TIER_STANDARD
+    prefix, sep, _rest = target_id.partition(":")
+    if sep and prefix in EXPERIMENTAL_BY_KIND:
+        return ADAPTER_TIER_EXPERIMENTAL
+    return ADAPTER_TIER_STANDARD
+
+
+def experimental_enabled(kind=None):
+    """Whether experimental adapters (or a specific one) are enabled by env."""
+    global _EXPERIMENTAL_ENV_WARNED
+    raw = os.environ.get("PAIHUO_EXPERIMENTAL")
+    if raw is None or not raw.strip():
+        return True
+    normalized = raw.strip().lower()
+    if normalized in EXPERIMENTAL_ENABLED_VALUES:
+        return True
+    if normalized in EXPERIMENTAL_DISABLED_VALUES:
+        return False
+    tokens = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
+    if not tokens:
+        return True
+    allowed = {tok for tok in tokens if tok in EXPERIMENTAL_BY_KIND}
+    unknown = [tok for tok in tokens if tok not in EXPERIMENTAL_BY_KIND]
+    if unknown and _EXPERIMENTAL_ENV_WARNED != normalized:
+        _EXPERIMENTAL_ENV_WARNED = normalized
+        sys.stderr.write(
+            "PAIHUO_EXPERIMENTAL ignored unknown target(s): %s\n"
+            % ", ".join(unknown)
+        )
+    if kind is None:
+        return bool(allowed)
+    return kind in allowed
+
+
+def _format_bridge_error(exc):
+    return clip(" ".join(str(exc).split()) or type(exc).__name__)
 SESSION_STAYS = "the conversation stays: send continues it"
 RUNS_ON = (
     "the command still runs since before paihuo restarted; it cannot be stopped here"
@@ -713,6 +814,7 @@ def simplify_targets_stdout(stdout):
             "agent": target.get("agent"),
             "agentKey": target.get("agentKey"),
             "folder": target.get("folder"),
+            "tier": ADAPTER_TIER_STANDARD,
         }
         if models is not None:
             row["models"] = models
@@ -925,6 +1027,7 @@ def find_acp_target(name):
 
 
 def target_rows(kind, items):
+    tier = adapter_tier(kind)
     return [
         {
             "id": kind + ":" + item["name"],
@@ -932,27 +1035,28 @@ def target_rows(kind, items):
             "agent": kind,
             "agentKey": kind,
             "folder": None,
+            "tier": tier,
         }
         for item in items
     ]
 
 
-def merge_local_targets_stdout(stdout, plugins):
+def merge_local_targets_stdout(stdout, plugins, experimental_rows=None):
     data = json.loads(stdout)
     if not isinstance(data, dict):
         raise ValueError("unexpected targets payload")
     targets = data.get("targets")
     if not isinstance(targets, list):
         raise ValueError("targets is not a list")
+    if experimental_rows is None:
+        experimental_rows, _faults = collect_experimental_targets()
     data["targets"] = (
         targets
         + target_rows("acp", load_acp_targets())
         + target_rows("cli", load_cli_targets())
         + target_rows("a2a", load_a2a_targets())
-        + grokbot_target_rows()
-        + gemini_target_rows()
-        + doubao_target_rows()
         + plugin_target_rows(plugins)
+        + experimental_rows
     )
     return json.dumps(data, ensure_ascii=False)
 
@@ -2985,48 +3089,56 @@ CLI_LIVE = {}
 CLI_LIVE_LOCK = threading.Lock()
 
 
-def _load_bridge_module(name):
+def _load_bridge_module(name, kind=None):
     """The module, or None: a bridge that does not load must not stop the rest."""
-    path = os.path.join(BASE_DIR, name + ".py")
-    if not os.path.exists(path):
-        return None
-    mod_name = "paihuo_bridge_%s_%s" % (name, uuid.uuid4().hex)
-    spec = importlib.util.spec_from_file_location(mod_name, path)
-    if spec is None or spec.loader is None:
-        return None
-    module = importlib.util.module_from_spec(spec)
+    if kind is None:
+        for spec in EXPERIMENTAL_ADAPTERS:
+            if spec["module"] == name:
+                kind = spec["kind"]
+                break
+    if kind is not None:
+        EXPERIMENTAL_LOAD_ERRORS.pop(kind, None)
+        if not experimental_enabled(kind):
+            return None
     try:
+        path = os.path.join(BASE_DIR, name + ".py")
+        if not os.path.lexists(path):
+            return None
+        if not os.path.isfile(path):
+            raise OSError("%s.py is not a regular file" % name)
+        mod_name = "paihuo_bridge_%s_%s" % (name, uuid.uuid4().hex)
+        spec = importlib.util.spec_from_file_location(mod_name, path)
+        if spec is None or spec.loader is None:
+            raise ImportError("cannot load module spec for %s.py" % name)
+        module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
+        module.child_env = child_env
+        return module
     except (Exception, SystemExit) as exc:
-        reason = " ".join(str(exc).split()) or type(exc).__name__
+        reason = _format_bridge_error(exc)
+        if kind is not None:
+            EXPERIMENTAL_LOAD_ERRORS[kind] = "load failed: " + reason
         sys.stderr.write("%s.py is not used: %s\n" % (name, reason))
         return None
-    return module
 
 
-grokbot_desktop = _load_bridge_module("grokbot_desktop")
-gemini_web = _load_bridge_module("gemini_web")
-doubao_desktop = _load_bridge_module("doubao_desktop")
-if grokbot_desktop is not None:
-    grokbot_desktop.child_env = child_env
-if gemini_web is not None:
-    gemini_web.child_env = child_env
-if doubao_desktop is not None:
-    doubao_desktop.child_env = child_env
+grokbot_desktop = _load_bridge_module("grokbot_desktop", "grokbot")
+gemini_web = _load_bridge_module("gemini_web", "gemini")
+doubao_desktop = _load_bridge_module("doubao_desktop", "doubao")
 
-GROKBOT_TARGET = "grokbot:desktop"
+GROKBOT_TARGET = EXPERIMENTAL_BY_KIND["grokbot"]["target"]
 GROKBOT_TURN_HARD_SEC = 600
 GROKBOT_MAX_CONCURRENT = 1
 GROKBOT_LIVE = {}
 GROKBOT_LIVE_LOCK = threading.Lock()
 
-GEMINI_TARGET = "gemini:web"
+GEMINI_TARGET = EXPERIMENTAL_BY_KIND["gemini"]["target"]
 GEMINI_TURN_HARD_SEC = 600
 GEMINI_MAX_CONCURRENT = 1
 GEMINI_LIVE = {}
 GEMINI_LIVE_LOCK = threading.Lock()
 
-DOUBAO_TARGET = "doubao:desktop"
+DOUBAO_TARGET = EXPERIMENTAL_BY_KIND["doubao"]["target"]
 DOUBAO_TURN_HARD_SEC = 600
 DOUBAO_MAX_CONCURRENT = 1
 DOUBAO_LIVE = {}
@@ -3691,56 +3803,220 @@ def write_bridge_log(sid, text):
     os.replace(tmp, path)
 
 
+def _experimental_module(kind):
+    spec = EXPERIMENTAL_BY_KIND.get(kind)
+    return globals().get(spec["module"]) if spec else None
+
+
+def _log_experimental_fault(kind, message):
+    with EXPERIMENTAL_PROBES_LOCK:
+        if EXPERIMENTAL_FAULT_LOGGED.get(kind) == message:
+            return
+        EXPERIMENTAL_FAULT_LOGGED[kind] = message
+    sys.stderr.write("experimental adapter %s isolated: %s\n" % (kind, message))
+
+
+def _clear_experimental_fault(kind):
+    with EXPERIMENTAL_PROBES_LOCK:
+        EXPERIMENTAL_FAULT_LOGGED.pop(kind, None)
+
+
+def _start_or_get_probe(kind, probe_fn):
+    with EXPERIMENTAL_PROBES_LOCK:
+        state = EXPERIMENTAL_PROBES.get(kind)
+        if state is not None and not state["done"].is_set() and state["probe_fn"] is probe_fn:
+            return state, state["timed_out"]
+        state = {
+            "probe_fn": probe_fn,
+            "done": threading.Event(),
+            "missing": None,
+            "error": None,
+            "timed_out": False,
+        }
+        EXPERIMENTAL_PROBES[kind] = state
+
+    def run_probe():
+        try:
+            res = probe_fn()
+            if res is None or res == "":
+                state["missing"] = ""
+            elif isinstance(res, str):
+                state["missing"] = res
+            else:
+                state["error"] = "missing() returned %s" % type(res).__name__
+        except BaseException as exc:
+            state["error"] = _format_bridge_error(exc)
+        finally:
+            with EXPERIMENTAL_PROBES_LOCK:
+                if EXPERIMENTAL_PROBES.get(kind) is state:
+                    EXPERIMENTAL_PROBES.pop(kind, None)
+            state["done"].set()
+
+    thread = threading.Thread(
+        target=run_probe, name="paihuo-probe-%s" % kind, daemon=True
+    )
+    try:
+        thread.start()
+    except Exception as exc:
+        state["error"] = _format_bridge_error(exc)
+        with EXPERIMENTAL_PROBES_LOCK:
+            if EXPERIMENTAL_PROBES.get(kind) is state:
+                EXPERIMENTAL_PROBES.pop(kind, None)
+        state["done"].set()
+        raise
+    return state, False
+
+
+def _prepare_probe(kind, module):
+    if not experimental_enabled(kind):
+        return "disabled", "disabled by PAIHUO_EXPERIMENTAL", None
+    if module is None:
+        load_err = EXPERIMENTAL_LOAD_ERRORS.get(kind)
+        if load_err:
+            return "fault", load_err, None
+        return "absent", "", None
+    try:
+        probe_fn = getattr(module, "missing", None)
+    except (Exception, SystemExit) as exc:
+        detail = "probe failed: " + _format_bridge_error(exc)
+        _log_experimental_fault(kind, detail)
+        return "fault", detail, None
+    if not callable(probe_fn):
+        detail = "probe failed: missing() is not callable"
+        _log_experimental_fault(kind, detail)
+        return "fault", detail, None
+    return None, None, _start_or_get_probe(kind, probe_fn)
+
+
+def _finish_probe(kind, state, already_timed_out, deadline):
+    timeout_msg = "probe timed out after %.1fs" % EXPERIMENTAL_PROBE_TIMEOUT_SEC
+    if already_timed_out:
+        _log_experimental_fault(kind, timeout_msg)
+        return "fault", timeout_msg
+    remaining = max(0.0, deadline - time.monotonic())
+    if not state["done"].wait(remaining):
+        with EXPERIMENTAL_PROBES_LOCK:
+            if not state["done"].is_set():
+                state["timed_out"] = True
+                _timed_out = True
+            else:
+                _timed_out = False
+        if _timed_out:
+            _log_experimental_fault(kind, timeout_msg)
+            return "fault", timeout_msg
+    if state["error"] is not None:
+        detail = "probe failed: " + state["error"]
+        _log_experimental_fault(kind, detail)
+        return "fault", detail
+    _clear_experimental_fault(kind)
+    if state["missing"]:
+        return "missing", state["missing"]
+    return "ok", ""
+
+
+def probe_experimental_statuses():
+    """Probe all experimental adapters in parallel within one shared deadline."""
+    deadline = time.monotonic() + EXPERIMENTAL_PROBE_TIMEOUT_SEC
+    statuses = {}
+    pending = []
+    for spec in EXPERIMENTAL_ADAPTERS:
+        kind = spec["kind"]
+        try:
+            status, detail, handle = _prepare_probe(kind, _experimental_module(kind))
+        except (Exception, SystemExit) as exc:
+            detail = "probe failed: " + _format_bridge_error(exc)
+            _log_experimental_fault(kind, detail)
+            statuses[kind] = ("fault", detail)
+            continue
+        if handle is None:
+            statuses[kind] = (status, detail)
+        else:
+            pending.append((kind, handle))
+    for kind, (state, already_timed_out) in pending:
+        try:
+            statuses[kind] = _finish_probe(kind, state, already_timed_out, deadline)
+        except (Exception, SystemExit) as exc:
+            detail = "probe failed: " + _format_bridge_error(exc)
+            _log_experimental_fault(kind, detail)
+            statuses[kind] = ("fault", detail)
+    return statuses
+
+
+def probe_experimental_target(kind, module=_UNSET):
+    """Safely probe one experimental adapter; never raises."""
+    if module is _UNSET:
+        module = _experimental_module(kind)
+    deadline = time.monotonic() + EXPERIMENTAL_PROBE_TIMEOUT_SEC
+    try:
+        status, detail, handle = _prepare_probe(kind, module)
+        if handle is None:
+            return status, detail
+        state, already_timed_out = handle
+        return _finish_probe(kind, state, already_timed_out, deadline)
+    except (Exception, SystemExit) as exc:
+        detail = "probe failed: " + _format_bridge_error(exc)
+        _log_experimental_fault(kind, detail)
+        return "fault", detail
+
+
+def _experimental_row(spec):
+    return {
+        "id": spec["target"],
+        "label": spec["label"],
+        "agent": spec["kind"],
+        "agentKey": spec["kind"],
+        "folder": None,
+        "tier": spec["tier"],
+    }
+
+
+def collect_experimental_targets():
+    """Return (available_rows, fault_map) for experimental adapters; never raises."""
+    statuses = probe_experimental_statuses()
+    rows = []
+    faults = {}
+    for spec in EXPERIMENTAL_ADAPTERS:
+        kind = spec["kind"]
+        status, detail = statuses.get(kind, ("absent", ""))
+        if status == "ok":
+            rows.append(_experimental_row(spec))
+        elif status == "fault":
+            faults[kind] = detail
+    return rows, faults
+
+
+def experimental_target_rows(kind):
+    spec = EXPERIMENTAL_BY_KIND.get(kind)
+    if spec is None:
+        return []
+    status, _detail = probe_experimental_target(kind)
+    return [_experimental_row(spec)] if status == "ok" else []
+
+
 def bridge_problem(module, kind):
     """The refusal if a bridge cannot be used on this computer, or None."""
-    if module is None:
+    status, detail = probe_experimental_target(kind, module=module)
+    if status == "ok":
+        return None
+    if status == "disabled":
+        return 400, {"error": "unknown %s target: %s" % (kind, detail)}
+    if status == "absent":
         return 400, {"error": "unknown %s target" % kind}
-    missing = module.missing()
-    if missing:
-        return 400, {"error": "unknown %s target: %s" % (kind, missing)}
-    return None
+    if status == "missing":
+        return 400, {"error": "unknown %s target: %s" % (kind, detail)}
+    return 503, {"error": "%s bridge unavailable: %s" % (kind, detail)}
 
 
 def grokbot_target_rows():
-    if bridge_problem(grokbot_desktop, "grokbot"):
-        return []
-    return [
-        {
-            "id": GROKBOT_TARGET,
-            "label": "Grok Bot desktop (experimental)",
-            "agent": "grokbot",
-            "agentKey": "grokbot",
-            "folder": None,
-        }
-    ]
+    return experimental_target_rows("grokbot")
 
 
 def gemini_target_rows():
-    if bridge_problem(gemini_web, "gemini"):
-        return []
-    return [
-        {
-            "id": GEMINI_TARGET,
-            "label": "Gemini Web via Chrome CDP",
-            "agent": "gemini",
-            "agentKey": "gemini",
-            "folder": None,
-        }
-    ]
+    return experimental_target_rows("gemini")
 
 
 def doubao_target_rows():
-    if bridge_problem(doubao_desktop, "doubao"):
-        return []
-    return [
-        {
-            "id": DOUBAO_TARGET,
-            "label": "Doubao Work desktop (experimental, unmaintained)",
-            "agent": "doubao",
-            "agentKey": "doubao",
-            "folder": None,
-        }
-    ]
+    return experimental_target_rows("doubao")
 
 
 def begin_bridge_turn(sid, kind, live, lock, **more):
@@ -3855,7 +4131,7 @@ def run_grokbot_job(sid, prompt, bot_query):
                 on_started=on_started,
                 stop_event=job["stop_event"],
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             error = exc
         job["duration"] = time_spent(began)
         with GROKBOT_LIVE_LOCK:
@@ -3871,7 +4147,7 @@ def run_grokbot_job(sid, prompt, bot_query):
             else:
                 fields = {
                     "activity": "failed",
-                    "result": "FAIL " + clip(" ".join(str(error).split())),
+                    "result": "FAIL " + _format_bridge_error(error),
                 }
         else:
             extra_fields = {}
@@ -3892,6 +4168,23 @@ def run_grokbot_job(sid, prompt, bot_query):
         update_registry_session(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
+    except (Exception, SystemExit) as exc:
+        msg = _format_bridge_error(exc)
+        sys.stderr.write("grokbot job %s crashed: %s\n" % (sid, msg))
+        try:
+            update_registry_session(
+                sid,
+                {
+                    "activity": "failed",
+                    "result": "FAIL " + msg,
+                    "duration_sec": job["duration"] if job["duration"] is not None else time_spent(began),
+                    "process_exit_code": None,
+                    "expired": True,
+                    "settled": True,
+                },
+            )
+        except OSError:
+            pass
     finally:
         if job["duration"] is None:
             job["duration"] = time_spent(began)
@@ -3943,7 +4236,13 @@ def grokbot_send(sid, text):
     real = resolve_grokbot_sid(sid)
     if real is None:
         return None
-    if grokbot_desktop is None:
+    if not experimental_enabled("grokbot"):
+        return 400, {"error": "unknown grokbot target: disabled by PAIHUO_EXPERIMENTAL"}
+    try:
+        run_fn = getattr(grokbot_desktop, "run_turn", None) if grokbot_desktop is not None else None
+    except (Exception, SystemExit):
+        run_fn = None
+    if not callable(run_fn):
         return 503, {"error": "grokbot bridge unavailable"}
     job = _new_bridge_job()
     with GROKBOT_LIVE_LOCK:
@@ -4037,7 +4336,7 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
             if _gemini_run_turn_accepts_image_dir(gemini_web.run_turn):
                 turn_kwargs["image_dir"] = gemini_image_dir(sid)
             result = gemini_web.run_turn(prompt, **turn_kwargs)
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             error = exc
         job["duration"] = time_spent(began)
         with GEMINI_LIVE_LOCK:
@@ -4054,7 +4353,7 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
             else:
                 fields = {
                     "activity": "failed",
-                    "result": "FAIL " + clip(" ".join(str(error).split())),
+                    "result": "FAIL " + _format_bridge_error(error),
                     "files": [],
                 }
         else:
@@ -4064,9 +4363,12 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
                     extra_fields["target_id"] = result["target_id"]
                 if result.get("url"):
                     extra_fields["tab_url"] = result["url"]
-                raw_files = [
-                    p for p in (result.get("files") or []) if isinstance(p, str) and p
-                ]
+                raw_files_in = result.get("files")
+                raw_files = (
+                    [p for p in raw_files_in if isinstance(p, str) and p]
+                    if isinstance(raw_files_in, list)
+                    else []
+                )
                 extra_fields["files"] = [] if stopped else raw_files
             text, fields = _bridge_outcome(
                 stopped, reason, result, GEMINI_TURN_HARD_SEC, extra_fields, prompt
@@ -4080,6 +4382,24 @@ def run_gemini_job(sid, prompt, target_id=None, tab_url=None, create_new=True):
         update_registry_session(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
+    except (Exception, SystemExit) as exc:
+        msg = _format_bridge_error(exc)
+        sys.stderr.write("gemini job %s crashed: %s\n" % (sid, msg))
+        try:
+            update_registry_session(
+                sid,
+                {
+                    "activity": "failed",
+                    "result": "FAIL " + msg,
+                    "files": [],
+                    "duration_sec": job["duration"] if job["duration"] is not None else time_spent(began),
+                    "process_exit_code": None,
+                    "expired": True,
+                    "settled": True,
+                },
+            )
+        except OSError:
+            pass
     finally:
         if job["duration"] is None:
             job["duration"] = time_spent(began)
@@ -4130,7 +4450,13 @@ def gemini_send(sid, text):
     real = resolve_gemini_sid(sid)
     if real is None:
         return None
-    if gemini_web is None:
+    if not experimental_enabled("gemini"):
+        return 400, {"error": "unknown gemini target: disabled by PAIHUO_EXPERIMENTAL"}
+    try:
+        run_fn = getattr(gemini_web, "run_turn", None) if gemini_web is not None else None
+    except (Exception, SystemExit):
+        run_fn = None
+    if not callable(run_fn):
         return 503, {"error": "gemini bridge unavailable"}
     job = _new_bridge_job()
     with GEMINI_LIVE_LOCK:
@@ -4185,7 +4511,7 @@ def run_doubao_job(sid, prompt):
                 timeout=DOUBAO_TURN_HARD_SEC,
                 stop_event=job["stop_event"],
             )
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             error = exc
         job["duration"] = time_spent(began)
         with DOUBAO_LIVE_LOCK:
@@ -4201,7 +4527,7 @@ def run_doubao_job(sid, prompt):
             else:
                 fields = {
                     "activity": "failed",
-                    "result": "FAIL " + clip(" ".join(str(error).split())),
+                    "result": "FAIL " + _format_bridge_error(error),
                 }
         else:
             text, fields = _bridge_outcome(
@@ -4216,6 +4542,23 @@ def run_doubao_job(sid, prompt):
         update_registry_session(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
+    except (Exception, SystemExit) as exc:
+        msg = _format_bridge_error(exc)
+        sys.stderr.write("doubao job %s crashed: %s\n" % (sid, msg))
+        try:
+            update_registry_session(
+                sid,
+                {
+                    "activity": "failed",
+                    "result": "FAIL " + msg,
+                    "duration_sec": job["duration"] if job["duration"] is not None else time_spent(began),
+                    "process_exit_code": None,
+                    "expired": True,
+                    "settled": True,
+                },
+            )
+        except OSError:
+            pass
     finally:
         if job["duration"] is None:
             job["duration"] = time_spent(began)
@@ -4313,8 +4656,11 @@ MCP_TOOLS = [
     {
         "name": "targets",
         "description": (
-            "List available paihuo execution targets (Vibe Island agents, ACP targets, "
-            "CLI targets, A2A targets, grokbot:desktop, gemini:web, doubao:desktop, plugins) with supported models and reasoning efforts."
+            "List available paihuo execution targets grouped by stability tier "
+            "(each row has tier: 'standard' for Vibe Island, ACP, CLI, A2A, and plugins; "
+            "'experimental' for optional loopback CDP bridges such as grokbot:desktop, "
+            "gemini:web, and doubao:desktop), with supported models and reasoning efforts. "
+            "Experimental adapter faults are isolated and reported inline under 'experimental'."
         ),
         "annotations": MCP_READS,
         "inputSchema": MCP_NO_INPUT,
@@ -4725,15 +5071,21 @@ def exec_merged(args, empty, merge):
 
 def exec_targets(hop=False):
     plugins = load_plugins()
+    exp_rows, exp_problems = collect_experimental_targets()
 
     def merge(out):
-        return merge_local_targets_stdout(simplify_targets_stdout(out), plugins)
+        return merge_local_targets_stdout(
+            simplify_targets_stdout(out), plugins, experimental_rows=exp_rows
+        )
 
     def own():
         status, payload = exec_merged(["start", "--list"], {"targets": []}, merge)
-        if status == 200 and plugins:
-            states = {plugin["name"]: plugin.get("problem", "ok") for plugin in plugins}
-            payload = dict(payload, plugins=states)
+        if status == 200:
+            if plugins:
+                states = {plugin["name"]: plugin.get("problem", "ok") for plugin in plugins}
+                payload = dict(payload, plugins=states)
+            if exp_problems:
+                payload = dict(payload, experimental=exp_problems)
         return status, payload
 
     return with_nodes("/targets", hop, own)
@@ -5443,6 +5795,7 @@ def count_targets(path, load):
 def health_payload():
     """Counts only: anyone who reaches the port can read this."""
     state, count = island_health()
+    exp_statuses = probe_experimental_statuses()
     hint = {"hint": ISLAND_HINT} if state == "not_running" else {}
     return {
         "status": "ok",
@@ -5452,9 +5805,9 @@ def health_payload():
             "acp": count_targets(ACP_TARGETS_PATH, load_acp_targets),
             "cli": count_targets(CLI_TARGETS_PATH, load_cli_targets),
             "a2a": count_targets(A2A_TARGETS_PATH, load_a2a_targets),
-            "grokbot": len(grokbot_target_rows()),
-            "gemini": len(gemini_target_rows()),
-            "doubao": len(doubao_target_rows()),
+            "grokbot": int(exp_statuses.get("grokbot", ("absent", ""))[0] == "ok"),
+            "gemini": int(exp_statuses.get("gemini", ("absent", ""))[0] == "ok"),
+            "doubao": int(exp_statuses.get("doubao", ("absent", ""))[0] == "ok"),
             "plugins": count_targets(PLUGINS_PATH, plugin_target_rows),
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
@@ -8061,10 +8414,13 @@ def node_rows(node, path):
     known = load_registry()["sessions"]
     out = []
     for row in objects(said[kind]):
-        if not is_remote_id(row.get(key)):
+        raw_id = row.get(key)
+        if not is_remote_id(raw_id):
             continue
-        name = node["name"] + "/" + row[key]
+        name = node["name"] + "/" + raw_id
         row = dict(row, node=node["name"], **{key: name})
+        if key == "id" and row.get("tier") not in ADAPTER_TIERS:
+            row["tier"] = target_tier_for_id(raw_id)
         if key == "sid":
             entry = known.get(name)
             row["mine"] = is_node_entry(entry)

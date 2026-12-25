@@ -288,12 +288,14 @@ class ListingTest(PluginCase):
                 "agent": "echo",
                 "agentKey": "echo",
                 "folder": None,
+                "tier": "standard",
             }
             for name in ("plain", "loud")
         ]
-        # After every other kind of this machine.
-        self.assertEqual(data["targets"][-2:], rows)
-        self.assertEqual(data["targets"][-3]["id"], "gemini:web")
+        # Standard targets precede experimental targets on this machine.
+        self.assertEqual(data["targets"][-3:-1], rows)
+        self.assertEqual(data["targets"][-1]["id"], "gemini:web")
+        self.assertEqual(data["targets"][-1]["tier"], "experimental")
 
     def test_the_mcp_tool_says_the_same(self):
         call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call"}
