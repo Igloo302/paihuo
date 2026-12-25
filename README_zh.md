@@ -72,6 +72,8 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 `/targets` 每条记录都带 `"tier": "standard"` 或 `"tier": "experimental"`。可以用 `PAIHUO_EXPERIMENTAL` 控制实验性目标（默认开启；设为 `0`/`off` 全部关闭，或填子集如 `gemini`）。
 
+要让任务出现在 Antigravity 应用里，用 [`examples/antigravity`](examples/antigravity/README.md)：把它复制到应用的插件文件夹，在 `a2a-targets.json` 里加一项，目标就是 `a2a:antigravity`。paihuo 能看状态、拿答案、接着说、停止；权限问题在应用里回答。只用替身测过，还没有在真的应用上试过。
+
 ---
 
 ## 常用命令

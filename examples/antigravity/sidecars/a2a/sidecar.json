@@ -1,0 +1,7 @@
+{
+  "display_name": "paihuo",
+  "description": "Lets paihuo on this computer start, follow, continue and stop tasks here.",
+  "command": "python3",
+  "args": ["server.py", "18977"],
+  "restart_policy": "always"
+}
