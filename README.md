@@ -1163,6 +1163,10 @@ When paihuo asks for a task and the connection breaks, or the answer is 429 or 5
 
 A plugin adds new targets to paihuo without a change to `paihuo.py`. It is a folder with a small program and a description, `plugin.json`. Its targets are named `<plugin>:<target>`, such as `echo:plain`, and work with `/start`, `/wait`, `/show`, `/send`, `/stop`, `/archive`, MCP and several machines. To write one, read [`docs/plugins.md`](docs/plugins.md).
 
+仓库里带了一个 [`examples/webhook`](examples/webhook/README.md)：把任务发给只有一个网址的服务，例如飞书 Aily、Dify、Coze、n8n、Make，或公司自己写的机器人，再把回答拿回来。
+
+One comes with this repo: [`examples/webhook`](examples/webhook/README.md) sends a task to a service that has only a web address, such as Feishu Aily, Dify, Coze, n8n, Make or a robot of your company, and brings back the answer.
+
 **插件不是在沙箱里运行。** 它以你的用户身份运行，能读写你的文件，包括 `api-key.txt`。只安装你信任的，启用之前先看看它的代码。
 
 **A plugin does not run in a sandbox.** It runs as your user and can read and change your files, `api-key.txt` included. Install only what you trust, and look at its code before you enable it.

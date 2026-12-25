@@ -21,6 +21,8 @@ cp -R examples/plugin-echo ~/my-plugin
 python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 ```
 
+想看一个真正能用的，有 [`examples/webhook`](../examples/webhook)：它把任务发给一个网址，有自己的设置和密钥文件，会请求权限，等待时能取消。
+
 ### 清单 plugin.json
 
 下面写出了所有字段，示例只用了其中一部分：
@@ -257,6 +259,8 @@ Once installed, a target is called `<plugin>:<target>`, such as `echo:plain`. `/
 cp -R examples/plugin-echo ~/my-plugin
 python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 ```
+
+For one that does real work, see [`examples/webhook`](../examples/webhook): it sends a task to a web address, has settings and files with keys of its own, asks for a permission, and can be cancelled while it waits.
 
 ### The manifest, plugin.json
 
