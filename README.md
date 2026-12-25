@@ -460,13 +460,71 @@ What to know when you use it:
 - The supported protocol versions are `2025-11-25`, `2025-06-18`, `2025-03-26` and `2024-11-05`. The `MCP-Protocol-Version` header may be left out; another version in it is 400 (except for `initialize`, which answers `2025-11-25`).
 - A request body may have up to 1 MB and may be chunked (`Transfer-Encoding: chunked`).
 
-客户端配置 / Client setup:
-- Transport: **Streamable HTTP**
-- URL: 本机为 `http://127.0.0.1:8977/mcp`；跨设备仅建议通过 Tailscale Serve（`https://<tailnet-host>/mcp`）或自有受控 HTTPS 隧道访问，保持 `paihuo.py` 只监听 `127.0.0.1`
-- Header: `Authorization: Bearer <api-key.txt 内容>`（勿将密钥放在 URL 查询参数中）
+### 常见调用方配置（优先 MCP，其次 Skill）/ Caller setup (MCP first, Skill fallback)
+
+通用参数 / Common parameters:
+- **Transport**: **Streamable HTTP**
+- **URL**:
+  - 本机调用方（Claude Code、Cursor、Grok CLI 等同机运行）：`http://127.0.0.1:8977/mcp`
+  - 云端 / 沙盒 VM 调用方（如 **Muse**、**Grok Bot**）：无法直接访问 `127.0.0.1`。请保持 `paihuo.py` 仅监听 `127.0.0.1:8977`，通过 **Tailscale Serve**（`tailscale serve --bg 8977`，得到 `https://<tailnet-host>/mcp`，需调用方在同一 Tailnet 内）或 **受控 HTTPS 隧道**（如带访问控制的 Cloudflare Tunnel）提供私有 HTTPS 入口；禁止绑定 `0.0.0.0` 或开启无保护的公开 Funnel。
+- **Header**: `Authorization: Bearer <api-key.txt 内容>`（勿将密钥放在 URL 查询参数中，也勿直接明文粘贴进聊天记录）
+
+- **Transport**: **Streamable HTTP**
+- **URL**:
+  - Local callers (Claude Code, Cursor, Grok CLI on the same machine): `http://127.0.0.1:8977/mcp`
+  - Cloud / sandboxed VM callers (such as **Muse** or **Grok Bot**): they cannot reach `127.0.0.1` directly. Keep `paihuo.py` bound to `127.0.0.1:8977` and front it with **Tailscale Serve** (`tailscale serve --bg 8977` -> `https://<tailnet-host>/mcp`, if the caller is on the same tailnet) or a **controlled HTTPS tunnel** (such as Cloudflare Tunnel with access control). Never bind `0.0.0.0` or expose an unprotected public Funnel.
+- **Header**: `Authorization: Bearer <contents of api-key.txt>` (never put the key in a URL query string or paste it into plain chat)
+
+#### 1. Claude Code / Cursor / 通用本机客户端
+
+运行 `paihuo mcp-config` 可直接生成带配置路径的片段（终端默认带本机密钥，加 `--mask` 脱敏；Agent 自动化加 `--json`）：
+
+Run `paihuo mcp-config` to print ready-to-use snippets with config paths (includes the local key in a terminal unless `--mask` is passed; `--json` uses placeholders by default):
 
 ```bash
-KEY=$(cat api-key.txt)
+paihuo mcp-config --client claude-code
+paihuo mcp-config --client cursor
+paihuo mcp-config --client generic
+```
+
+#### 2. Grok Bot / Grok CLI
+
+- **Grok Bot（桌面端 / 云端 Bot）**：在 MCP / Connector 设置中新增 **Streamable HTTP** 类型的 MCP Server，URL 填可达的 `https://<your-host>/mcp`（若支持本机直连则填 `http://127.0.0.1:8977/mcp`），Header 填 `Authorization: Bearer <api-key>`。建议同时将 [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 的内容写入 Bot 的自定义指令，让它默认遵循 `targets -> start(report: true) -> wait -> show(extract: "result")` 流程。
+- **Grok CLI（本机）**：可直接用命令行添加，或写入 `~/.grok/config.toml`：
+
+```bash
+grok mcp add --transport http paihuo http://127.0.0.1:8977/mcp \
+  --header "Authorization: Bearer $(cat ~/.paihuo/api-key.txt)"
+```
+
+```toml
+# ~/.grok/config.toml
+[mcp_servers.paihuo]
+url = "http://127.0.0.1:8977/mcp"
+headers = { "Authorization" = "Bearer <PAIHUO_API_KEY>" }
+```
+
+可选把 `skills/paihuo` 复制到 `~/.grok/skills/`，约束其只取 `RESULT:` 结论行。
+
+- **Grok Bot (desktop / cloud bot)**: Add a **Streamable HTTP** MCP server in its MCP / Connector settings with your reachable `https://<your-host>/mcp` URL (or `http://127.0.0.1:8977/mcp` if it runs locally) and header `Authorization: Bearer <api-key>`. Optionally add [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) to the bot's custom instructions so it follows the conclusion-only `targets -> start(report: true) -> wait -> show(extract: "result")` workflow.
+- **Grok CLI (local)**: Run the `grok mcp add` command above or add `[mcp_servers.paihuo]` to `~/.grok/config.toml`, and optionally copy `skills/paihuo` to `~/.grok/skills/`.
+
+#### 3. Muse
+
+Muse 运行在独立云端 VM 中，无法直接访问本机 `127.0.0.1`，需先通过 Tailscale Serve 或受控 HTTPS 隧道准备私有 HTTPS 入口（`https://<your-host>/mcp`）：
+
+- **方式一（优先：MCP Streamable HTTP）**：在 Muse 的外部 MCP / 连接器设置中添加 Streamable HTTP 服务，URL 填 `https://<your-host>/mcp`，Header 填 `Authorization: Bearer <api-key>`（将密钥保存在 Muse 的密钥/环境变量设置中，勿发在普通对话里）。
+- **方式二（其次：Skill / HTTP 回退）**：如果当前环境不便直配 Streamable HTTP MCP，可将 [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 作为 Skill 或指令交给 Muse，将其中的 `PAIHUO_URL` 改为 `https://<your-host>`，并把密钥配置到 Muse 的密钥/环境变量中，按 HTTP 接口调用 `/targets`、`/start`、`/wait`、`/show?extract=result`。
+
+Muse runs inside its own cloud VM and cannot reach `127.0.0.1` directly. Set up a private HTTPS endpoint first via Tailscale Serve or a controlled HTTPS tunnel (`https://<your-host>/mcp`):
+
+- **Option 1 (Preferred: MCP Streamable HTTP)**: Add a Streamable HTTP MCP server in Muse's connector / tool settings with URL `https://<your-host>/mcp` and header `Authorization: Bearer <api-key>` (store the key in Muse's secrets/env settings rather than plain chat).
+- **Option 2 (Fallback: Skill / HTTP)**: If Streamable HTTP MCP is not available in your Muse environment, give Muse [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) as a skill or custom instruction, point `PAIHUO_URL` to `https://<your-host>`, and store the Bearer key in Muse's secret/env settings to call `/targets`, `/start`, `/wait`, and `/show?extract=result` over HTTP.
+
+#### 快速连通性检查 / Quick connectivity check
+
+```bash
+KEY=$(cat ~/.paihuo/api-key.txt)
 curl -sS -X POST http://127.0.0.1:8977/mcp \
   -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
@@ -522,19 +580,19 @@ For all of these targets: at the time limit, or after an error once the task was
 
 ---
 
-## 让别的 agent 来派活 / Let another agent dispatch
+## 让别的 agent 来派活（Skill / HTTP 回退）/ Let another agent dispatch (Skill / HTTP fallback)
 
-[`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 是写给 agent 看的说明：怎么派活、等结果、查状态，出错怎么办，哪些事不能做。能跑命令或能发 HTTP 的 Personal Agent 都可以用，不需要支持 MCP。接入分三步：
+**优先通过上一节的 MCP（Streamable HTTP）接入**；如果调用方不支持 MCP，或希望用统一指令约束已接入 MCP 的调用方（如 Claude Code、Grok Bot、Muse）默认只取 `RESULT:` 结论行，可使用 [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md)。它说明了怎么派活、等结果、查状态，出错怎么办，以及哪些事不能做。能跑命令或能发 HTTP 的 Personal Agent 都可以用。接入分三步：
 
-[`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) is a guide written for an agent, in Chinese: how to hand out a task, wait for it and check on it, what to do about errors, and what not to do. Any personal agent that can run commands or send HTTP requests can use it; it does not need MCP. Three steps:
+**Prefer the MCP (Streamable HTTP) setup above first.** If a caller does not support MCP, or you also want to guide an MCP caller (such as Claude Code, Grok Bot, or Muse) to stick to the conclusion-only `RESULT:` workflow, use [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md). It explains how to dispatch, wait, inspect status, handle errors, and respect guardrails. Any personal agent that can run commands or send HTTP requests can use it. Three steps:
 
-1. 把 `skills/paihuo` 文件夹复制到 agent 放 Skill 的地方，例如 Claude Code 是 `~/.claude/skills/`。没有 Skill 功能的 agent，把 `SKILL.md` 的内容贴进它的自定义指令 / Copy the folder `skills/paihuo` to where the agent keeps its skills, for example `~/.claude/skills/` for Claude Code. If the agent has no skills, paste the content of `SKILL.md` into its custom instructions
-2. 把里面的 `PAIHUO_DIR` 改成你的 `paihuo.py` 所在目录；换过端口的，把 8977 也改掉 / Set `PAIHUO_DIR` in it to the directory that holds your `paihuo.py`; if you use another port, change 8977 too
+1. 把 `skills/paihuo` 文件夹复制到 agent 放 Skill 的地方，例如 Claude Code 是 `~/.claude/skills/`、Grok CLI 是 `~/.grok/skills/`。没有 Skill 目录功能的 agent（如 Grok Bot / Muse 对话指令），把 `SKILL.md` 的内容贴进它的自定义指令 / Copy the folder `skills/paihuo` to where the agent keeps its skills, for example `~/.claude/skills/` for Claude Code or `~/.grok/skills/` for Grok CLI. If the agent has no skills directory (such as Grok Bot or Muse custom instructions), paste the content of `SKILL.md` into its custom instructions
+2. 本机调用方把里面的 `PAIHUO_DIR` 改成你的 `paihuo.py` 所在目录（一键安装默认 `~/.paihuo`），换过端口的把 `8977` 也改掉；云端 / VM 调用方把 `PAIHUO_URL` 改为你的 Tailscale Serve 或受控 HTTPS 隧道地址 / For local callers, set `PAIHUO_DIR` to the directory that holds your `paihuo.py` (`~/.paihuo` for quick install) and update `8977` if needed; for cloud/VM callers, point `PAIHUO_URL` to your Tailscale Serve or controlled HTTPS tunnel URL
 3. 只能发 HTTP 的 agent，把 `api-key.txt` 里的密钥填进它的密钥设置，不要发在聊天里 / For an agent that can only send HTTP, enter the key from `api-key.txt` in its settings for secrets, not in the chat
 
-agent 要在这台电脑上运行，才能连到 `127.0.0.1`；在云端运行的连不上。能读 `api-key.txt` 的 agent 可以使用 paihuo 的全部功能，只给信任的 agent 接入。
+默认 `127.0.0.1` 仅限本机运行的 agent 直连；运行在云端或独立 VM 的 agent（如 Muse、Grok Bot）需先通过 Tailscale Serve 或受控 HTTPS 隧道转发，绝不要把 `paihuo` 绑定到 `0.0.0.0`。能读 `api-key.txt` 或持有 Bearer 密钥的 agent 可以使用 paihuo 的全部功能，只给信任的 agent 接入。
 
-The agent has to run on this computer to reach `127.0.0.1`; one that runs in the cloud cannot. An agent that can read `api-key.txt` can use everything paihuo offers, so connect only agents you trust.
+By default `127.0.0.1` is reachable only from agents running on this machine; cloud or VM-hosted agents (such as Muse or Grok Bot) require Tailscale Serve or a controlled HTTPS tunnel—never bind `paihuo` to `0.0.0.0`. Any agent with `api-key.txt` or the Bearer key can use everything paihuo offers, so connect only agents you trust.
 
 ---
 
