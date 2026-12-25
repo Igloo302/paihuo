@@ -45,7 +45,7 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 <bin_path> doctor --json
 
 # 生成常见宿主（claude-code / cursor / generic / all）的 MCP 配置片段
-# --json 模式默认使用 <PAIHUO_API_KEY> 占位符；仅在受信任的本机脚本写配置文件时才加 --include-token
+# 一定要加 --json：不加会直接显示密钥，加了是 <PAIHUO_API_KEY> 占位符。用户同意、由本机脚本直接写进配置文件时，才加 --include-token
 <bin_path> mcp-config --client claude-code --json
 ```
 
@@ -76,6 +76,6 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 
 ## 5. 红线
 
-- **不要读取、打印或粘贴明文密钥**（`api-key.txt` 或 `paihuo key --raw`）。`paihuo key --json` 仅返回脱敏值与 `key_path`；`key --raw --json` 会被拒绝。
+- **不要读取、打印或粘贴明文密钥**（`api-key.txt`、`paihuo key --raw` 或不带 `--json` 的 `paihuo mcp-config`）。`paihuo key --json` 仅返回脱敏值与 `key_path`；`key --raw --json` 会被拒绝。
 - **仅连接回环地址** `127.0.0.1`（或用户明确提供的 Tailnet HTTPS 地址），不要把服务绑定到 `0.0.0.0`。
 - 若仓库内存在正在运行的服务，切勿擅自执行 `uninstall --purge` 或删除数据目录。

@@ -12,6 +12,11 @@ from tests.harness import ROOT
 from tests.test_cli_tasks import TasksCase
 
 SKILL = os.path.join(ROOT, "skills", "paihuo", "SKILL.md")
+WINDOWS = {
+    "gemini:web": "gemini_web.py",
+    "grokbot:desktop": "grokbot_desktop.py",
+    "doubao:desktop": "doubao_desktop.py",
+}
 
 
 class SkillTest(TasksCase):
@@ -94,6 +99,45 @@ class SkillTest(TasksCase):
         for word in ("task_failed", "needs_input", "no_conclusion", "attention", "truncated"):
             self.assertIn("`%s`" % word, self.section("派一个活"))
             self.assertIn('"%s"' % word, code)
+
+    def test_what_to_ask_the_user_first(self):
+        text = self.section("先问用户")
+        self.assertIn("没有明说要做，就先问，同意了再做", text)
+        for target in WINDOWS:
+            self.assertIn("第一次派给 " + "、".join("`%s`" % name for name in WINDOWS), text)
+            path = os.path.join(ROOT, WINDOWS[target])
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual("without debug port" in fh.read(), target != "gemini:web", path)
+
+    def test_the_key_does_not_show_in_the_mcp_config(self):
+        """bash() looks for it in all that a command says."""
+        text = self.section("先问用户")
+        self.assertIn("`paihuo mcp-config` 一定要加 `--json`", text)
+        said = json.loads(self.bash("paihuo mcp-config --client claude-code --json"))
+        self.assertIn("<PAIHUO_API_KEY>", json.dumps(said["config"]))
+        self.assertIn("api-key.txt", said["clients"]["claude-code"]["cli_command"])
+        with self.assertRaises(AssertionError):
+            self.bash("paihuo mcp-config --client claude-code")
+        with self.assertRaises(AssertionError):
+            self.bash("paihuo mcp-config --client claude-code --json --include-token")
+
+    def test_the_limits_it_names_are_those_of_the_code(self):
+        """An open issue stands behind each but the last: when it is closed, the line can go."""
+        limits = re.findall(r"^- .+", self.section("现在做不到的"), re.M)
+        self.assertEqual(
+            [re.findall(r"#\d+", limit) for limit in limits],
+            [["#100"], ["#81"], ["#103"], ["#99"], ["#97"], []],
+        )
+        for name in ("ACP_TURN_HARD_SEC", "CLI_TURN_HARD_SEC", "REMOTE_TURN_SEC"):
+            self.assertIn("默认最多 %d 秒" % getattr(self.mod, name), limits[0])
+        self.assertIn("连续 %d 秒没有动静" % self.mod.ACP_TURN_SILENCE_SEC, limits[0])
+        options = [{"optionId": kind, "kind": kind} for kind in ("allow_once", "reject_once")]
+        for permission, word, kind in (("readonly", "拒绝", "reject_once"), ("work", "同意", "allow_once")):
+            self.assertIn("写 `%s` 的一律%s" % (permission, word), limits[1])
+            self.assertEqual(self.mod.pick_permission_option(options, permission), kind)
+        self.assertIn("一次只能做一个活，`doubao:desktop` 不能接着说", limits[-1])
+        for kind in ("GEMINI", "GROKBOT", "DOUBAO"):
+            self.assertEqual(getattr(self.mod, kind + "_MAX_CONCURRENT"), 1)
 
     def test_every_wait_has_a_limit(self):
         """Without one, a caller with a limit of its own is cut off and hears nothing."""
