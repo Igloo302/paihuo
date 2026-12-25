@@ -38,7 +38,7 @@ Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977
 ## Hard Security Rules
 
 - Loopback only (`127.0.0.1` or user-provided Tailnet HTTPS). Never bind `0.0.0.0`.
-- Never read, print, or paste raw secrets (`api-key.txt`, `paihuo key --raw`). `paihuo key --json` returns masked status and `key_path`.
+- Never read, print, or paste raw secrets (`api-key.txt`, `paihuo key --raw`, `paihuo mcp-config` without `--json`). `paihuo key --json` returns masked status and `key_path`.
 - Never run `uninstall --purge` or delete the data directory of an active service without explicit user confirmation.
 
 ## Docs
