@@ -4,7 +4,7 @@ Thank you for contributing to `paihuo`. The project stays intentionally small, d
 
 ## Core Principles
 
-1. **Pure stdlib, headless core:** `paihuo.py` and `paihuo_cli.py` use Python 3.9+ standard library only. Do not add third-party runtime dependencies, built-in GUIs, or implicit LLM calls inside the kernel.
+1. **Pure stdlib, headless core:** `paihuo.py`, `paihuo_cli.py` and `paihuo_tasks.py` use Python 3.9+ standard library only. Do not add third-party runtime dependencies, built-in GUIs, or implicit LLM calls inside the kernel.
 2. **Conclusion-only by default:** New adapters and routes should preserve full logs on disk (`logs/<sid>.md`) while keeping default responses focused on the `RESULT:` conclusion line.
 3. **Loopback-first security:** Services listen on `127.0.0.1` only. Never read browser/app credential vaults, never store raw tokens inline in config files, and never log secrets.
 4. **Docs match code:** Any change to routes, CLI flags, config fields, or MCP tools should update the relevant docs (`README.md`, `README_zh.md`, `SPEC.md`, `docs/plugins.md`, `skills/paihuo/SKILL.md`).

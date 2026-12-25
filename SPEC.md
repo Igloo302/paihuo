@@ -139,7 +139,7 @@ Values of `activity`:
 Key response fields:
 
 - `timed_out` *(boolean)*: If `true`, the task, or one of them, is still running, or its peer or Vibe Island could not be asked; call `wait` again instead of re-dispatching. With `summary`, the rows that are over have their conclusions already, or an `error` in their place. In a `run` without `summary`, look at rows with `error` first: one that says `node is gone` never finishes.
-- `attention` *(string, optional)*: Present only when action is needed. `input-required` means an A2A agent is asking a question (read with `show`, answer with `send`). Any other value indicates a user action required in Vibe Island; it does not end a wait. The row of a batch has it only when the turn is over: until then, `/pending` or a wait with the `sid` tells it.
+- `attention` *(string, optional)*: Present only when action is needed. `input-required` means an A2A agent is asking a question (read with `show`, answer with `send`). Any other value indicates a user action required in Vibe Island; it does not end a wait. The row of a batch has it during the turn too, and loses it when the user has answered.
 - `duration_sec` *(number | null)*: Elapsed seconds of the latest turn to one decimal place.
 - `process_exit_code` *(integer | null)*: Underlying process exit code (negative for signals), or `null` when unavailable/still running.
 

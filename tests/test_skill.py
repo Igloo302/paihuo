@@ -3,42 +3,47 @@
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 import unittest
 
-from tests.harness import ROOT, ServerCase
+from tests.harness import ROOT
+from tests.test_cli_tasks import TasksCase
 
 SKILL = os.path.join(ROOT, "skills", "paihuo", "SKILL.md")
 
 
-class SkillTest(ServerCase):
+class SkillTest(TasksCase):
     def setUp(self):
         super().setUp()
         with open(SKILL, encoding="utf-8") as fh:
             self.text = fh.read()
         self.blocks = re.findall(r"^```bash\n(.*?)^```$", self.text, re.S | re.M)
-        self.setup, self.health, *self.steps = self.blocks
+        tools = os.path.join(self.dir, "tools")
+        os.mkdir(tools)
+        with open(os.path.join(tools, "paihuo"), "w") as fh:
+            fh.write("#!/bin/sh\nexec %s %s \"$@\"\n" % tuple(map(shlex.quote, (sys.executable, self.script))))
+        os.chmod(os.path.join(tools, "paihuo"), 0o755)
+        self.env["PATH"] = tools + os.pathsep + self.env["PATH"]
 
-    def adapt(self, script):
-        """Point the script at the server of this test, as its reader would."""
-        script = script.replace("127.0.0.1:8977", "127.0.0.1:%d" % self.port)
-        return re.sub(r"(?m)^PAIHUO_DIR=.*$", "PAIHUO_DIR='%s'" % self.dir, script)
+    def section(self, title):
+        return self.text.split("## " + title)[1].split("\n## ")[0]
 
-    def bash(self, command, env=None):
+    def bash(self, command, code=0):
         done = subprocess.run(
-            ["bash", "-c", self.adapt(self.setup) + self.adapt(command)],
+            ["bash", "-c", command],
+            cwd=self.work,
+            env=self.env,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=env,
-            timeout=30,
+            timeout=60,
         )
-        self.assertEqual((done.returncode, done.stderr), (0, b""), command)
-        return done.stdout.decode("utf-8")
-
-    def ask(self, command):
-        payload = json.loads(self.bash(command))
-        self.assertNotIn("error", payload, command)
-        return payload
+        said = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
+        self.assertNotIn(self.secret, "".join(said))
+        self.assertEqual(done.returncode, code, (command,) + said)
+        return said[0]
 
     def test_the_head_names_the_skill(self):
         head = re.match(r"---\n(.*?)\n---\n", self.text, re.S).group(1)
@@ -48,56 +53,94 @@ class SkillTest(ServerCase):
         self.assertLessEqual(len(fields["description"]), 1024)
 
     def test_the_commands_of_the_walk_through(self):
-        work = os.path.join(self.dir, "workspace", "app")
-        os.makedirs(work)
-        self.mod.FOLDER_ROOTS = [self.dir]
-        targets, start, wait, show = self.steps
-        self.assertEqual(json.loads(self.bash(self.health))["status"], "ok")
-        self.assertIn('"id": "acp:mock"', self.ask(targets)["stdout"])
-        self.assertIn('"cli:codex"', start)
-        start = start.replace("cli:codex", "acp:mock").replace("~/code/app", work)
-        sid = self.ask(start)["sid"]
-        self.assertEqual(self.mod.load_registry()["sessions"][sid]["folder"], work)
-        done = self.ask(wait.replace("<sid>", sid))
-        self.assertEqual((done["activity"], done["timed_out"]), ("waiting_for_input", False))
-        found = self.ask(show.replace("<sid>", sid))
-        self.assertEqual((found["found"], found["result"]), (True, "mock acp ok"))
+        targets, run, wait = self.blocks
+        self.assertIn("acp:mock\n", self.bash(targets))
+        self.assertIn("run cli:codex --folder ~/code/app ", run)
+        there = os.path.join(self.dir, "workspace", "there")
+        os.mkdir(there)
+        run = run.replace("~/code/app", there)
+        said = json.loads(self.bash(run.replace("cli:codex", "acp:mock")))
+        [row] = said["sessions"]
+        self.assertEqual((row["result"], said["folder"]), ("mock acp ok", there))
+        # The text arrives as it stands there.
+        text = re.search(r"<<'TASK'\n(.*?)TASK\n", run, re.S).group(1)
+        said = json.loads(self.bash(run.replace("cli:codex", "acp:echo")))
+        self.assertIn(text.strip(), self.show(said["sessions"][0]["sid"])["markdown"])
+        # Exit code 4, and then the block that waits.
+        run = run.replace("cli:codex", "cli:gate").replace("--timeout 100", "--timeout 1")
+        label = json.loads(self.bash(run, 4))["run"]
+        self.open_gate()
+        said = json.loads(self.bash(wait.replace("<run>", label)))
+        self.assertEqual(said["sessions"][0]["result"], "gate open")
 
-    def test_the_commands_of_the_table(self):
-        sid = self.start("mock", run="batch")
+    def test_the_other_commands(self):
+        sid = self.start("acp:mock")
         self.wait(sid)
-        table = self.text.split("## 其他操作")[1].split("\n## ")[0]
-        commands = re.findall(r"`(paihuo [^`]+)`", table)
+        commands = re.findall(r"`(paihuo [^`]+)`", self.section("其他操作"))
         self.assertEqual(
-            [re.search(r"/\w+", command).group() for command in commands],
-            ["/send", "/wait", "/sessions", "/stop", "/archive"],
+            [command.split()[1] for command in commands],
+            ["send", "wait", "run", "show", "sessions", "cancel", "stop"],
         )
-        for command in commands:
-            command = command.replace("<sid>", sid).replace("<名字>", "batch")
-            self.assertEqual(self.ask(command).get("exit_code", 0), 0, command)
+        for command in commands[:-1]:  # The last one is named as a warning.
+            command = command.replace("cli:codex cli:claude", "acp:mock cli:say")
+            self.bash(command.replace("<sid>", sid))
         self.assertEqual(self.wait(sid), "done")
 
+    def test_the_fields_and_codes_it_names(self):
+        said = json.loads(self.bash("paihuo run cli:say x --json --model m"))
+        self.assertIn("ignored", said["sessions"][0])
+        with open(os.path.join(ROOT, "paihuo_tasks.py"), encoding="utf-8") as fh:
+            code = fh.read()
+        for word in ("task_failed", "needs_input", "no_conclusion", "attention", "truncated"):
+            self.assertIn("`%s`" % word, self.section("派一个活"))
+            self.assertIn('"%s"' % word, code)
+
+    def test_every_wait_has_a_limit(self):
+        """Without one, a caller with a limit of its own is cut off and hears nothing."""
+        for name in ("run", "wait", "send"):
+            commands = re.findall(r"^paihuo %s .+|`paihuo %s [^`]+`" % (name, name), self.text, re.M)
+            self.assertTrue(commands, name)
+            for command in commands:
+                self.assertIn("--timeout 100 --json", command)
+
     def test_the_errors_in_the_table_exist(self):
-        table = self.text.split("## 出错时")[1].split("\n## ")[0]
         with open(os.path.join(ROOT, "paihuo.py"), encoding="utf-8") as fh:
             code = fh.read()
-        messages = re.findall(r"^\| \d+ `([^`]+)`", table, re.M)
-        self.assertEqual(len(messages), 9)
+        messages = re.findall(r"^\| `([^`]+)`", self.section("出错时"), re.M)
+        self.assertEqual(len(messages), 5)
         for message in messages:
-            for part in message.split("…"):
-                self.assertIn(part.strip(), code)
+            self.assertIn(message, code)
 
-    def test_the_key_is_not_in_the_arguments_of_curl(self):
-        """Other users of the computer can see the arguments of a process."""
-        tools = os.path.join(self.dir, "tools")
-        os.mkdir(tools)
-        with open(os.path.join(tools, "curl"), "w") as fh:
-            fh.write('#!/bin/sh\necho "$@"\ncat "$3"\n')
-        os.chmod(os.path.join(tools, "curl"), 0o755)
-        env = dict(os.environ, PATH=tools + os.pathsep + os.environ["PATH"])
-        arguments, config = self.bash("paihuo /targets", env).split("\n", 1)
-        self.assertNotIn(self.mod.API_KEY, arguments)
-        self.assertIn("Bearer " + self.mod.API_KEY, config)
+    def test_what_else_is_written_about_the_commands(self):
+        """In AGENTS.md and llms.txt too, `run` is what to wait for: there may be no sid.
+
+        And zsh takes a # behind a command for one more word.
+        """
+        for name in ("AGENTS.md", "llms.txt", "README.md", "README_zh.md"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+                text = fh.read()
+            if "README" not in name:
+                self.assertIn("<bin_path> wait <run> --timeout 100 --json", text)
+            for block in re.findall(r"^```bash\n(.*?)^```$", text, re.S | re.M):
+                for line in block.splitlines():
+                    self.assertNotRegex(line, r"^paihuo .* # ", name)
+
+    def test_the_way_without_a_command(self):
+        """Somebody who can only send HTTP reads nothing but this section."""
+        text = self.section("不在这台电脑上，或只能发 HTTP 时").replace("cli:codex", "acp:mock").replace("~/code/app", self.work)
+        requests = re.findall(r"`(GET|POST) (/[^` ]+)(?: ({[^`]+}))?`", text)
+        self.assertEqual(
+            [path.split("?")[0] for _method, path, _body in requests],
+            ["/targets", "/start", "/wait", "/show", "/send", "/stop"],
+        )
+        sid, answers = "", []
+        for method, path, body in requests:
+            body = json.loads(body.replace("<sid>", sid)) if body else None
+            status, answer = self.call(method, path.replace("<sid>", sid), body)
+            self.assertEqual((status, answer.get("exit_code", 0)), (200, 0), path)
+            sid = sid or answer.get("sid") or ""
+            answers.append(answer)
+        self.assertEqual((answers[2]["timed_out"], answers[3]["result"]), (False, "mock acp ok"))
 
 
 if __name__ == "__main__":

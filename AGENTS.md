@@ -25,7 +25,7 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 
 也可用环境变量 `PAIHUO_JSON=1` 启用单行 JSON 输出（`install.sh` 与全部 `paihuo` 子命令，包括 `check-plugin` 和 `serve`，均支持 `--json` / `PAIHUO_JSON=1`）。系统服务注册失败时会自动回退到后台进程，并在 `service_fallback` 字段说明原因。
 
-退出码约定：`0` 成功，`1` 运行或检查失败（如服务未运行、端口冲突、缺少密钥、插件自查失败），`2` 命令行参数无效，`130` 用户中断。
+退出码约定：`0` 成功，`1` 运行或检查失败（如服务未运行、端口冲突、缺少密钥、插件自查失败），`2` 命令行参数无效，`130` 用户中断；派活的命令另有 `3`、`4`，见 3.2。
 
 ## 3. 关键 JSON 字段
 
@@ -48,6 +48,18 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 # --json 模式默认使用 <PAIHUO_API_KEY> 占位符；仅在受信任的本机脚本写配置文件时才加 --include-token
 <bin_path> mcp-config --client claude-code --json
 ```
+
+## 3.2 从命令行派活
+
+```bash
+<bin_path> targets --json
+<bin_path> run cli:codex --folder ~/code/app --timeout 100 --json - < task.md
+<bin_path> wait <run> --timeout 100 --json
+```
+
+- 结论在 `sessions[].result`。`run` 可以一次写几个目标，`sessions` 里各有一项。
+- 退出码：`0` 都做完了，`1` 有任务失败或对方在等回答（看 `code`：`task_failed`、`needs_input`、`refused`），`2` 命令写错了，`3` 服务没运行或连不上，`4` 还没有结论：任务还没做完（`still_running`），或已经结束但结论没取到（`no_conclusion`）。这时用返回的 `run` 再执行 `wait`，不要重新派。
+- 完整流程（接着说、停下、出错怎么办）见 `skills/paihuo/SKILL.md`。
 
 ## 4. 常见错误码与处理
 

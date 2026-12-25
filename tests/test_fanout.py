@@ -599,6 +599,26 @@ class FanoutTest(McpCalls, ServerCase):
         finally:
             self.mod.FANOUT_MAX_ACTIVE_BATCHES = orig_limit
 
+    def test_a_running_island_task_says_that_it_needs_the_user(self):
+        self.fake_island("print(json.dumps({'sid': 'isl-000001'}))\n")
+        row = {"sid": "isl-000001", "activity": "processing", "attention": "permission"}
+        self.mod.island_sessions = lambda _since: (0, json.dumps([row]), "", False)
+        body = {"tasks": [{"target": "auto-claude", "text": "x"}]}
+        run = self.call("POST", "/start", body)[1]["run"]
+
+        def attention():
+            payload = self.call("GET", "/wait?run=%s&timeout=1" % run)[1]
+            [found] = payload["sessions"]
+            self.assertEqual((found["status"], payload["timed_out"]), ("running", True))
+            return found.get("attention")
+
+        self.assertEqual(attention(), "permission")
+        row["attention"] = ""  # The user has answered.
+        self.assertIsNone(attention())
+        row["activity"] = "done"
+        payload = self.call("GET", "/wait?run=%s&timeout=5" % run)[1]
+        self.assertFalse(payload["timed_out"], payload)
+
     def test_stop_all_cancels_queued_batch_and_wakes_wait(self):
         status, started = self.call(
             "POST",
@@ -677,6 +697,19 @@ class FanoutNodeTest(NodeCase):
         )
         self.assertEqual(status, 400)
         self.assertIn(b"no second hop", raw)
+
+    def test_a_running_task_on_a_node_says_that_it_needs_the_user(self):
+        stub = self.box()
+        waits = {"activity": "processing", "attention": "permission", "timed_out": True}
+        stub.script["/wait"] = [waits]
+        body = {"tasks": [{"target": "box/cli:stub", "text": "x"}], "wait": True, "timeout": 2}
+        status, payload = self.mac.call("POST", "/start", body)
+        self.assertEqual((status, payload["timed_out"]), (200, True), payload)
+        [row] = payload["sessions"]
+        self.assertEqual((row["status"], row.get("attention")), ("running", "permission"))
+        stub.script["/wait"] = [None]
+        payload = self.mac.call("GET", "/wait?run=%s&timeout=30" % payload["run"])[1]
+        self.assertEqual((payload["timed_out"], payload["counts"]["ok"]), (False, 1), payload)
 
 
 if __name__ == "__main__":
