@@ -32,6 +32,12 @@ python3 -m unittest discover -t . -s tests
 python3 tests/smoke.py
 ```
 
+`tests/conformance` checks a running paihuo against [SPEC.md](SPEC.md) from outside, and `tests/test_conformance.py` runs it in the unit test suite. A change to a rule in SPEC.md needs a change to its check, and to the broken rule in the test that proves that the check notices it:
+
+```bash
+python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
+```
+
 ## Pull Requests
 
 - Keep each PR focused on a single change or issue.

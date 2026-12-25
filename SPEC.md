@@ -5,20 +5,24 @@
 
 This document specifies the minimal, deterministic wire contract of `paihuo`: a pure-CLI, headless, agent-friendly local multi-agent dispatch router. Any implementation in any language that conforms to this spec can interoperate with `paihuo` clients, MCP hosts, peer routers, and plugin adapters.
 
+MUST, SHOULD, and MAY are used only where a client or the conformance check (Section 8) depends on it. Everything else describes the reference implementation.
+
 ---
 
 ## 1. Transport, Addressing & Auth
 
 - **Default bind:** `127.0.0.1:8977` (loopback only; configurable via `PAIHUO_PORT`, `1..65535`). Cross-machine exposure is delegated to an encrypted tunnel (e.g. Tailscale Serve HTTPS or SSH local forwarding), never `0.0.0.0`.
-- **Auth:** `Authorization: Bearer <api-key>` on every route **except**:
-  - `GET /health`
-  - `GET /a2a/<target>/.well-known/agent-card.json` (A2A Agent Cards)
-- **Content type:** `application/json` (UTF-8).
+- **Auth:** `Authorization: Bearer <api-key>` on every route. Without the right key the answer to `GET`, `POST` and `DELETE` MUST be `401` with `WWW-Authenticate: Bearer`. The only exceptions:
+  - `/health`
+  - A2A Agent Cards: `GET /a2a/<target>/.well-known/agent-card.json` (also `.well-known/agent.json` and `/a2a/<target>/` itself), where `<target>` is an `acp:` or `cli:` target of this machine. Any other `GET` below `/a2a/` or `/.well-known/` is `404`, with or without a key.
+- **Content type:** Every answer to `GET`, `POST` and `DELETE` that has a body MUST be `application/json` (UTF-8).
+- **Request body:** One JSON object, else `400`. `/mcp` also takes a JSON array of messages and answers with an array; an empty one is `400`. The `Content-Type` of a request is checked only below `/a2a/`. A body of 1,000,000 bytes and chunked transfer MUST be accepted. A larger body is `413` on `/mcp` and `/a2a/`, and `400` on all other routes.
+- **Errors:** A refused request has a status of `400` or more and MUST carry `{"error": "<text>"}`, sometimes with details next to it (`stderr`, `node`). For `400`, `403` and `413`, `/mcp` gives a JSON-RPC error with `id: null` instead, and so does `/a2a/` for `413`.
 - **MCP endpoint:** `POST /mcp` (also `/mcp/`) speaking Streamable HTTP JSON-RPC 2.0.
-  - Supported `MCP-Protocol-Version` values: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` (omitted header accepted; `initialize` responds with `2025-11-25`).
+  - It is stateless: there is no session id, and `initialize` MAY be left out. The answer is always one JSON body, never SSE. A notification gets `202` without a body.
+  - Supported `MCP-Protocol-Version` values: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. An omitted header is accepted, any other value is `400`. `initialize` ignores the header; it answers with the `protocolVersion` that the client asked for if it is one of the four, else with `2025-11-25`.
   - `GET /mcp` returns `405` (`Allow: POST, DELETE`); `DELETE /mcp` returns `204`.
-  - When an `Origin` header is present, only `http(s)://localhost|127.0.0.1|[::1]` (any port) or `https://<same-Host>` is accepted; all others return `403`.
-  - Max request body: `1 MB` (chunked transfer supported).
+  - When an `Origin` header is present, only `http(s)://localhost|127.0.0.1|[::1]` (any port) or `https://<Host>` (as in the `Host` header of the request) is accepted; all others return `403`. Other routes do not look at `Origin`; the key protects them.
 - **Determinism:** The kernel performs only deterministic routing, process/protocol supervision, and rule-based result extraction. It has no built-in UI and makes no implicit LLM calls.
 
 ---
@@ -30,85 +34,153 @@ The minimal dispatch loop uses four primitives, exposed over both HTTP and MCP (
 | Primitive | HTTP Route | MCP Tool | Read-only | Purpose |
 | --- | --- | --- | --- | --- |
 | `targets` | `GET /targets` | `targets` | Yes | Discover routable target IDs and adapter availability |
-| `start` | `POST /start` | `start` | No | Dispatch a task to a target; returns `sid` immediately |
-| `wait` | `GET /wait?sid=...` or `?run=...` | `wait` | Yes | Block until turn completion, attention required, or timeout |
+| `start` | `POST /start` | `start` | No | Dispatch a task to a target, or several at once; returns without waiting for the turns |
+| `wait` | `GET /wait?sid=...`, `?sids=...` or `?run=...` | `wait` | Yes | Block until the turns are over, or until the timeout |
 | `show` | `GET /show?sid=...` | `show` | Yes | Fetch the conclusion line (`extract=result`) or paged output |
 
-For 1:1 parity with HTTP routes, the MCP server exposes 13 additional management/bridge tools (17 total): `send`, `stop`, `archive`, `resume`, `restart`, `sessions`, `pending`, `usage`, `earlier`, `find`, `tasks`, `inbox`, `health`.
+For 1:1 parity with HTTP routes, the MCP server exposes 13 additional management/bridge tools (17 total). Each has a route of the same name and takes the same fields (`?` = optional):
+
+- `GET`, with the fields in the query: `sessions`, `pending`, `health`; from Vibe Island only: `usage`, `earlier` (`limit?`), `find` (`q`, `timeout?`), `tasks` (`pending?`), `inbox` (`limit?`).
+- `POST`, with the fields in a JSON body: `send` (`sid`, `text`, and for Vibe Island sessions `steer?`), `stop`, `archive` (`sid`); for Vibe Island sessions only: `resume`, `restart` (`sid`).
+
+Tools for `GET` routes MUST have `readOnlyHint: true`, the others `readOnlyHint: false` and `destructiveHint: true`.
+
+**Form of a value**, in a body, in a query and in the arguments of a tool:
+
+- **Boolean:** `true`, `1`, `"1"`, `"true"` and `"yes"` are true; `false`, `0`, `"0"`, `"false"` and `"no"` are false. Case and spaces around it do not count. `summary`, and in a batch `report` and `wait`, MUST be one of these, else `400`. For one task, any other string or integer in `report` is false; in `steer` and `pending`, everything else is.
+- **Integer:** Also as a string of digits.
+- **Characters** are Unicode code points in all limits, not bytes or UTF-16 units.
+- **`sid`:** Its first characters MUST do as well if they are at least `6`, without `<node>/`, and fit exactly one session, archived ones included. If they fit none it is `404`, if several `409`. Answers have the full `sid`; only with `sids`, the row of a session of a peer or of Vibe Island has what was asked for. For Vibe Island only `wait` does this, with `404` in both cases; else its CLI decides.
+
+**Form of an answer.** Over HTTP, `/targets`, `/sessions`, `/pending` and `/show` (without `extract`) answer `{"exit_code", "stdout", "stderr", ...}`, where `stdout` MUST hold a JSON object as text. `exit_code` is that of the router or of the Vibe Island CLI, never that of the agent (`process_exit_code`). `/send`, `/stop` and `/archive` answer in the same form, with an empty `stdout` unless the session is one of Vibe Island; next to it `/send` has the `sid`, and the other two may have a `note` (Section 6). What the Vibe Island CLI answers is passed on with `200` even if the command failed (but for `/wait` and timeouts, see Section 7): a client MUST look at `exit_code` too, and finds the reason in `stderr`.
+
+For `/sessions` and `/pending`, `stdout` holds `{"sessions": [{"sid", "activity", "attention", "result", "preview": {"user"}, "target", "mine", "duration_sec", "process_exit_code", ...}]}`. `preview` MUST hold nothing but `user`. `attention` is empty or `null` if no action is needed; `/pending` has only the rows where it is not. `mine` says whether this router started the session. The newest session comes first; those of peers follow after all others, and have `node` and `run` too.
+
+Over MCP, `tools/call` MUST return one `content` item of type `text` that holds a JSON object. It has the fields of the HTTP answer; except for `start`, `send` and `stop`, a JSON object in `stdout` takes the place of `exit_code` and `stdout`. `isError: true` means that the call was refused or failed, with the reason in `error` or `stderr`. A turn that failed or is still running is not an error, and neither is a batch in which tasks failed. JSON-RPC errors are for the protocol only: `-32601` for an unknown method, `-32602` for an unknown tool or for `arguments` that are not an object.
 
 ### 2.1 `targets`
 
-Returns available targets (local standard targets first, then local experimental targets, then configured peer nodes if any). Every target row includes `"tier": "standard"` or `"tier": "experimental"` (for peer nodes, a valid `tier` returned by the peer is preserved; otherwise it is inferred from the target ID).
+Returns `{"targets": [{"id", "tier", ...}], "folders": [...]}`. `id` is what `start` takes. `tier` MUST be in every row and is `"standard"` or `"experimental"`; only the bridges of Section 6.1 are experimental.
 
-Must not fail the whole call solely because an optional bridge (such as Vibe Island) is missing or closed, or because an experimental adapter fails to load, crashes, or hangs during probing. Experimental adapters can be toggled via `PAIHUO_EXPERIMENTAL` (unset/`1`/`true`/`all` enables all; `0`/`false`/`no`/`off`/`none` disables all; comma-separated adapter kinds such as `gemini` enable a subset; unknown tokens emit a one-time warning to `stderr`). When an experimental adapter encounters an actual fault (`load failed`, `probe failed`, or `probe timed out`), the response includes an inline `"experimental"` map (`{<kind>: <reason>}`) while keeping standard targets and healthy experimental targets available; the `"experimental"` key is omitted when no faults occur (including when bridges are absent, missing, or disabled).
+The targets of this machine come first, the standard ones before the experimental ones. Those of configured peer nodes follow; they have a `node` field too. They keep the `tier` that the peer gives; if a peer gives none of the two, it is inferred from the ID.
+
+The call MUST NOT fail solely because an optional bridge (such as Vibe Island) is missing, closed or broken. Degradation is reported inline, next to `stdout`: `island` and `hint` (values in Section 4), `nodes` and `plugins` as `{"<name>": "ok" | "<reason>"}`, and `experimental` (Section 6.1). One exception: if the Vibe Island app is open but does not answer for 60 seconds, the call is `504`.
 
 ### 2.2 `start`
 
-Single-task request body (JSON):
+**One task.** Request body (JSON):
 
-- `target` *(string, required)*: Target ID from `targets` (e.g. `cli:codex`, `acp:mock`, `a2a:echo`, `<plugin>:<target>`, or `<node>/<target>`).
+- `target` *(string, required)*: Target ID from `targets` (e.g. `cli:codex`, `acp:mock`, `a2a:echo`, `<plugin>:<target>`, `<node>/<target>`, or a Vibe Island ID without a prefix).
 - `text` *(string, required)*: Self-contained task prompt.
-- `folder` *(string, optional)*: Working directory (`/` absolute or `~`-prefixed). Validated against allowed roots (`PAIHUO_FOLDERS`); returns `400` if relative/missing, `403` if disallowed.
-- `model` *(string, optional)*: Passed only to targets that accept it (e.g. `grokbot:desktop`, plugins declaring `model`).
+- `folder` *(string, optional)*: Working directory (`/` absolute or `~`-prefixed) on the machine of the target, for ACP and CLI targets and plugins that declare it. `400` if relative, or if allowed but missing; `403` if outside the allowed roots (`PAIHUO_FOLDERS`; by default the home directory without its hidden folders and `Library`), whether it exists or not. The router's own folder and those above it are never allowed. Vibe Island gets the value unchecked. Without `folder` the task runs in a workspace of the router.
+- `model` *(string, optional)*: Passed only to targets that accept it (e.g. Vibe Island, plugins declaring `model`).
 - `effort` *(string, optional)*: Passed only to targets that accept it.
-- `run` *(string, optional)*: Batch label recorded locally to group multiple sessions for `wait(run=...)`.
+- `run` *(string, optional)*: Label recorded locally to group multiple sessions for `wait(run=...)`.
 - `report` *(boolean, optional)*: When `true`, appends an instruction requesting a trailing `RESULT: <one-line conclusion>` or `RESULT: FAIL <reason>` line.
+
+An optional field that is `null` counts as left out. A field of another type and an empty `text` MUST be `400`. Leave an optional field out rather than send an empty string: in `folder`, `model`, `effort` and `run` the reference refuses that with `400`.
 
 Response includes:
 
 - `sid` *(string)*: Unique session identifier (`<node>/<sid>` for peer targets).
-- `ignored` *(array of strings, optional)*: Fields supplied by the caller that the target does not support.
+- `ignored` *(array of strings, optional)*: Those of `folder`, `model` and `effort` that the caller supplied and the target does not support. Unknown fields are dropped silently.
+- `run` and `node` *(string, optional)*: The label, and the peer that runs the task.
 
-Batch fan-out request body (mutually exclusive with top-level `target`):
+An unknown `acp:`, `cli:`, `a2a:` or bridge target, or one of an enabled plugin or a configured peer, MUST be `400`. Any other name is passed to Vibe Island; if that fails, the answer is `200` with a non-zero `exit_code` and no `sid`.
 
-- `tasks` *(array of objects, required, `1..32`)*: Independent branches. Each item requires `target` and accepts optional `id` (unique, `<= 64` chars; defaults to `t1`, `t2`, ...), `text`, `folder`, `model`, `effort`, `report`, and `timeout` (`1..86400` seconds).
-- `text`, `folder`, `model`, `effort`, `report` *(optional)*: Batch-level defaults inherited by tasks that omit them.
-- `run` *(string, optional)*: Unique batch label (`409` if already used); auto-generated as `run-<hex>` when omitted.
-- `max_concurrent` *(integer, optional)*: Max branches running concurrently (`1..16`, default `4`). Branches encountering target `429` slot limits queue with backpressure until admitted, cancelled, or timed out.
-- `task_timeout` *(integer, optional)*: Default per-task timeout in seconds (`1..86400`). A branch that exceeds its timeout is stopped (`exec_stop`), marked `status: "timed_out"` with `result: "FAIL task timeout after Ns"`, and isolated so sibling branches continue.
-- `wait` *(boolean, optional)*: When `true`, blocks for convergence and returns the `wait` summary payload (default `timeout`: `120`s on HTTP, `45`s on MCP). When `false` (default), returns `{run, max_concurrent, counts, tasks}` immediately.
+**Without a `sid` nothing was started**, with three exceptions, after which the task may be running: `504`, the `502` `invalid answer from node` (Section 5), and a `200` with the `exit_code` `0`.
+
+ACP and plugin targets answer when the agent has opened its session (up to 60 seconds), or with `502` if it cannot. A CLI target always gets a `sid`; if its command cannot start, the session is `failed`.
+
+**A batch.** With `tasks` in the place of `target`, one call dispatches several independent tasks. The router starts them in the order given, at most `max_concurrent` at a time. Request body (JSON):
+
+- `tasks` *(array of `1..32` objects, required)*: Each has a `target`, and may have:
+  - `text`, `folder`, `model`, `effort`, `report`: As for one task. Without them, the fields of the same name next to `tasks` count.
+  - `id` *(string)*: Its name in the batch, at most 64 characters and no two alike. Tasks without one get the first of `t1`, `t2`, ... that are free.
+  - `timeout` *(integer)*: In the place of `task_timeout`.
+- `run` *(string, optional)*: The label of the batch. `409` if it was used before, also by a single task. Without it the router makes one up (the reference: `run-<hex>`).
+- `max_concurrent` *(integer, optional)*: `1..16`, by default `4`.
+- `task_timeout` *(integer, optional)*: Seconds in `1..86400` for the turn of each task, counted from the start of its session. Then the router stops the session as `/stop` does, and the task is `timed_out` with the result `FAIL task timeout after <n>s`.
+- `wait` *(boolean, optional)*: If `true`, the call answers as `wait` with this `run` does (Section 2.3), and `timeout` is that of `wait`, with the same default. If not, it answers at once with `{"run", "max_concurrent", "counts", "tasks": [{"id", "target", "sid", "status"}]}`. There `sid` is `null` for a task that has not started: `wait` tells it later.
+
+Rules for a batch:
+
+- A call of a wrong form MUST be `400`, and then nothing is started: a field of another type, an empty text, a number out of range, an `id` that is too long or there twice, no task or too many, or a `target` next to `tasks`.
+- What shows only at the start of a task MUST NOT stop the others: the answer is `200`, and this task is `failed`. That goes for an unknown target, and for a `folder` that is relative, missing or not allowed.
+- If a target has no free slot (`429`), the task MUST wait for one. It gives up after its own timeout and is then `timed_out`, or after 60 seconds if it has none and is then `failed`. This time does not count for the turn.
+- A finished ACP or plugin session of a batch gives up its slot when new work needs it. It is `done` then, and `/send` is as after the end of any session (Section 6). This is not so on a peer, which does not know of the batch: there it counts like that of a single task.
+- No call ends a batch. `/stop` ends one session, and the next task begins.
+- The router keeps the last 64 batches, in memory only. After that, or after a restart, tasks that had not started are lost, and `run` stands for the sessions that were started, like the label of single tasks (`404` if there are none).
+- A single task that is started later with the `run` of a batch does not become part of it: `wait` does not show it while the router has the batch.
+
+Without `tasks`, the fields `max_concurrent`, `task_timeout`, `wait` and `timeout` are dropped silently. `target: null` next to `tasks` counts as left out, but the reference refuses `tasks: null` next to a `target` with `400`.
 
 ### 2.3 `wait`
 
 Parameters:
 
-- `sid` *(string)*, `sids` *(comma-separated string or repeated `sid=` on HTTP; string array `1..32` on MCP)*, or `run` *(string)*. Provide exactly one selector. Unknown `run` returns `404`.
-- `summary` *(boolean, optional)*: Include normalized `status`, `result`, `counts`, and `summary`. Defaults to `true` for `sids` and batch runs created via `start(tasks=...)`, and `false` for legacy `run` labels (preserving byte-for-byte compatibility).
-- `timeout` *(integer, optional)*: Seconds in `1..600`. Defaults: **`120`** on HTTP `GET /wait`, **`45`** on MCP `wait` (to stay inside typical client tool-call timeouts).
+- One of these three. None, or more than one, MUST be `400`:
+  - `sid` *(string)*: One session. An unknown one returns `404`.
+  - `sids`: `1..32` sessions. Over HTTP a string with commas between them, or `sid` more than once; over MCP an array of strings. One that is repeated counts each time, but gets one row.
+  - `run` *(string)*: The sessions with this label. An unknown one returns `404`.
+- `summary` *(boolean, optional)*: Whether to tell the conclusions too, see below. `true` by default for `sids` and for the `run` of a batch, `false` for any other `run`; with `sid` it has no effect. With `true`, a `run` of more than 32 sessions that is no batch is `400`.
+- `timeout` *(integer, optional)*: Seconds in `1..600`; less is `400`, more counts as `600`. Defaults: **`120`** on HTTP `GET /wait`, **`45`** on MCP `wait` (to stay inside typical client tool-call timeouts).
 
-Terminal/attention states (`activity`):
+With `sid` the response has the fields below. With `sids` or `run` it is `{"timed_out", "sessions": [...]}`, and `run` if that was asked for. There is one row for each session, in the order asked for or started, with the fields below, but one `timed_out` for all. With `sids`, with `summary` and in a batch a row also has `target`, if that is known. A row has `error` too, and often `stderr`, if something is wrong with it (see the end of this section).
 
-- `processing`: Still running.
+Values of `activity`:
+
 - `waiting_for_input`: Turn finished and the session accepts `/send` (or is waiting for input).
-- `done`: Turn/session completed (note: for CLI targets, `done` only means the process ended — always inspect `result` to judge whether the task succeeded).
-- `failed`: Turn failed (timeout, process error, protocol error, or server restart).
-- `missing`: Session was not found on the backing source (e.g. vanished from Island for 15s during one poll, or removed on a peer).
+- `done`: Turn/session completed, or ended by `/stop` (note: for CLI targets, `done` only means the process ended — always inspect `result` to judge whether the task succeeded). Some sessions still accept `/send`; see Section 6.
+- `failed`: Turn failed (timeout, process error, command that cannot start, no output, protocol error, or server restart).
+- `missing`: In rows only: the session is unknown, or it vanished from its backing source (e.g. from Island for 15s during one poll, or removed on a peer). A single `sid` returns `404` instead.
+- Anything else, such as `processing`, or `queued` for a task of a batch that has not started. Only the four above end a wait, and clients MUST take every other value as not over.
 
 Key response fields:
 
-- `timed_out` *(boolean)*: If `true`, the task is still running; call `wait` again instead of re-dispatching. In multi-branch mode (`sids`, batch runs, `summary=true`), completed branches already carry their conclusions when `timed_out` is `true`.
-- `attention` *(string, optional)*: Present only when action is needed. `input-required` means an A2A agent is asking a question (read with `show`, answer with `send`). Any other value indicates a user action required in Vibe Island.
-- `duration_sec` *(number | null)*: Elapsed seconds to one decimal place.
+- `timed_out` *(boolean)*: If `true`, the task, or one of them, is still running, or its peer could not be asked; call `wait` again instead of re-dispatching. With `summary`, the rows that are over have their conclusions already. In a `run` without `summary`, look at rows with `error` first: one that says `node is gone` never finishes.
+- `attention` *(string, optional)*: Present only when action is needed. `input-required` means an A2A agent is asking a question (read with `show`, answer with `send`). Any other value indicates a user action required in Vibe Island; it does not end a wait. The row of a batch has it only when the turn is over: until then, `/pending` or a wait with the `sid` tells it.
+- `duration_sec` *(number | null)*: Elapsed seconds of the latest turn to one decimal place.
 - `process_exit_code` *(integer | null)*: Underlying process exit code (negative for signals), or `null` when unavailable/still running.
 
-Summary mode fields (present for `sids`, batch runs, and `summary=true`):
+**With `summary`**, every row also has `status` and `result`, and next to the rows there are `counts` and `summary`:
 
-- Per-branch `status`: `"ok" | "failed" | "timed_out" | "running" | "queued"` (`RESULT: FAIL` classifies as `"failed"` even when `activity` is `"done"`).
-- Per-branch `result`: Single-line extracted conclusion (or `FAIL ...` for isolated errors/timeouts), capped at `300` chars.
-- `counts`: `{"total", "ok", "failed", "timed_out", "running", "queued"}`.
-- `summary`: Deterministic rule-based multi-line text (`<ok>/<total> ok[, ...]` header followed by `- [<status>] <label>: <note>` lines), capped at `4000` chars.
-- Isolation guarantee: start errors, non-zero exits, `RESULT: FAIL`, per-task timeouts, unknown/ambiguous local `sid`s, unreachable/gone nodes, and closed/failing Vibe Island only isolate the affected branch; healthy sibling branches still complete and return conclusions.
+- `status`: The first of these that fits:
+  - `timed_out` (batches only): Stopped after its timeout, or without a slot for that long. Its `activity` is `failed`.
+  - `queued` (batches only): Not started yet.
+  - `failed`: The row has an `error`, `activity` is `failed` or `missing`, or the conclusion is `FAIL` or begins with `FAIL ` or `FAIL:`. Outside a batch, that includes a peer that could not be asked: as long as the response has `timed_out: true`, its session may still turn out well.
+  - `ok`: The turn is over. This is also said if there is no conclusion or a peer did not hand it over (`result` is empty), and if the agent has asked a question (`attention`).
+  - `running`: Anything else.
+- `result`: The conclusion (Section 3) as one line, with one space for each run of white space, cut at 300 characters; `""` without one and during the turn. For a row with an `error`, see below.
+- `counts`: `{"total", "ok", "failed", "timed_out", "running", "queued"}`: how many rows there are, and how many with each `status`.
+- `summary`: The same as text for a reader, made by fixed rules: first `<ok>/<total> ok`, with `, <number> <status>` for each other status that occurs, in the order of `counts`, then a line `- [<status>] <name>: <result>` for each row. `<name>` is `<id> (<target>)` in a batch, else `<target> (<sid>)`, or only the `sid` if the target is not known. `<result>` is cut at 200 characters; if it is empty, the `error`, the `attention` or a remark is in its place. The whole has at most 4000 characters, and its last line tells how many rows are missing if they do not all fit.
+
+In the response for a batch, `max_concurrent` and, in every row, `id`, `target`, `status` and `result` are always there; `summary=false` leaves out only `counts` and `summary`. `sid` is `null` if no session was started; if one was, the row also has `ignored`, as in Section 2.2. A row does not change any more once its task is over, not even after another `/send`: ask for a later turn with `sid` or `sids`.
+
+With `sids`, with `summary` and in a batch, trouble with one session MUST NOT hide the others: the answer is `200`, and the row tells of it. With `sids` and for the `run` of single tasks:
+
+- What this router finds itself is over at once, even if the session goes on. `activity` is `missing` for an unknown `sid`, and `failed` for an ambiguous one, for a peer that is gone and for a Vibe Island that is closed or fails. `result` is `FAIL <error>`.
+- A `sid` that its peer or Vibe Island does not know is `missing` too, but without an `error`, and `result` is `""`. For one of Vibe Island this takes 15 seconds, with the `activity` `null` until then.
+- After any other error of a peer (no answer, a refused key, an ambiguous `sid`), `activity` is `null` and `result` is `""`. The row is not over: the peer is asked again until the timeout.
+
+Without `summary`, a `run` of single tasks differs in two points: a peer that is gone is not over either, and a Vibe Island that fails makes the whole call fail (`502`, `504`).
+
+In a batch, any error ends the task, with `FAIL <error>` as its `result`. Only a peer that gives no answer, or whose proxy answers for it with `5xx`, is asked again for 30 seconds first.
 
 ### 2.4 `show`
 
 Parameters:
 
 - `sid` *(string, required)*
-- `extract` *(string, optional)*: Set to `"result"` to return only the conclusion line.
-- `limit` *(integer, optional)*: Page size (`0` returns no items).
-- `offset` *(integer, optional)*: Pagination offset.
+- `extract` *(string, optional)*: Set to `"result"` to return only the conclusion line; any other value is `400`.
+- `limit` *(integer, optional)*: Page size (`0` returns no items). By default `20`, but for a Vibe Island session without `offset` all that its CLI gives.
+- `offset` *(integer, optional)*: How many of the newest items to skip.
 
-Response includes `duration_sec`, `process_exit_code`, optional `attention`, and optional `files`: absolute paths of the files that a plugin handed back in the latest turn (in `logs/files/<sid>/` of the machine where it ran), or that `gemini:web` downloaded.
+`stdout` holds `{"sid", "markdown", "items": [{"text"}, ...]}`: the output of the latest turn, one item for each line, oldest first within the page. `markdown` is the whole output and is not paged. What Vibe Island puts in its items is up to it.
+
+With `extract=result` the response has `found` *(boolean)* and `result` *(string, empty if not found)* instead.
+
+Response includes `duration_sec`, `process_exit_code` and optional `attention`. If a plugin has handed back files in the latest turn, `files` lists their absolute paths on the machine of the session (the reference keeps them in `logs/files/<sid>/`). It is in the JSON object in `stdout`, or next to `result` with `extract=result`.
 
 ---
 
@@ -116,21 +188,22 @@ Response includes `duration_sec`, `process_exit_code`, optional `attention`, and
 
 To protect the calling agent's context window from long transcripts:
 
-1. Full output is streamed to `logs/<sid>.md` (stderr to `logs/<sid>.stderr.log`).
-2. `registry.json` and default list views (`/sessions`, `/pending`) store only the extracted conclusion line (`result`).
+1. The full output of the latest turn is kept on disk (the reference uses `logs/<sid>.md`, and `logs/<sid>.stderr.log` for stderr). Of ACP, plugin and A2A output only the first 2 MB are kept.
+2. List views (`/sessions`, `/pending`) MUST show no output but the extracted conclusion line (`result`) and at most 80 characters in `preview.user`. `result` is `""` when there is none, and `null` for Vibe Island sessions.
 3. **Extraction rule (`extract=result`):**
-   - Look for the last line beginning with `RESULT:`.
+   - Look for the last line beginning with `RESULT:` (upper case; spaces before it are allowed).
    - `RESULT: <conclusion>` yields `found: true`, `result: "<conclusion>"`.
-   - `RESULT: FAIL <reason>` yields a failure conclusion.
-   - If a turn fails or exits non-zero without a `RESULT:` line, synthesize `FAIL ...` (e.g. `FAIL exit <code>: <reason>` or `FAIL cannot start: <err>`), capped to one line (`<= 300` chars).
-   - If no `RESULT:` line exists on a normal finish, return `found: false` so the caller can opt into reading paged output.
-4. **Payload cap:** Non-list responses are bounded to `6000` characters (`MAX_CHARS`). For `/show`, implementations first drop `markdown` (`markdown_truncated: true`) and then drop oldest items (`truncated: true`) while guaranteeing valid JSON. `/sessions`, `/pending`, and `/targets` are never truncated.
+   - `RESULT: FAIL <reason>` yields a failure conclusion. It does not change `activity`.
+   - If a turn fails, `result` is `FAIL ...` with `found: true` (e.g. `FAIL exit <code>: <reason>` or `FAIL cannot start: <err>`), even after another `RESULT:` line. For CLI and A2A targets this is one line (`<= 300` chars); the reason of an ACP agent or a plugin may be longer. Clients SHOULD test only for the prefix `FAIL`.
+   - If no `RESULT:` line exists on a normal finish, return `found: false` so the caller can opt into reading paged output. A CLI target uses what its config names instead (the last line or a JSON field); if that is not there either, the turn is `failed` with `FAIL extract`.
+   - Ask after `wait`: while a turn runs, `found` is `false` or the result is preliminary.
+4. **Payload cap:** Except in `/sessions`, `/pending` and `/targets`, which are never truncated, `stdout` MUST hold at most `6000` characters (`MAX_CHARS`); `result` and the rows of `wait` are outside this cap. For `/show`, implementations first drop `markdown` (`markdown_truncated: true`) and then drop oldest items (`truncated: true`) while guaranteeing valid JSON. Other Vibe Island output is cut off (`truncated: true`) and may then not parse.
 
 ---
 
 ## 4. Health & Degradation Semantics
 
-`GET /health` requires no auth and returns only counts and status:
+`GET /health` requires no auth and MUST return only counts and status:
 
 ```json
 {
@@ -141,9 +214,6 @@ To protect the calling agent's context window from long transcripts:
     "acp": 2,
     "cli": 4,
     "a2a": 1,
-    "grokbot": 0,
-    "gemini": 0,
-    "doubao": 0,
     "plugins": 1,
     "nodes": 1
   },
@@ -151,11 +221,13 @@ To protect the calling agent's context window from long transcripts:
 }
 ```
 
-Optional target status values for `island`:
+The counts are numbers of targets; `nodes` is the number of configured peers, whether they answer or not. A kind that a router does not have may be missing; the bridges of Section 6.1 add their own.
+
+Values for `island` (always there in `/health`; in the lists of Section 2 only if it is not `ok`):
 
 - `"ok"`: Ready.
 - `"missing"`: CLI not installed (`targets.island` is `null`). Not a fatal error; all other targets continue working.
-- `"not_running"`: CLI installed but host app (Vibe Island) is closed (`targets.island` is `null`, includes `hint`). Not a fault.
+- `"not_running"`: The CLI failed and the host app (Vibe Island) is closed (`targets.island` is `null`, includes `hint`). Not a fault.
 - `"error"`: Host app is running (or state cannot be checked) and the CLI failed or timed out (`targets.island` is `null`).
 
 ---
@@ -164,22 +236,38 @@ Optional target status values for `island`:
 
 Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`).
 
-- Requests are forwarded **at most one hop**. If a forwarded request attempts to hop again to a third node, return HTTP `400` with `error: "no second hop"`.
-- `run` labels remain local to the entry node so `wait?run=` can converge across local and remote sessions.
+- A router MUST send `X-Paihuo-Hop: 1` with every request to a peer; only the presence of the header counts. The receiver then lists only its own targets and sessions, without `nodes`.
+- Requests are forwarded **at most one hop**. If a forwarded request attempts to hop again to a third node, return HTTP `400` with `error: "no second hop"`. In a batch, only the tasks for a third node fail with it.
+- `run` labels and batches remain local to the entry node so `wait` can converge across local and remote sessions. A peer gets a `/start` with one task for each task of a batch.
+- Errors of the peer itself are passed on with their status. These and the `502` and `504` errors below have a `node` field, and often the reason in `stderr`; `410` has neither.
 - Node error mappings:
-  - `502`: `node unreachable`, `node refused the key`, `invalid answer from node`
-  - `504`: `no answer from node` (do **not** auto-retry `/start` or `/send`; inspect `/sessions` first)
-  - `410`: `node is gone`
+  - `502`: `node unreachable`, `node refused the key` (nothing was started), `invalid answer from node` (the task may be running)
+  - `504`: `no answer from node` (the task may be running)
+  - `410`: `node is gone` (removed from `nodes.json`)
+- When the task may be running, do **not** auto-retry `/start` or `/send`; inspect `/sessions` first. The same goes for a task of a batch that failed with such an `error`.
 
 ---
 
 ## 6. Adapter & External Protocol Boundaries
 
-- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`). A plugin with `files: true` can hand back files as `resource_link`. Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
-- **ACP targets and plugins after the end of a session:** An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability the answer is `410`. `/stop` returns a `note` when the conversation stays; `/archive` ends it for good.
-- **A2A Server (`/a2a/<target>/`):** Exposes ACP and CLI targets over A2A 1.0 (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`) and 0.3 (`message/send`, `tasks/get`, `tasks/cancel`).
-- **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S) with Bearer token loaded from `token_file` or `token_env` (never inline).
-- **Experimental bridges (`grokbot:desktop`, `gemini:web`, `doubao:desktop`):** Loopback CDP only, concurrency `1`, optional, tagged `"tier": "experimental"`. Loading and probing are strictly isolated: syntax/import/`SystemExit` errors disable only that adapter, probes run in parallel with a bounded timeout (`1.0s`), in-flight hung probes are reused without spawning duplicate threads, and faults are reported only via authenticated `/targets` (`"experimental"`) and server `stderr` (never leaked via unauthenticated `/health`). Omitted from `/targets` when absent, missing, disabled via `PAIHUO_EXPERIMENTAL`, or faulting.
+- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`, optionally `session/resume` or `session/load`). A plugin with `files: true` can hand back files as `resource_link`. Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
+- **ACP targets and plugins after the end of a session:** A session that has been idle for some time (reference: 15 minutes) ends by itself: its `waiting_for_input` becomes `done`. An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability, or if the agent has lost the conversation, the answer is `410`. After a `502` `/send` can be tried again.
+- **CLI targets after the end of a turn:** With `resume` in its config, a target accepts `/send`, which runs the command again in the same conversation. Without it, `/send` is always `400`.
+- **End of a session:** `/stop` ends the turn and returns a `note` when the conversation stays. `/archive` ends it for good: the session leaves `/sessions`, `/send` is refused, and `/show` still works. Its `note` says that a command from before a restart could not be ended.
+- **A2A Server (`/a2a/<target>/`):** Exposes ACP and CLI targets over A2A 1.0 (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`) and 0.3 (`message/send`, `tasks/get`, `tasks/cancel`). There is no streaming and no push.
+  - `SendMessage` answers when the task is over, unless the configuration has `returnImmediately: true` (0.3: `blocking: false`). The `sid` is in `metadata.paihuo.sid`. The same `contextId` continues the conversation.
+  - Errors are JSON-RPC errors with HTTP `200`; only `401`, `404` and `413` are HTTP errors.
+- **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S), with an optional Bearer token loaded from `token_file` or `token_env` (never inline). Other machines need HTTPS unless `allow_http` is set.
+
+### 6.1 Experimental Bridges
+
+`grokbot:desktop`, `gemini:web` and `doubao:desktop` drive the app or web page of another vendor over loopback CDP. Their kinds are `grokbot`, `gemini` and `doubao`. They are optional: an implementation without them conforms.
+
+- Their `tier` is `"experimental"`, each takes `1` turn at a time, and their `sid`s begin with the kind and `-`. `/health` counts each under its kind, as `0` or `1`. `grokbot:desktop` takes `model`, to choose a bot; `gemini:web` hands back `files` that it has downloaded.
+- `/targets` lists one only if its app or browser is found on this machine, `gemini:web` also if `GEMINI_CDP_PORT` or `GEMINI_CDP_WS_URL` is set. That does not mean that the app is open or signed in.
+- `PAIHUO_EXPERIMENTAL` switches them on and off: unset, empty, `1`, `true`, `yes`, `on` or `all` for all of them; `0`, `false`, `no`, `off` or `none` for none; or the kinds that are wanted, with commas between them. Case does not count. Any other word in such a list is ignored, with one warning on `stderr`; if no kind is left, none is on.
+- A bridge that cannot be loaded, or whose probe fails or takes more than 1 second (all of them run at the same time), MUST NOT affect the start of the router, `/health` or other targets. It is not listed, `/health` counts it as `0` without a reason, and `/targets` has `"experimental": {"<kind>": "<reason>"}`, where the reason begins with `load failed`, `probe failed` or `probe timed out`. The router's `stderr` has it too. A probe that hangs is not started again meanwhile, and nobody waits for it a second time. Without such a fault there is no `experimental` field: a bridge that is switched off or not found is no fault. The faults of a peer are not passed on.
+- `/start` is `400` for a bridge that is not there, not found or switched off, and `503` for one with a fault. `/send` to an earlier session is `400` if the bridge is switched off and `503` if it is not loaded; `doubao:desktop` takes a single turn, so there it is always `400`. A bridge that fails during a turn makes the turn `failed`.
 
 ---
 
@@ -187,13 +275,33 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 
 | Status | Meaning |
 | --- | --- |
-| `400` | Unknown target, invalid parameters, relative/missing `folder`, unsupported `/send`, or `no second hop` |
+| `400` | Unknown target (see Section 2.2), invalid parameters, relative/missing `folder`, unsupported `/send`, or `no second hop` |
 | `401` | Missing or invalid Bearer key |
-| `403` | Disallowed `folder` or rejected `Origin` header |
-| `404` | Unknown `sid` or `run` |
-| `409` | Turn already in progress, a command or agent from before a restart still running, a session stopped while it was being reopened, or duplicate batch `run` label |
-| `410` | Session that is archived or cannot go on, removed target, or removed node |
-| `429` | Concurrency limit reached (default `4` for ACP/plugins, CLI, and A2A turns; `16` active fan-out batches) |
-| `502` | Start or reopening failed, or peer unreachable/invalid response |
-| `503` | Experimental bridge unavailable (load, probe, or runtime fault) |
-| `504` | Upstream timeout (Island 60s or peer node 90s) |
+| `403` | Disallowed `folder`, or rejected `Origin` header on `/mcp` |
+| `404` | Unknown path, `run`, or `sid`, or the wrong method (`GET /start`). Only a `sid` that begins like one of the router's own (`acp-`, `cli-`, `a2a-`, or as in Section 6.1) is surely `404`; any other is looked up in Vibe Island |
+| `405` | `GET /mcp`, `DELETE` on any other path, and `PUT` and `PATCH` on all |
+| `409` | Turn already in progress, a command or agent from before a restart still running, a session stopped while it was being reopened, a shortened `sid` that fits more than one session, or a new batch with a `run` that was used before |
+| `410` | Session that is archived or cannot go on, removed ACP, plugin, or A2A target, or removed node |
+| `413` | Body too large, on `/mcp` and `/a2a/` |
+| `429` | Concurrency limit reached. `error` MUST contain `concurrency limit`: over MCP, nothing else tells. By default `4` live ACP and plugin sessions together, `4` CLI turns, `4` A2A turns, `1` for each bridge of Section 6.1, and `16` batches that are not over. An idle ACP session counts until `/stop` or its idle limit (Section 6), unless its last turn failed, it can be reopened, or it was started in a batch or over A2A |
+| `500` | Unexpected error in the router |
+| `502` | Start or reopening failed, Vibe Island failed during a wait (Section 2.3), or peer unreachable/invalid response |
+| `503` | The router is stopping, or a bridge has a fault (Section 6.1) |
+| `504` | Upstream timeout (Island 60s or peer node 90s; `/wait` on a peer, shortly after its own timeout) |
+
+---
+
+## 8. Conformance Check
+
+[tests/conformance](tests/conformance) checks a running router against this document from outside, over HTTP and MCP. It needs only Python 3.9+, an address and a key file, so it also works for an implementation in another language; the folder can be copied.
+
+```bash
+python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
+```
+
+- Every line names a check, its section here, what was expected, and what came. `--json` prints all of it as one line of JSON.
+- By default no task is started. `--target <id>` adds the checks of `start` with one task and with a batch, `wait`, `show`, `send`, `stop`, `archive` and A2A: that target gets up to six short messages, more only if the server breaks a rule, in sessions that are archived at the end. Name one that can do no harm, such as `acp:mock` with [examples/mock_acp.py](examples/mock_acp.py).
+- `--queue` sends that target five more messages at the same time, to see whether a batch waits for a free slot.
+- A check that needs something the server does not have, such as a peer, is reported as skipped, with the reason.
+- Exit code: `0` if no check failed, `1` if one did, `2` for wrong usage or if no paihuo answers, or it stops answering (it gets the key only after a right answer to `GET /health`), `3` if none failed but the target did not take its first task or did not finish it within `--wait` seconds. The last line, or `error` with `--json`, then says why.
+- It cannot see what does not show from outside: how high the limits of Section 7 are, long timeouts, restarts, faults of bridges, the messages to plugins and other agents (so not whether `report` arrives), and an unused field that is missing in `ignored`. It does not look at the order of `/sessions`, at a short `sid` that fits several sessions, or at a peer that fails during a batch. Some rules show only with a fitting target and are skipped otherwise: a turn of some seconds for `/stop`, `max_concurrent` and the timeout of a task, an answer that changes for `/send`, two `RESULT:` lines for the last one. How a long conclusion and a `FAIL` come into a row shows with a target that repeats its task, such as a `cli:` target with `/bin/echo`.
