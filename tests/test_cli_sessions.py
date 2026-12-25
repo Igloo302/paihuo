@@ -135,6 +135,14 @@ class TurnTest(SessionCase):
                 )
                 self.assertEqual(self.mod.CLI_LIVE, {})
 
+    def test_a_message_says_what_is_not_used(self):
+        sid = self.first()
+        body = {"sid": sid, "text": "two", "model": "big"}
+        self.assertEqual(self.call("POST", "/send", body)[1]["ignored"], ["model"])
+        self.wait(sid)
+        self.assertNotIn("ignored", self.send(sid, "three")[1])
+        self.wait(sid)
+
     def test_it_goes_on_after_a_stop_and_a_failure(self):
         for name in ("ours", "theirs"):
             with self.subTest(name):
@@ -292,16 +300,63 @@ class RefusalTest(SessionCase):
 
     def test_archived_at_the_last_moment(self):
         sid = self.first()
-        real = self.mod.begin_bridge_turn
+        real = self.mod.begin_cli_turn
 
-        def begin(*args, **more):
+        def begin(sid, **more):
             self.mod.update_registry_session(sid, {"archived": True})
-            return real(*args, **more)
+            return real(sid, **more)
 
-        self.mod.begin_bridge_turn = begin
+        self.mod.begin_cli_turn = begin
         before = self.raw(sid)
         self.assertEqual(self.send(sid, "x")[0], 410)
         self.assertEqual((self.raw(sid), self.mod.CLI_LIVE), (before, {}))
+
+    def test_a_message_and_the_archive_at_the_same_moment(self):
+        """The message is refused, or its turn is ended with the session."""
+        sid, real = self.first(), self.mod.update_registry_session
+
+        def after_a_send(*args):
+            self.mod.update_registry_session = real
+            self.assertEqual(self.send(sid, "sleep")[0], 200)
+            self.until_logged(sid, "child")
+            return real(*args)
+
+        self.mod.update_registry_session = after_a_send
+        self.assertEqual(self.call("POST", "/archive", {"sid": sid})[0], 200)
+        self.assertEqual(self.wait(sid), "done")
+        self.assertEqual(self.result(sid)["result"], "FAIL stopped")
+        self.assertTrue(self.mod.registry_session(sid)["archived"])
+
+    def test_a_message_and_the_cleanup_at_the_same_moment(self):
+        """Either the message is sent and nothing is removed, or it is refused."""
+        when = time.time() - 10 * 86400
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+        for name, status in (
+            ("last_activity", 200),  # The cleanup has not decided yet.
+            ("remove_logs", 404),
+            ("forget_sessions", 404),
+        ):
+            sid, real, replies = self.first(), getattr(self.mod, name), []
+            self.mod.update_registry_session(sid, {"at": at})
+            for end in (".md", ".stderr.log"):
+                os.utime(os.path.join(self.dir, "logs", sid + end), (when, when))
+
+            def after_a_send(*args):
+                setattr(self.mod, name, real)
+                replies.append(self.send(sid, "two"))
+                return real(*args)
+
+            setattr(self.mod, name, after_a_send)
+            self.mod.remove_old_sessions(3)
+            self.assertEqual([reply[0] for reply in replies], [status], name)
+            if status == 200:
+                self.wait(sid)
+                self.assertEqual(self.result(sid)["result"], "2 turns")
+                self.mod.forget_sessions([sid])
+            else:
+                self.assertEqual(replies[0][1], {"error": "sid not found"})
+                self.assertEqual(self.mod.load_registry()["sessions"], {})
+                self.assertEqual(self.raw(sid), "")
 
     def test_without_an_id_there_is_nothing_to_go_on_with(self):
         sid = self.first("theirs", "mute")

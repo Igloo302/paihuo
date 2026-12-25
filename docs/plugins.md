@@ -37,6 +37,9 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
   "args": ["echo.py"],
   "targets": ["plain", "loud"],
   "accepts": ["folder", "model", "effort"],
+  "accepts_on_send": ["model"],
+  "models": [{"id": "big", "label": "The big one"}, {"id": "small"}],
+  "efforts": [{"id": "low"}, {"id": "high"}],
   "multi_turn": true,
   "concurrent": 1,
   "env": ["ECHO_TOKEN"],
@@ -48,13 +51,16 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 | 字段 | 必填 | 写什么 |
 | --- | --- | --- |
 | `api` | 是 | 数字 `1`，这份文档的版本。以后不兼容时会加一；对不上的插件不会加载 |
-| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`gemini`、`island`、`paihuo` |
+| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`island`、`paihuo` |
 | `version` | 是 | 你的版本号，最多 40 个字符。会记在用这个插件的会话里 |
 | `about` | 否 | 一句话说明，给人看。只有 `--check-plugin` 会显示它 |
 | `cmd` | 是 | 要启动的程序。直接启动，不经过 shell |
 | `args` | 否 | 参数，字符串列表 |
 | `targets` | 是 | 一个或多个目标名，不能重复。每个 1 到 64 个字母、数字或 `.` `_` `-`，以字母或数字开头 |
 | `accepts` | 否 | `/start` 的可选字段里，你用得上哪些：`folder`、`model`、`effort`。不写就是都不用。用户给了你不用的字段，paihuo 不转给你，并在响应的 `ignored` 里列出来 |
+| `accepts_on_send` | 否 | `accepts` 里的 `model`、`effort`，哪些在对话中途也能换。用户在 `/send` 里给了，你在那一轮的 `session/prompt` 里收到，见下文。不写就是都不能换，用户给了会列在 `/send` 响应的 `ignored` 里 |
+| `models` | 否 | 用户可以选的 `model`，每个是 `{"id": "…", "label": "…"}`：`id` 最多 40 个字符，`label` 是给人看的说明，可以不写。`/targets` 会在你的每个目标那一行原样列出。paihuo 不拿它检查任务：用户给了别的值，由你来拒绝 |
+| `efforts` | 否 | 用户可以选的 `effort`，写法和 `models` 一样 |
 | `multi_turn` | 否 | 默认 `true`：一轮结束后还能用 `/send` 接着说。写 `false` 时，第一轮结束会话就结束，也不能再打开 |
 | `concurrent` | 否 | 这个插件最多同时有几个会话，从 1 起。多出来的 `/start` 返回 429。等着 `/send` 的空闲会话也算，能重新打开的除外：它会让出名额。不写就只受总数限制：ACP 和插件的会话加起来最多 4 个 |
 | `env` | 否 | 你需要的环境变量的名字，见下文「环境」 |
@@ -95,7 +101,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 
 1. `initialize`：回答 `protocolVersion` 是 `1`。
 2. `session/new`：`_meta.paihuo.target` 是用户选的目标，`permission` 是用户给这个插件的权限，见下文「权限」。`model` 和 `effort` 只在你声明了 `accepts`、用户又给了的时候才有。`cwd` 是工作目录，进程也在那里启动：你声明了 `folder`、用户又选了目录时，就是那个目录，否则是 paihuo 的 `workspace/`。`mcpServers` 总是空的。回答一个 `sessionId`，内容随意，之后的消息都会带着它。
-3. `session/prompt`：一轮任务。文字在 `prompt` 里，总是一段 `text`。
+3. `session/prompt`：一轮任务。文字在 `prompt` 里，总是一段 `text`。用户用 `/send` 换了 `accepts_on_send` 里的选项时，这里也有 `_meta.paihuo`，只含换了的，例如 `{"model": "small"}`；从这一轮起都用它。之后的 `session/resume` 给的也是它；为了这次 `/send` 才重新打开的那一次也一样。
 4. `session/update`：把回答一段一段发出去，每段一条 `agent_message_chunk`。paihuo 把各段原样接起来，运行中 `/show` 就能看到，所以有一点发一点。换行要自己写；只有在工具调用（见下文）之后，下一段会自动另起一行。一轮只保留前 2 MB，后面的会丢失，包括 `RESULT:` 行。
 5. 最后回答 `session/prompt`，这一轮就结束了。之后再发的文字不会影响结论。
 
@@ -223,7 +229,7 @@ python3 paihuo.py --check-plugin <文件夹> --target <目标> --prompt "一句�
 
 - `"sessionCapabilities": {"resume": {}}` 对应 `session/resume`，`"loadSession": true` 对应 `session/load`。做一个就行；两个都报时，paihuo 用 `session/resume`，它回答 `-32601` 才换 `session/load`。
 - 按 ACP 的规定，`session/load` 要先把整段对话用 `session/update` 重发一遍再回答，`session/resume` 不发。paihuo 在发出下一条 `session/prompt` 之前，不记录你发的任何 `session/update`，这时的权限请求一律回答 `cancelled`。你回答之后，要等你 0.3 秒没有输出，它才发。
-- `sessionId` 是你在 `session/new` 里给的那个，所以每段对话要用不同的编号；示例里固定的 `echo-1` 不行。`cwd` 和 `_meta` 也和开始时一样，除非你的清单已经不再接受 `model` 或 `effort`；`permission` 是用户现在给的。
+- `sessionId` 是你在 `session/new` 里给的那个，所以每段对话要用不同的编号；示例里固定的 `echo-1` 不行。`cwd` 和 `_meta` 也和开始时一样，除非你的清单已经不再接受 `model` 或 `effort`，或者用户用 `/send` 换过它们，那时给的是最后的值；`permission` 是用户现在给的。
 - 没有这段对话了，用 `-32002` 的错误回答，用户得到 410；`-32601` 和 `-32602` 也一样。其他错误是 502，你的话在 `stderr` 里，用户可以再试。打开要在 45 秒内完成。
 - 被中断的那一轮不会重来。下一条消息来的时候，对话要停在一个能接着说的地方。
 - 每次收到消息就存盘，不要等到退出时：进程可能被直接结束。
@@ -280,6 +286,9 @@ This one shows every field; the example uses only some of them:
   "args": ["echo.py"],
   "targets": ["plain", "loud"],
   "accepts": ["folder", "model", "effort"],
+  "accepts_on_send": ["model"],
+  "models": [{"id": "big", "label": "The big one"}, {"id": "small"}],
+  "efforts": [{"id": "low"}, {"id": "high"}],
   "multi_turn": true,
   "concurrent": 1,
   "env": ["ECHO_TOKEN"],
@@ -291,13 +300,16 @@ This one shows every field; the example uses only some of them:
 | Field | Required | What to write |
 | --- | --- | --- |
 | `api` | yes | The number `1`, the version of this page. It goes up when something incompatible changes; a plugin with another number is not loaded |
-| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `gemini`, `island`, `paihuo` |
+| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `island`, `paihuo` |
 | `version` | yes | Your version, at most 40 characters. It is noted in every session with the plugin |
 | `about` | no | One line for people. Only `--check-plugin` shows it |
 | `cmd` | yes | The program to start. It is started directly, without a shell |
 | `args` | no | Its arguments, a list of strings |
 | `targets` | yes | One or more names of targets, all different. Each has 1 to 64 letters, digits or `.` `_` `-`, with a letter or a digit first |
 | `accepts` | no | Which optional fields of `/start` you use: `folder`, `model`, `effort`. Without it, none. If a task has one that you do not use, you are not told, and the response lists it in `ignored` |
+| `accepts_on_send` | no | Which of `model` and `effort` in `accepts` can also change in the middle of a conversation. If the user gives one with `/send`, you get it in `session/prompt` of that turn, see below. Left out, none can: what the user gives is listed in `ignored` of the answer to `/send` |
+| `models` | no | What the user can choose as `model`, each as `{"id": "…", "label": "…"}`: an `id` of at most 40 characters, and a `label` for people, which may be left out. `/targets` lists them as they are in the row of each of your targets. paihuo does not check a task against them: if the user gives something else, it is up to you to refuse it |
+| `efforts` | no | What the user can choose as `effort`, written like `models` |
 | `multi_turn` | no | `true` by default: after a turn, `/send` can continue. With `false`, the session ends with its first turn and cannot be opened again |
 | `concurrent` | no | How many sessions of this plugin there may be at a time, from 1. One more `/start` is a 429. An idle session that waits for `/send` counts too, unless it can be opened again: then it gives way. Without it only the general limit holds: 4 sessions of ACP targets and plugins together |
 | `env` | no | The names of the environment variables you need, see "Environment" below |
@@ -338,7 +350,7 @@ Step by step:
 
 1. `initialize`: answer that `protocolVersion` is `1`.
 2. `session/new`: `_meta.paihuo.target` is the target that the user chose, and `permission` is what the user allows your plugin, see "Permissions" below. `model` and `effort` are there only if you list them in `accepts` and the task has them. `cwd` is the working directory, and the process is started in it: the directory that the user chose, if you accept `folder` and there is one, else the `workspace/` of paihuo. `mcpServers` is always empty. Answer with a `sessionId` of your choice; all later messages carry it.
-3. `session/prompt`: one turn. The task is in `prompt`, always as one piece of `text`.
+3. `session/prompt`: one turn. The task is in `prompt`, always as one piece of `text`. If the user changes an option of `accepts_on_send` with `/send`, there is a `_meta.paihuo` here too, with only what has changed, such as `{"model": "small"}`. It counts from this turn on. A later `session/resume` has it, too, and so has the one that opens the session again for this very `/send`.
 4. `session/update`: send the answer piece by piece, each in an `agent_message_chunk`. paihuo joins the pieces as they are, and `/show` has them while the turn runs, so send what you have. Write the line breaks yourself; only after a tool call (see below) does the next piece begin on a new line by itself. Only the first 2 MB of one turn are kept; the rest is lost, a `RESULT:` line included.
 5. Answer `session/prompt` at the end, and the turn is over. Text that comes later does not change its result.
 
@@ -466,7 +478,7 @@ After a session has ended because of idle time, `/stop`, a timeout, a crash or a
 
 - `"sessionCapabilities": {"resume": {}}` stands for `session/resume`, `"loadSession": true` for `session/load`. One of them is enough. If you name both, paihuo uses `session/resume`, and `session/load` only after the answer `-32601`.
 - ACP says that `session/load` first sends the whole conversation again in `session/update` messages and then answers; `session/resume` does not send it. Until paihuo sends the next `session/prompt`, it records no `session/update` from you, and it answers every permission request with `cancelled`. It sends the prompt only when you have written nothing for 0.3 seconds after your answer.
-- `sessionId` is the one that you gave in `session/new`, so every conversation needs an id of its own; the fixed `echo-1` of the example will not do. `cwd` and `_meta` are as at the start too, unless your manifest no longer accepts `model` or `effort`; `permission` is what the user allows now.
+- `sessionId` is the one that you gave in `session/new`, so every conversation needs an id of its own; the fixed `echo-1` of the example will not do. `cwd` and `_meta` are as at the start too, unless your manifest no longer accepts `model` or `effort`, or a `/send` has changed them: then you get the last values. `permission` is what the user allows now.
 - If you no longer have the conversation, answer with the error `-32002`; the user gets a 410, as with `-32601` and `-32602`. Any other error is a 502 with your words in `stderr`, and the user can try again. Opening has to be done within 45 seconds.
 - A turn that was cut off is not repeated. When the next message comes, the conversation has to be in a state in which it can go on.
 - Save each message when it comes, not when your program exits: the process may be ended at once.

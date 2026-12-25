@@ -73,8 +73,8 @@ EXPERIMENTAL_ENV_DISABLED = ("0", "false", "no", "off", "none")
 EXPERIMENTAL_ENV_ENABLED = ("1", "true", "yes", "on", "all")
 EXPERIMENTAL_OFF = "disabled by PAIHUO_EXPERIMENTAL"  # As paihuo.py says it.
 # Targets that were a part of paihuo and are plugins now: scan shows them by their id.
-MOVED_PLUGINS = {"grokbot": "grokbot:desktop", "doubao": "doubao:desktop"}
-MOVED_PERMISSIONS = {"grokbot": "work", "doubao": "readonly"}  # As experimental/README.md has them.
+MOVED_PLUGINS = {"grokbot": "grokbot:desktop", "gemini": "gemini:web", "doubao": "doubao:desktop"}
+MOVED_PERMISSIONS = {"grokbot": "work", "gemini": "work", "doubao": "readonly"}  # As experimental/README.md has them.
 EXPERIMENTAL_URL = "https://github.com/Igloo302/paihuo/tree/main/experimental"
 
 WRAPPER_MARKER = "# paihuo-cli-wrapper"
@@ -351,13 +351,6 @@ def _nonempty_file(path: str, min_bytes: int = 2) -> bool:
         return False
 
 
-def _nonempty_dir(path: str) -> bool:
-    try:
-        return os.path.isdir(path) and bool(os.listdir(path))
-    except OSError:
-        return False
-
-
 def _json_file_has_any_key(path: str, keys: Sequence[str]) -> bool:
     try:
         if not os.path.isfile(path):
@@ -496,16 +489,6 @@ def _is_vibe_island_app_running() -> Optional[bool]:
     return bool(pattern.search(done.stdout))
 
 
-def _safe_cdp_port(env_name: str, default: int) -> Optional[int]:
-    raw = os.environ.get(env_name)
-    if raw is None or not raw.strip():
-        return default
-    text = raw.strip()
-    if text.isascii() and text.isdigit() and 1 <= int(text) <= 65535:
-        return int(text)
-    return None
-
-
 def _load_optional_json_list(path: str) -> Tuple[List[object], str]:
     if not os.path.exists(path):
         return [], ""
@@ -542,7 +525,7 @@ def scan_all_targets(
     search_path: Optional[str] = None,
     home: Optional[str] = None,
 ) -> Dict[str, object]:
-    """Scan local standard and experimental targets without reading or exposing secrets."""
+    """Scan local targets of both tiers without reading or exposing secrets."""
     del port
     base_home = home or default_home()
     tool_info = tools if tools is not None else detect_local_tools(search_path=search_path, home=base_home)
@@ -555,14 +538,11 @@ def scan_all_targets(
 
     live_health: Dict[str, object] = {}
     live_targets_resp: Dict[str, object] = {}
-    live_exp_errors: Dict[str, str] = {}
     if isinstance(probe, dict) and probe.get("owned"):
         if isinstance(probe.get("health"), dict):
             live_health = probe["health"]  # type: ignore[assignment]
         if isinstance(probe.get("targets"), dict):
             live_targets_resp = probe["targets"]  # type: ignore[assignment]
-        if isinstance(probe.get("experimental_errors"), dict):
-            live_exp_errors = probe["experimental_errors"]  # type: ignore[assignment]
 
     items: List[Dict[str, object]] = []
 
@@ -768,7 +748,6 @@ def scan_all_targets(
             continue
         name = entry["name"].strip()
         listed.add(name)
-        row_id = MOVED_PLUGINS.get(name, "plugin:" + name)
         plugin_dir = os.path.join(install_dir, "plugins", name)
         manifest_path = os.path.join(plugin_dir, "plugin.json")
         manifest: Dict[str, object] = {}
@@ -780,7 +759,12 @@ def scan_all_targets(
                 manifest = loaded
         except (OSError, ValueError) as exc:
             manifest_err = str(exc)
-        experimental = name in MOVED_PLUGINS or manifest.get("tier") == "experimental"
+        # Somebody else's plugin may have the name, with other targets or another tier.
+        moved, targets = MOVED_PLUGINS.get(name, ""), manifest.get("targets")
+        if isinstance(targets, list) and moved.partition(":")[2] not in targets:
+            moved = ""
+        row_id = moved or "plugin:" + name
+        experimental = manifest.get("tier") == "experimental" or bool(moved and not manifest)
         tier = "experimental" if experimental else "standard"
         live_state = live_plugins.get(name) if isinstance(live_plugins, dict) else None
         if live_state == EXPERIMENTAL_OFF or (live_state is None and experimental and not _experimental_env_enabled(name)):
@@ -803,7 +787,7 @@ def scan_all_targets(
         if not bin_path:
             add_target(row_id, tier, "plugin", "not_installed", True, "未找到插件命令 %s" % cmd.strip(), "安装该命令或修正 plugins/%s/plugin.json 中的 cmd。" % name)
             continue
-        detail = "插件已启用；应用是否安装、是否登录，派任务时才检查" if name in MOVED_PLUGINS else bin_path
+        detail = "插件已启用；应用是否安装、是否登录，派任务时才检查" if moved else bin_path
         add_target(row_id, tier, "plugin", "ready", True, detail, "")
     for name, row_id in MOVED_PLUGINS.items():
         if name in listed or plugins_cfg_err:
@@ -840,39 +824,6 @@ def scan_all_targets(
             add_target("node:" + name, "standard", "node", "error", True, live_state, "检查远端节点连通性与密钥配置。")
             continue
         add_target("node:" + name, "standard", "node", "ready", True, url.strip(), "")
-
-    # 7. Experimental bridge (loopback CDP / web login state)
-    # gemini:web
-    if not _experimental_env_enabled("gemini"):
-        add_target("gemini:web", "experimental", "gemini", "disabled", False, "已通过 PAIHUO_EXPERIMENTAL 禁用", "如需启用，请调整 PAIHUO_EXPERIMENTAL 环境变量。")
-    elif "gemini" in live_exp_errors:
-        add_target("gemini:web", "experimental", "gemini", "error", False, live_exp_errors["gemini"], "查看 paihuo logs 或检查 gemini_web.py（不影响标准目标）。")
-    else:
-        gw_mod = os.path.join(install_dir, "gemini_web.py")
-        chrome_bin = os.environ.get("GEMINI_CHROME_BIN") or "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-        has_cdp_env = bool(os.environ.get("GEMINI_CDP_PORT") or os.environ.get("GEMINI_CDP_WS_URL"))
-        if not os.path.isfile(gw_mod) or (not os.path.exists(chrome_bin) and not has_cdp_env):
-            add_target("gemini:web", "experimental", "gemini", "not_installed", False, "未找到 Chrome 或 gemini_web.py（%s）" % chrome_bin, "可选：安装 Google Chrome 或设置 GEMINI_CDP_PORT / GEMINI_CDP_WS_URL。")
-        else:
-            gw_port = _safe_cdp_port("GEMINI_CDP_PORT", 9222)
-            gw_profile = os.environ.get("GEMINI_CHROME_PROFILE") or os.path.join(install_dir, "chrome-profile")
-            gw_ready = (
-                bool(os.environ.get("GEMINI_CDP_WS_URL"))
-                or (gw_port is not None and port_listening(gw_port, timeout=0.15))
-                or _nonempty_dir(gw_profile)
-            )
-            if gw_ready:
-                add_target("gemini:web", "experimental", "gemini", "ready", True, "已检测到 Chrome CDP 或登录配置目录", "")
-            else:
-                add_target(
-                    "gemini:web",
-                    "experimental",
-                    "gemini",
-                    "needs_login",
-                    False,
-                    "未检测到已初始化的 Chrome 登录目录（%s）" % gw_profile,
-                    "运行 python3 %s launch 打开专用 Chrome 并登录 gemini.google.com。" % gw_mod,
-                )
 
     return {"targets": items, "summary": _build_scan_summary(items)}
 
@@ -1110,19 +1061,6 @@ def extract_targets_by_tier(targets_payload: object) -> Dict[str, List[str]]:
             tier = "experimental" if bare_id.startswith(EXPERIMENTAL_TARGET_PREFIXES) else "standard"
         grouped[str(tier)].append(tid)
     return grouped
-
-
-def extract_experimental_errors(targets_payload: object) -> Dict[str, str]:
-    if not isinstance(targets_payload, dict):
-        return {}
-    raw = targets_payload.get("experimental")
-    if not isinstance(raw, dict):
-        return {}
-    return {
-        k: v
-        for k, v in raw.items()
-        if isinstance(k, str) and isinstance(v, str) and k and v
-    }
 
 
 def describe_port_holder(port: int) -> str:
@@ -2584,7 +2522,6 @@ def _probe_owned_service(install_dir: str, port: int) -> Dict[str, object]:
         "targets": targets if isinstance(targets, dict) else None,
         "target_ids": extract_target_ids(targets),
         "targets_by_tier": extract_targets_by_tier(targets),
-        "experimental_errors": extract_experimental_errors(targets),
         "key_error": key_err,
         "owned": owned,
     }
@@ -2661,7 +2598,6 @@ def _format_target_summary(health: Dict[str, object]) -> str:
         ("cli", "CLI"),
         ("a2a", "A2A"),
         ("plugins", "插件"),
-        ("gemini", "GeminiWeb(实验)"),
         ("nodes", "远端节点"),
     )
     for key, label in labels:
@@ -3178,7 +3114,6 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     if probe["owned"]:
         health = probe["health"] or {}
-        exp_errors: Dict[str, str] = probe["experimental_errors"]  # type: ignore[assignment]
         if JSON_MODE:
             status_payload: Dict[str, object] = {
                 "ok": True,
@@ -3196,8 +3131,6 @@ def cmd_status(args: argparse.Namespace) -> int:
                 "targets_by_tier": probe["targets_by_tier"],
                 "island": health.get("island"),
             }
-            if exp_errors:
-                status_payload["experimental"] = exp_errors
             emit_json(status_payload)
             return 0
         say("[OK] 运行中：http://127.0.0.1:%d" % port)
@@ -3205,9 +3138,6 @@ def cmd_status(args: argparse.Namespace) -> int:
         if mode:
             say("     服务模式：%s" % _mode_label(mode))
         say("     已就绪目标：%s" % _format_target_ids_line(probe["target_ids"], health))  # type: ignore[arg-type]
-        if exp_errors:
-            isolated = "、".join("%s (%s)" % (k, v) for k, v in exp_errors.items())
-            say("[!] 已隔离实验性目标异常（不影响其他目标）：%s" % isolated)
         return 0
 
     if probe["health_ok"] and not probe["lock_held"]:
@@ -3276,7 +3206,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     checks: List[Dict[str, object]] = []
     target_ids: List[str] = []
     targets_by_tier: Dict[str, List[str]] = {"standard": [], "experimental": []}
-    experimental_errors: Dict[str, str] = {}
 
     def ok(name: str, msg: str) -> None:
         checks.append({"name": name, "status": "ok", "message": msg})
@@ -3339,16 +3268,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if probe["owned"]:
         target_ids = list(probe["target_ids"])  # type: ignore[arg-type]
         targets_by_tier = probe["targets_by_tier"]  # type: ignore[assignment]
-        experimental_errors = probe["experimental_errors"]  # type: ignore[assignment]
         health = probe["health"] or {}
         answered = probe["targets"] is not None
         ok("service", "服务运行正常，/health %s" % ("与 /targets 鉴权均通过" if answered else "和密钥检查通过"))
         say("     目标：%s" % _format_target_ids_line(target_ids, health))
-        for exp_name, exp_reason in experimental_errors.items():
-            warn(
-                "experimental:" + exp_name,
-                "实验性目标 %s 异常（已隔离，不影响其他目标）：%s" % (exp_name, exp_reason),
-            )
         if not answered and health.get("island") == "error":
             fail(
                 "targets",
@@ -3418,8 +3341,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "scanned_targets": scan_result["targets"],
             "scan_summary": scan_result["summary"],
         }
-        if experimental_errors:
-            doctor_payload["experimental"] = experimental_errors
         emit_json(doctor_payload)
         return EXIT_ERROR if failures else EXIT_OK
 

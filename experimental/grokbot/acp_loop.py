@@ -6,6 +6,8 @@ keeps them so: a plugin is one folder that is copied alone.
 
 import fcntl
 import json
+import os
+import pathlib
 import signal
 import sys
 import threading
@@ -62,8 +64,11 @@ def one_turn(request, turn, stop, cancelled, told):
         text = done["text"]
         if text and done["status"] == "stopped":
             text += "\nRESULT: FAIL stopped"  # Its own conclusion may be cut off.
-        if text:
-            content = {"type": "text", "text": text}
+        parts = [{"type": "text", "text": text}] if text else []
+        for path in done.get("files", ()):
+            uri, name = pathlib.Path(path).as_uri(), os.path.basename(path)
+            parts.append({"type": "resource_link", "uri": uri, "name": name})
+        for content in parts:
             update(session, "agent_message_chunk", content=content)
     except Exception as exc:
         refuse(request, exc)
@@ -72,15 +77,19 @@ def one_turn(request, turn, stop, cancelled, told):
         send({"id": request["id"], "result": {"stopReason": reason}})
 
 
-def serve(begin, turn, resume=None):
+def serve(begin, turn, resume=None, leave=None):
     """Talk to paihuo until it closes stdin.
 
     begin(told) returns the id of a new session. turn(prompt, stop, id, told) returns
-    the status and the text. resume(id, told) raises if the session is gone; without
-    it paihuo cannot open one again. `told` is _meta.paihuo.
+    the status, the text and, if there are any, the files. resume(id, told) raises if
+    the session is gone; without it paihuo cannot open one again. leave(told) comes at
+    the end of a process that had a turn: the session may go on in another one, so it
+    keeps what that needs. `told` is _meta.paihuo, with what a later prompt has changed;
+    in a turn, `named` in it lists what has come with this very task.
     """
     can = {"sessionCapabilities": {"resume": {}}} if resume else {}
-    stop, cancelled, told = threading.Event(), threading.Event(), {}
+    stop, cancelled, told, named = threading.Event(), threading.Event(), {}, {}
+    worker = None
     # paihuo waits 3 seconds after a cancel, and 2 more after this signal. The turn
     # uses them to stop the answer: Python exits when its thread has ended.
     signal.signal(signal.SIGTERM, lambda *_args: sys.exit())
@@ -92,7 +101,7 @@ def serve(begin, turn, resume=None):
                 result = {"protocolVersion": 1, "agentCapabilities": can}
                 send({"id": message["id"], "result": result})
             elif method == "session/new":
-                told = params["_meta"]["paihuo"]
+                told = named = params["_meta"]["paihuo"]
                 try:
                     result = {"sessionId": begin(told)}
                 except Exception as exc:
@@ -110,8 +119,12 @@ def serve(begin, turn, resume=None):
             elif method == "session/prompt":
                 stop.clear()
                 cancelled.clear()
-                args = (message, turn, stop, cancelled, told)
-                threading.Thread(target=one_turn, args=args).start()
+                named = dict(named, **(params.get("_meta") or {}).get("paihuo", {}))
+                told = dict(told, **named)
+                args = (message, turn, stop, cancelled, dict(told, named=list(named)))
+                named = {}
+                worker = threading.Thread(target=one_turn, args=args)
+                worker.start()
             elif method == "session/cancel":
                 cancelled.set()
                 stop.set()
@@ -119,3 +132,6 @@ def serve(begin, turn, resume=None):
                 refuse(message, "method not found", -32601)
     finally:
         stop.set()
+        if leave and worker:
+            worker.join()
+            leave(told)
