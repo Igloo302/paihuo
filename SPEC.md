@@ -106,7 +106,7 @@ Parameters:
 - `limit` *(integer, optional)*: Page size (`0` returns no items).
 - `offset` *(integer, optional)*: Pagination offset.
 
-Response includes `duration_sec`, `process_exit_code`, optional `attention`, and optional `files` (when an adapter downloads local artifacts such as `gemini:web` images).
+Response includes `duration_sec`, `process_exit_code`, optional `attention`, and optional `files`: absolute paths of the files that a plugin handed back in the latest turn (in `logs/files/<sid>/` of the machine where it ran), or that `gemini:web` downloaded.
 
 ---
 
@@ -173,7 +173,7 @@ Peer instances are configured in `nodes.json` (`<node>/<target>`, `<node>/<sid>`
 
 ## 6. Adapter & External Protocol Boundaries
 
-- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`). Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
+- **Plugins (`<plugin>:<target>`):** Out-of-process stdio JSON-RPC implementing a small subset of ACP v1 (`initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, `session/request_permission`). A plugin with `files: true` can hand back files as `resource_link`. Full manifest and message contract: [docs/plugins.md](docs/plugins.md).
 - **ACP targets and plugins after the end of a session:** An agent that reports `sessionCapabilities.resume` or `loadSession: true` in its answer to `initialize` keeps its conversations. `/send` to an ended session then starts the agent again, opens the conversation with `session/resume` or `session/load`, and keeps the `sid`; this may take up to 75 seconds. Without either capability the answer is `410`. `/stop` returns a `note` when the conversation stays; `/archive` ends it for good.
 - **A2A Server (`/a2a/<target>/`):** Exposes ACP and CLI targets over A2A 1.0 (`SendMessage`, `GetTask`, `CancelTask`, `ListTasks`) and 0.3 (`message/send`, `tasks/get`, `tasks/cancel`).
 - **A2A Client (`a2a:<name>`):** Dispatches to external A2A JSON-RPC agents over HTTP(S) with Bearer token loaded from `token_file` or `token_env` (never inline).

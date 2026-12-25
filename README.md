@@ -1,37 +1,29 @@
 # paihuo
 
-纯命令行、无头（Headless）、Agent 友好的本机多 Agent 派活路由器与极简协议层。通过统一入口（本机 HTTP API 与原生 MCP Streamable HTTP）把任务派发给异构 Agent，查状态、等结果，默认只回结论行（`RESULT:`），保持主会话上下文干净。开源底座严格保持确定性路由与规则提取，不内置 UI，也不在内核里隐式消耗大模型 Token。
+**English** | [简体中文](README_zh.md)
 
-A pure-CLI, headless, agent-friendly local multi-agent dispatch router and minimal protocol layer. It routes tasks to heterogeneous agents through one entry (local HTTP API and native MCP Streamable HTTP), checks status, waits for completion, and returns conclusion-only (`RESULT:`) lines to keep the primary agent's context clean. The core stays strictly deterministic: no built-in UI and no implicit LLM token consumption inside the kernel.
+One local dispatch entry for the AI agents on your machine. Your primary agent sends a task over HTTP or MCP to Codex, Claude Code, Grok, OpenCode, or another machine, waits for it to finish, and gets back one `RESULT:` line while full logs stay on disk in `logs/`.
 
 ---
 
-## 是什么 / What it is
+## Quick Start
 
-**中文。** `paihuo` 监听本机 `127.0.0.1:8977`（默认端口），用最小协议原语（核心 4 个 MCP 工具 `targets` / `start` / `wait` / `show`，完整端点共暴露 17 个与 HTTP 一一对应的工具）解决异构 Agent 的统一派活问题：
-
-- **解决什么痛点**：把不同 CLI、ACP 进程、A2A 服务、标准桥接和可选的实验性桌面/网页桥接收敛到一套 Bearer 鉴权接口。
-- **为什么只回结论行**：运行过程与全文写入 `logs/<sid>.md`，`registry.json` 与默认返回面聚焦 `RESULT:` 结论行，避免把长日志塞进主力 Agent 上下文、减少主会话 Token 消耗。
-- **最小接入方式**：一键安装后调用 `paihuo status --json`，或直接连接 `http://127.0.0.1:8977/mcp`（Bearer 密钥位于 `api-key.txt`）。除 `GET /health` 和 A2A Agent Card 外，所有请求均需 `Authorization: Bearer <key>`。
-
-**English.** `paihuo` listens on `127.0.0.1:8977` (default port) and uses minimal protocol primitives (4 core MCP dispatch tools: `targets` / `start` / `wait` / `show`; the endpoint exposes 17 tools mapped 1:1 to HTTP routes) to route tasks across heterogeneous agents:
-
-- **Problem solved**: Consolidates local CLIs, ACP processes, A2A services, standard bridges, and optional experimental desktop/web bridges behind one Bearer-authenticated interface.
-- **Why conclusion-only**: Full output is written to `logs/<sid>.md`, while `registry.json` and the default read path emphasize the `RESULT:` conclusion line so long logs do not pollute the primary agent's context or burn main-session tokens.
-- **Minimal setup**: Run the installer and check `paihuo status --json`, or connect directly to `http://127.0.0.1:8977/mcp` using the Bearer key in `api-key.txt`. Every route except `GET /health` and A2A Agent Cards requires `Authorization: Bearer <key>`.
-
-依赖 / Requirements: macOS 或同类 Unix、Python 3.9+（仅用标准库 / standard library only）；可选 Vibe Island CLI、Node/`npx`（Claude / Codex ACP）、headless CLI（`claude`、`codex`、`grok`、`opencode`）。
-
-### 最小接入 / Quickest Start
+Requires macOS or similar Unix and Python 3.9+ (standard library only). Listens on `127.0.0.1:8977` with both an HTTP API and native MCP Streamable HTTP (`/mcp`).
 
 ```bash
-# 安装并启动（默认 ~/.paihuo，端口 8977）
+# 1. Install and start (defaults to ~/.paihuo, port 8977)
 curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash
 
-# Agent 自检（单行 JSON，不输出明文密钥）
-paihuo status --json || ~/.local/bin/paihuo status --json
+# 2. See which agents on this machine are ready to use
+paihuo scan
 
-# 列出可用目标 / List targets (MCP Streamable HTTP)
+# 3. Print an MCP config snippet for Claude Code / Cursor
+paihuo mcp-config --client claude-code
+```
+
+The core loop takes four calls: `targets` → `start` → `wait` → `show(extract="result")`. The MCP endpoint exposes 17 tools total, matching the HTTP routes 1:1. Every route except `GET /health` and A2A Agent Cards expects `Authorization: Bearer <api-key.txt>`.
+
+```bash
 KEY=$(cat ~/.paihuo/api-key.txt)
 curl -sS -X POST http://127.0.0.1:8977/mcp \
   -H "Authorization: Bearer $KEY" \
@@ -39,25 +31,13 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"targets","arguments":{}}}'
 ```
 
----
-
-## 非目标 / Non-Goals
-
-- **不做内置 GUI / Web 看板**：开源底座永久保持纯 CLI 与机器可读接口，不引入前端构建与界面维护负担。
-- **不做重型编程 IDE / 工作区管理器**：不涉足 Git Worktree 管理、终端分屏、代码 Diff 审阅等重型开发工作流。
-- **不做纯聊天聚合器，不做云端托管执行**：只做本机与跨机 Agent 能力的轻量调度管道，内核不隐式调用大模型。
-
-- **No built-in GUI / Web dashboard**: The open-source base remains permanently pure CLI and machine-readable interfaces, with no frontend build chain or UI overhead.
-- **No heavy coding IDE / workspace manager**: No Git worktree management, terminal splits, code diff review, or heavy development workflows.
-- **No pure chat aggregator or cloud-hosted execution**: Strictly a lightweight local and cross-machine agent dispatch pipe; the kernel never makes implicit LLM calls.
+**Where it fits:** Delegate test runs, code reviews, or research tasks from your main agent to other CLI, ACP, or A2A agents—or to another machine (e.g. `tokyo/cli:codex`)—and bring back a one-line conclusion. Full details are below in both English and Chinese; for a concise Chinese overview, see [README_zh.md](README_zh.md).
 
 ---
 
-## 架构与目标分层 / Architecture & Target Tiers
+## Architecture & Target Tiers
 
-为避免拉高错误预期，当前已接入的目标分为两层：
-
-To set accurate expectations, targets are grouped into two tiers:
+Standard targets speak local CLIs or open protocols; experimental targets talk to third-party desktop/web UIs over local CDP and are optional.
 
 | 层级 / Tier | 目标 / Target | 协议与机制 / Transport | 说明 / Notes |
 | --- | --- | --- | --- |
@@ -70,6 +50,10 @@ To set accurate expectations, targets are grouped into two tiers:
 | 实验性目标 (Experimental) | `grokbot:desktop` | 本机回环 CDP (`9333`) | 依赖 Grok Bot 桌面端界面与调试端口，最多 1 路并发 |
 | 实验性目标 (Experimental) | `gemini:web` | 本机 Chrome CDP (`9222`) | 依赖网页版界面与登录态，最多 1 路并发（含 `gemini_web_images.py`） |
 | 实验性目标 (Experimental) | `doubao:desktop` | 本机回环 CDP (`9334`) | 依赖豆包工作/桌面端界面与调试端口，单轮一问一答，不保证长期维护 |
+
+`/targets` 的每一行都带 `tier` 字段（`standard` 或 `experimental`），本机标准目标始终排在实验性目标之前。可通过环境变量 `PAIHUO_EXPERIMENTAL` 启停实验性目标（默认全部启用；设 `0`/`false`/`off`/`none` 全部关闭，或填逗号分隔的子集如 `gemini`）。单个实验性桥接在加载失败、探测抛错或探测超时（1.0s 上限，并行探测）时会被隔离，不影响服务启动、`/health` 或其他目标；故障信息仅在鉴权 `/targets` 的 `experimental` 字段与服务端 `stderr` 中输出，不从 `/health` 泄露。
+
+Every row in `/targets` carries `"tier": "standard"` or `"tier": "experimental"`, with local standard targets always listed before local experimental targets. Control experimental adapters with `PAIHUO_EXPERIMENTAL` (default enabled; set `0`/`false`/`off`/`none` to disable all, or a comma-separated subset such as `gemini`). If an experimental bridge fails to load, crashes, or hangs during probing (1.0s shared parallel timeout), only that adapter is isolated—startup, `/health`, and all other targets continue normally, and fault reasons appear only in authenticated `/targets` (`"experimental"`) and server `stderr` (never in `/health`).
 
 ```
 Client: HTTP API | MCP (POST /mcp) | A2A (/a2a/<target>/)
@@ -131,7 +115,9 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | --- | --- |
 | `paihuo setup` | 安装/初始化目录、配置、命令入口与本机服务（支持 `--no-start` / `--no-service` / `--no-path-edit` / `--refresh-targets`） / install or initialize directory, configs, wrapper, and service |
 | `paihuo status` | 查看运行状态与已就绪目标 / show running status and ready targets |
-| `paihuo doctor` | 逐项检查环境、配置、权限和服务健康 / check environment, configs, permissions, and health |
+| `paihuo doctor` | 逐项检查环境、配置、权限、服务健康并扫描全机目标状态 / check environment, configs, permissions, health, and target readiness |
+| `paihuo scan` | 一键扫描全机可用目标（可用 / 缺登录 / 未安装等）与修复提示，支持 `--tier` / `--status` 筛选 / scan machine targets and readiness with fix hints |
+| `paihuo mcp-config` | 按宿主（`claude-code` / `cursor` / `generic` / `all`）输出 MCP 配置片段（终端默认带本机 Bearer Token，`--mask` 脱敏；`--json` 默认占位符，`--include-token` 包含真实密钥） / print ready-to-use MCP config snippets |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） / show recent logs |
@@ -150,9 +136,15 @@ AI Agents can pass `--json` (or set `PAIHUO_JSON=1`) to get single-line, machine
 paihuo status --json || ~/.local/bin/paihuo status --json
 curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash -s -- --json
 paihuo doctor --json
+paihuo scan --json
+paihuo mcp-config --client claude-code --json
 ```
 
-关键字段 / Key fields：`ok`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`service_mode`、`service_fallback`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
+所有 CLI 子命令（含 `check-plugin`、`serve`）均支持 `--json` / `PAIHUO_JSON=1`，输出单行 JSON（含 `ok`、`command`、`exit_code`）。退出码约定：`0` 成功，`1` 运行或检查失败，`2` 参数无效，`130` 用户中断。
+
+All CLI subcommands (including `check-plugin` and `serve`) support `--json` / `PAIHUO_JSON=1` and emit single-line JSON with `ok`, `command`, and `exit_code`. Exit codes: `0` success, `1` operational/check error, `2` invalid arguments, `130` interrupted.
+
+关键字段 / Key fields：`ok`、`exit_code`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`targets_by_tier`（`status` / `doctor`）、`service_mode`、`service_fallback`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
 
 ### 手动安装 / Manual Install
 
@@ -294,9 +286,9 @@ To let the paihuo of another machine use this one, see "Several machines".
 
 ### 清理旧会话（可选 / optional）
 
-默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、能接着说的 CLI 目标、`grokbot:desktop` 和 `gemini:web` 的会话，以及能重新打开的 ACP 会话，只要没有在运行，就算已结束，虽然还可以 `/send`。
+默认保留全部本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）的记录和日志。设置环境变量 `PAIHUO_KEEP_DAYS`（整数天，`0` 或不设表示全部保留）后，paihuo 在启动时和之后大约每小时清理一次：已结束、且最后活动早于这个天数的本地会话（包括已归档的），会从 `registry.json` 和所属的 `run` 里删除，`logs/<sid>.md`、`logs/<sid>.stderr.log`、经 A2A 入口启动的会话的 `logs/<sid>.<n>.md`、插件返回的文件所在的 `logs/files/<sid>/`，以及 `gemini:web` 默认保存图片的 `logs/images/<sid>/` 一并删除，无法恢复（用 `GEMINI_IMAGES_DIR` 指定的自定义目录不会被删除）。最后活动取启动时间和前两个日志文件修改时间中最晚的一个。A2A 目标、能接着说的 CLI 目标、`grokbot:desktop` 和 `gemini:web` 的会话，以及能重新打开的 ACP 会话，只要没有在运行，就算已结束，虽然还可以 `/send`。
 
-By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, of a CLI target that can go on, of `grokbot:desktop` or of `gemini:web`, and an ACP session that can be opened again, counts as over whenever no turn is running, although it could still take a `/send`.
+By default every local session (ACP, CLI, A2A, `grokbot:desktop`, `gemini:web`, `doubao:desktop`) and its logs are kept. Set the environment variable `PAIHUO_KEEP_DAYS` (whole days; `0` or unset keeps everything) and paihuo cleans up at start and about once an hour. Local sessions that are over, archived ones included, and whose last activity is older than that are removed from `registry.json` and from their `run`, and `logs/<sid>.md`, `logs/<sid>.stderr.log`, the `logs/<sid>.<n>.md` of sessions that came in through the A2A server, the directory `logs/files/<sid>/` with the files that a plugin handed back, and the default `gemini:web` image directory `logs/images/<sid>/` are deleted for good (a custom directory set via `GEMINI_IMAGES_DIR` is left alone). Last activity is the start time or the last change of either of the first two log files, whichever is latest. A session of an A2A target, of a CLI target that can go on, of `grokbot:desktop` or of `gemini:web`, and an ACP session that can be opened again, counts as over whenever no turn is running, although it could still take a `/send`.
 
 ```bash
 PAIHUO_KEEP_DAYS=30 python3 paihuo.py
@@ -345,7 +337,7 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `sids=` 或 `run=` `&timeout=&summary=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。支持 `?sids=a,b` 或重复 `?sid=a&sid=b` 并行等齐多路（故障与超时自动隔离，返回 `counts` 与 `summary`）。传统 `?run=` 默认保持原格式不变，传 `summary=true` 或批派 `run` 返回多路收敛摘要；未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。`run` / `sids` 可以同时包含本机和各节点的会话。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. Supports `?sids=a,b` or repeated `?sid=a&sid=b` for parallel fan-in with failure/timeout isolation, `counts`, and `summary`. Legacy `?run=` keeps its existing format unless `summary=true` or created by batch `start`. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. A `run` or `sids` call may mix local and peer-node sessions. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `grokbot:desktop` + `gemini:web` + `doubao:desktop`（后三个只在本机能用时列出，见「实验性桥接目标」）+ `<plugin>:<target>`（见「插件」），之后是各节点的 `<node>/<target>` / the last three before the plugins only if this computer can run them, see "Experimental bridge targets"; for `<plugin>:<target>`, see "Plugins"; then `<node>/<target>` of each node |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `<plugin>:<target>`（见「插件」），之后是实验性目标 `grokbot:desktop` / `gemini:web` / `doubao:desktop`（只在本机能用且未禁用时列出，见「实验性桥接目标」），最后是各节点的 `<node>/<target>`；每行带 `"tier": "standard" \| "experimental"`，实验性适配器异常时附带 `experimental` 字段 / standard local targets first (`island`, `acp`, `cli`, `a2a`, plugins), then available experimental bridges, then `<node>/<target>` of each node; each row includes `"tier": "standard" \| "experimental"`, and experimental adapter faults appear under `experimental` |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP、CLI 和 A2A 会话只含最近一轮。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；能接着说、又输出 JSON 的 CLI 目标只给其中的文字，见「CLI 配置」；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP, CLI and A2A sessions hold only the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For a CLI target that can go on and writes JSON, only the words in it are shown, see "CLI config". A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
@@ -721,9 +713,9 @@ Copy the example and edit it for this machine:
 cp cli-targets.example.json cli-targets.json
 ```
 
-每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
+每项字段：`name`、`cmd`、`args`（字符串数组，用 `{prompt}` 占位）、`extract`（`last-line`，或 `json-field:<path>`：取最后一个带这个字段的 JSON 行，有 `RESULT:` 行就只取这一行，没有就取整段文字），以及可选的 `timeout`（一轮的秒数上限，取值规则同 ACP）。`new`、`resume`、`session_id`、`error` 让目标能接着说，见下文。`/start` 的 `target` 写成 `cli:claude`、`cli:codex`、`cli:dsh`、`cli:grok`、`cli:opencode`。进程以 argv 启动，不经过 shell；超过 `timeout`（默认 600 秒）后对进程组 SIGTERM/SIGKILL。stdout 直接写入 `logs/<sid>.md`，stderr 写入 `logs/<sid>.stderr.log`，registry 只存提取出的结论。
 
-Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
+Each entry has `name`, `cmd`, `args` (string array with a `{prompt}` placeholder), `extract` (`last-line`, or `json-field:<path>` for the last JSON line that has this field: its `RESULT:` line if there is one, else the whole text), and an optional `timeout` (the limit for one turn, with the same values as for ACP). `new`, `resume`, `session_id` and `error` let a target go on with a conversation, see below. Start with `target` set to `cli:claude`, `cli:codex`, `cli:dsh`, `cli:grok`, or `cli:opencode`. The process is spawned with argv and no shell; after `timeout` seconds (600 by default) the process group is killed. stdout goes straight to `logs/<sid>.md`, stderr to `logs/<sid>.stderr.log`, and the registry stores only the extracted conclusion.
 
 `cmd` 和 `args` 里的路径，规则同 ACP：带 `/`、以 `.` 或 `~` 开头、或以 `.py` `.sh` 等结尾的值，相对于 `paihuo.py` 所在目录解析。带 `{prompt}` 的，和 `Bash(./test.sh)`、`Edit(src/**)` 这样的权限规则除外，它们原样传给命令。
 
@@ -747,14 +739,15 @@ If the exit code is not 0, the result always begins with `FAIL`. A conclusion th
 
 ### 支持的 CLI / Supported CLIs
 
-示例配置里有下面几个。命令取自各自的 `--help`，都要先装好；除 OpenCode 外都要先登录。
+示例配置里有下面几个。命令取自各自的 `--help`，都要先装好；除 OpenCode 外都要先登录，`dsh` 用的是 API key。
 
-These are in the example config. The commands come from each tool's `--help`. Install the tool first, and log in to it, except for OpenCode.
+These are in the example config. The commands come from each tool's `--help`. Install the tool first, and log in to it, except for OpenCode; `dsh` takes an API key.
 
 | `target` | 命令 / Command | 说明 / Notes |
 | --- | --- | --- |
 | `cli:claude` | `claude -p` | 能接着说，只读，见下文「能做什么，怎么放开」；`-p` 等同 `--print` / can go on, only reads, see "What it may do" below; `-p` is the same as `--print` |
 | `cli:codex` | `codex exec --json` | 能接着说，只读。`folder` 不在 Git 仓库里时它拒绝运行，在 `exec` 后面加 `--skip-git-repo-check` 才放行。不写 `folder` 也会这样：快速安装的 `workspace/` 不在仓库里 / can go on, only reads. It refuses to run if `folder` is not in a Git repository; `--skip-git-repo-check` after `exec` allows it. The same happens without `folder`: the `workspace/` of the quick install is not in a repository |
+| `cli:dsh` | `dsh headless --json` | DeepSeek Harness。能接着说，只读，见下文「DeepSeek Harness」 / DeepSeek Harness. Can go on, only reads, see "DeepSeek Harness" below |
 | `cli:grok` | `grok -p` | 等同 `--single` / same as `--single` |
 | `cli:opencode` | `opencode run` | 不登录时用它自带的免费模型。默认不询问就改文件、跑命令 / uses its own free model without a login. By default it edits files and runs commands without asking |
 
@@ -801,8 +794,8 @@ An entry that breaks these rules is skipped and does not appear in `/targets`. W
 - If paihuo makes the id (`claude`), it does not know whether the agent has stored the conversation. If the first turn ended very early (a wrong argument, or stopped at once), or the agent has deleted the conversation since, `/send` is still 200, but the turn fails with the agent's own words, such as `No conversation found`. Then use `/start` again. Claude Code deletes conversations after 30 days, unless `cleanupPeriodDays` in its settings says otherwise.
 - 每一轮都按现在的 `cli-targets.json` 运行，其余参数和第一轮相同。改了参数，下一轮就生效；目标删掉了或没有 `resume` 了，返回 400。目录也重新检查：不在了返回 400，不再允许返回 403。
 - Every turn runs with `cli-targets.json` as it is now, and with the same other arguments as the first turn. A change counts from the next turn on. If the target or its `resume` is gone, the answer is 400. The folder is checked again too: 400 if it is gone, 403 if it is no longer allowed.
-- `/show` 只有最近一轮。`extract` 是 `json-field:` 时，它按顺序给出每个 JSON 行里这个字段的文字；还没有时，运行中是空的，结束后给原始输出。`logs/<sid>.md` 里一直是原始的 JSON 行。
-- `/show` has only the latest turn. If `extract` is a `json-field:`, it gives the text of this field from every JSON line, in order. If no line has it, the text is empty while the command runs, and the raw output once it is over. `logs/<sid>.md` always holds the raw JSON lines.
+- `/show` 只有最近一轮。`extract` 是 `json-field:` 时，它按顺序给出每个 JSON 行里这个字段的文字；最后一段和前一段相同，或以前一段开头时，只给最后一段。还没有文字时，运行中是空的，结束后给原始输出。`logs/<sid>.md` 里一直是原始的 JSON 行。
+- `/show` has only the latest turn. If `extract` is a `json-field:`, it gives the text of this field from every JSON line, in order. If the last text is the same as the one before it, or begins with it, only the last is given. If no line has the field, the text is empty while the command runs, and the raw output once it is over. `logs/<sid>.md` always holds the raw JSON lines.
 - `/stop` 和超时先发 SIGINT，和按 Ctrl-C 一样，让 agent 存好对话、结束它自己启动的命令；3 秒后还没退出，才用 SIGTERM/SIGKILL。对话会保留，`/stop` 的回答里有 `"note": "the conversation stays: send continues it"`。要彻底结束，用 `/archive`。
 - `/stop` and a timeout send SIGINT first, as Ctrl-C does, so that the agent can save the conversation and end the commands it started itself. If it is still there after 3 seconds, SIGTERM/SIGKILL follow. The conversation stays, and the answer of `/stop` has `"note": "the conversation stays: send continues it"`. To end it for good, use `/archive`.
 - 同一个会话一次只跑一轮，还在跑时返回 409。paihuo 崩溃时，它启动的命令可能还在运行：结束之前 `/send` 也返回 409。`/stop` 停不了它，同样返回 409；`/archive` 只把会话隐藏起来，并在 `note` 里说明。要等它做完，或自己结束那个进程。
@@ -831,13 +824,13 @@ The old `codex` entry could change files in folders that Codex trusts; with `rea
 
 ### 能做什么，怎么放开 / What it may do, and how to allow more
 
-示例里的 `claude` 和 `codex` 是用来看的：能读文件、回答问题，不能改文件。`codex` 还能运行不改动文件的命令，`claude` 什么命令都不能运行。
+示例里的 `claude`、`codex` 和 `dsh` 是用来看的：能读文件、回答问题，不能改文件。`codex` 和 `dsh` 还能运行不改动文件的命令，`claude` 什么命令都不能运行。
 
 `claude` 的 `--disallowedTools` 不能省。只写 `--permission-mode` 时，你自己或项目的 Claude Code 设置里已经放行的操作（`permissions.allow`，例如 `Write` 或 `Bash(*)`），它照样会做。旧的 `claude` 条目也是这样。
 
 要让它们动手，就在 `args` 里换掉权限参数，它要在 `"{session}"` 前面：
 
-`claude` and `codex` in the example are there to look: they can read files and answer questions, but not change files. `codex` may also run commands that change nothing, `claude` no commands at all.
+`claude`, `codex` and `dsh` in the example are there to look: they can read files and answer questions, but not change files. `codex` and `dsh` may also run commands that change nothing, `claude` no commands at all.
 
 Keep `--disallowedTools` for `claude`. With `--permission-mode` alone it still does what the settings of Claude Code, yours or those of the project, already allow (`permissions.allow`, such as `Write` or `Bash(*)`). The old `claude` entry does so too.
 
@@ -847,17 +840,35 @@ To let them do more, change the arguments for the rights in `args`; they come be
 | --- | --- | --- |
 | Claude | `"--permission-mode", "default"` 和 / and `"--disallowedTools", "Edit,Write,NotebookEdit,Bash,mcp__*"` | 去掉 `--disallowedTools` 和它后面的值，再换成 `"--permission-mode", "acceptEdits"`：能改、能删 `folder` 里的文件，包括用 `rm`、`mv` 这类命令；再加 `"--allowedTools", "Bash(npm test)"`，还能运行这条命令。或者 `"--permission-mode", "auto"`：由一个分类器决定每一步。你的设置里已经放行的，也都能做 / leave out `--disallowedTools` and its value, and write `"--permission-mode", "acceptEdits"`: it may change and delete files in `folder`, also with commands such as `rm` and `mv`; with `"--allowedTools", "Bash(npm test)"` it may also run this command. Or `"--permission-mode", "auto"`: a classifier decides about each step. It may also do all that your settings already allow |
 | Codex | `"--sandbox", "read-only"` | `"--sandbox", "workspace-write"`：能改 `folder` 里的文件，也能在里面运行命令，这些命令默认不能联网 / it may change files in `folder` and run commands there, without network by default |
+| DeepSeek Harness | `"--permission-mode", "read-only"` 和 / and `"--approval-policy", "never"` | `"--permission-mode", "workspace-write"`：能改 `folder` 和临时目录里的文件，也能在里面运行命令，这些命令可以联网。`folder` 是 Git worktree、又要它提交时，再加上 `"--add-dir"` 和主仓库 `.git` 的绝对路径。`danger-full-access` 则什么都不拦。`"--approval-policy", "never"` 都留着 / it may change files in `folder` and in the temporary folders, and run commands there, with network. If `folder` is a Git worktree and it should commit, add `"--add-dir"` and the absolute path of the `.git` of the main repository. `danger-full-access` stops nothing at all. Keep `"--approval-policy", "never"` in every case |
 
 - 一轮运行时，agent 想要更多权限也问不到人：问题到不了你这里，`attention` 一直是空的，这一步直接被拒绝。结论里说缺权限时，先改 `args`，再 `/send` 让它接着做。
 - During a turn the agent cannot ask a person for a permission. The question does not reach you, `attention` stays empty, and the step is simply refused. If the result says that a permission is missing, change `args` and tell it to go on with `/send`.
 - 想让有的任务只看、有的能改，就写两项，例如 `claude` 和 `claude-work`。
 - If some tasks should only look and others may change things, write two entries, such as `claude` and `claude-work`.
-- 权限参数一定要写。不写 `--permission-mode`，Claude 就按你的设置或项目设置里的 `defaultMode` 来，那里可能允许改文件；不写 `--sandbox`，Codex 在它信任的目录里就能改文件。
-- Always write the arguments for the rights. Without `--permission-mode`, Claude follows `defaultMode` in your settings or in those of the project, which may allow changes. Without `--sandbox`, Codex may change files in a folder that it trusts.
+- 权限参数一定要写。不写 `--permission-mode`，Claude 就按你的设置或项目设置里的 `defaultMode` 来，那里可能允许改文件；不写 `--sandbox`，Codex 在它信任的目录里就能改文件。`dsh` 不写 `--permission-mode` 就能改 `folder` 里的文件。
+- Always write the arguments for the rights. Without `--permission-mode`, Claude follows `defaultMode` in your settings or in those of the project, which may allow changes. Without `--sandbox`, Codex may change files in a folder that it trusts. Without `--permission-mode`, `dsh` may change files in `folder`.
 - `--allowedTools` 和 `--disallowedTools` 后面可以跟好几个值，所以不要直接放在 `"{prompt}"` 前面，否则 prompt 也会被当成一个值。
 - `--allowedTools` and `--disallowedTools` take several values, so never put them directly before `"{prompt}"`: the prompt would become one of them.
 - `claude -p` 会运行项目里设置的 hooks，即使你从来没有信任过这个目录。只把它派到你信任的项目里。
 - `claude -p` runs the hooks that a project has set up, even in a folder you have never trusted. Send it only to projects that you trust.
+
+### DeepSeek Harness
+
+`cli:dsh` 用的是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 官方的一次性模式 `dsh headless`。它还是开发者预览版，选项可能会变。示例按 0.3.0-rc.4 写成，用桌面版自带的 0.2.2-rc.5 真的跑过：能接着说，只读时改不了文件。更早的版本可能没有这些权限参数，会报错退出。
+
+`cli:dsh` uses `dsh headless`, the official one-shot mode of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It is a developer preview, so its options may change. The example is written for 0.3.0-rc.4, and was tried with the real 0.2.2-rc.5 that comes with the desktop app: it goes on with a conversation, and cannot change files while it is read-only. Earlier versions may not have these arguments for the rights and end with an error.
+
+- 官方的 npm 包叫 `@deepseek-ai/dsh`，要 Node 24.22.3 以上的 24.x，或 26.13.1 以上；桌面版也能装上 `dsh` 命令。npm 和 PyPI 上叫 `dsh` 或 `deepseek-harness` 的包，还有 Homebrew 的 formula `dsh`（Dancer's shell），都是别的程序，不要装错；Homebrew 的 cask `deepseek-harness` 是官方桌面版。`paihuo init` 只看有没有叫 `dsh` 的命令，所以自己确认一下：`dsh --version` 只打印一个版本号，例如 `0.3.0-rc.4`。
+- The official npm package is `@deepseek-ai/dsh`. It needs Node 24.x from 24.22.3 on, or 26.13.1 and later; the desktop app can install the command `dsh` too. The packages `dsh` and `deepseek-harness` on npm and PyPI, and the formula `dsh` on Homebrew (Dancer's shell), are other programs; do not take one of those. The Homebrew cask `deepseek-harness` is the official desktop app. `paihuo init` only looks for a command named `dsh`, so check it yourself: `dsh --version` prints nothing but a version, such as `0.3.0-rc.4`.
+- 它要一个 API key：在 `~/.dsh/.env` 里写一行 `DEEPSEEK_API_KEY=…`，再 `chmod 600 ~/.dsh/.env`。在 `~/.dsh/settings.yaml` 里配了别的模型服务时，用那一家的 key，不需要这一行。在网页或桌面版里登录过、存过 key，`headless` 默认都不用。没有 key 时结果是 `FAIL exit 1`，原因里有 `no API key`。
+- It needs an API key: put a line `DEEPSEEK_API_KEY=…` into `~/.dsh/.env`, then `chmod 600 ~/.dsh/.env`. If you have set up another provider in `~/.dsh/settings.yaml`, it takes the key of that one, and this line is not needed. By default `headless` uses neither a login nor a key that you saved in its web page or desktop app. Without a key the result is `FAIL exit 1` with `no API key` in the reason.
+- `folder` 里的 `.env` 先于 `~/.dsh/.env`：里面有 `DEEPSEEK_API_KEY` 就用那一个；里面有 `DEEPSEEK_BASE_URL`、代理或 `PATH` 时，它拒绝启动。没能启动的原因在 `logs/<sid>.stderr.log`。
+- A `.env` in `folder` comes before `~/.dsh/.env`: a `DEEPSEEK_API_KEY` in it is the one that is used, and with `DEEPSEEK_BASE_URL`, a proxy or `PATH` in it, `dsh` refuses to start. Why it did not start is in `logs/<sid>.stderr.log`.
+- `read-only` 只管文件的改动：它运行的命令仍能读你能读的所有文件，也能联网。你给它加的 MCP 服务不受这个限制。
+- `read-only` is only about changes to files: the commands it runs can still read every file that you can read, and use the network. MCP servers that you add to it are not held back at all.
+- `/show` 里除了回答，还有它的思考过程。对话存在 `~/.dsh/sessions`，它自己不会删除。
+- `/show` has its reasoning as well as its answers. The conversations are in `~/.dsh/sessions`; it never deletes them itself.
 
 ---
 
@@ -1075,8 +1086,9 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/start \
 
 - **会话。** 插件的会话就是 ACP 会话：`sid` 以 `acp-` 开头，占 ACP 的 4 个名额，空闲 15 分钟后结束，120 秒没有输出算失败。结束后能不能接着 `/send`，看插件支不支持，见「ACP 配置」。
 - **插件自己的规则。** 有的插件只做一轮，之后 `/send` 返回 400。有的限制同时几个会话，多出来的返回 429 `<插件名> concurrency limit`；空闲的会话也算，能重新打开的除外，所以用完就 `/stop`。
-- **它能得到什么。** 只有任务、目标名，和它声明过的 `folder`、`model`、`effort`。环境变量只有 `PATH`、`HOME` 这类基本的，加上它在 `plugin.json` 的 `env` 里写明的；`a2a-targets.json` 和 `nodes.json` 用的 token 变量不会给它。paihuo 不会把自己的密钥和端口告诉它，但它能自己去读文件。
+- **它能得到什么。** 只有任务、目标名，和它声明过的 `folder`、`model`、`effort`；会返回文件的插件，还有这个会话的文件夹的路径。环境变量只有 `PATH`、`HOME` 这类基本的，加上它在 `plugin.json` 的 `env` 里写明的；`a2a-targets.json` 和 `nodes.json` 用的 token 变量不会给它。paihuo 不会把自己的密钥和端口告诉它，但它能自己去读文件。
 - **插件要的环境变量**，要设在启动 paihuo 的环境里，然后重启 paihuo：在终端里写在命令前面，用 launchd 时加进 plist 的 `EnvironmentVariables`，用 systemd 时加一行 `Environment=`。
+- **文件。** 有的插件会返回文件。它们在 `logs/files/<sid>/` 里，`/show` 的 `files` 是它们的绝对路径，和会话的日志一起清理。paihuo 在插件返回文件时检查路径，不是在你打开时；之后插件还能改动或换掉它。
 - **更新和停用。** paihuo 不下载，也不自动更新。更新就是删掉旧文件夹，复制新的；停用就是从 `plugins.json` 里删掉。正在进行的会话不受影响，要结束就 `/stop`；已经结束的不能再打开，返回 410 `acp target is gone`。
 - **A2A 入口**只提供 ACP 和 CLI 目标，不提供插件。
 
@@ -1084,8 +1096,9 @@ Good to know:
 
 - **Sessions.** A session with a plugin is an ACP session: its `sid` begins with `acp-`, it takes one of the 4 ACP slots, it ends after 15 idle minutes, and 120 seconds without output are a failure. Whether `/send` can go on after the end depends on the plugin, see "ACP config".
 - **Rules of its own.** Some plugins take a single turn; after that `/send` returns 400. Some limit how many sessions there may be at a time; one more is a 429 `<plugin> concurrency limit`. Idle sessions count too, unless they can be opened again, so `/stop` a session when you are done.
-- **What it gets.** Only the task, the name of the target, and those of `folder`, `model` and `effort` that it declares. Of the environment it gets basic variables such as `PATH` and `HOME`, and those that its `plugin.json` names in `env`; never the token variables of `a2a-targets.json` and `nodes.json`. paihuo does not tell it its own key or port, but the plugin can read files by itself.
+- **What it gets.** Only the task, the name of the target, and those of `folder`, `model` and `effort` that it declares; a plugin that hands back files also gets the path of the folder of its session. Of the environment it gets basic variables such as `PATH` and `HOME`, and those that its `plugin.json` names in `env`; never the token variables of `a2a-targets.json` and `nodes.json`. paihuo does not tell it its own key or port, but the plugin can read files by itself.
 - **Variables that a plugin needs** have to be set in the environment that paihuo is started with; then restart paihuo. In a terminal, write them in front of the command; with launchd, add them to `EnvironmentVariables` in the plist; with systemd, add a line `Environment=`.
+- **Files.** Some plugins hand back files. They are in `logs/files/<sid>/`, `files` of `/show` has their absolute paths, and they are cleaned up with the logs of the session. paihuo checks the path when the plugin hands a file back, not when you open it; the plugin can still change or replace it later.
 - **Update and disable.** paihuo downloads nothing and updates nothing. To update, delete the old folder and copy the new one; to disable, delete the entry in `plugins.json`. Running sessions go on; `/stop` ends them. One that has ended cannot be opened again: 410 `acp target is gone`.
 - **The A2A server** offers ACP and CLI targets only, no plugins.
 
@@ -1332,19 +1345,19 @@ Without adding new MCP tools or HTTP routes, the core `start` and `wait` primiti
 
 ## 路线图 / Roadmap
 
-开源底座演进保持克制，聚焦以下 4 个方向：
+接下来重点做这几件事：
 
-1. **协议标准化**：沉淀极薄、与语言无关的线协议规范（`SPEC.md`）与极简的 Agent 自助接入体验。
-2. **插件化适配器契约**：固化极薄的单文件 Adapter 规范，降低开发者与 Coding Agent 贡献新目标的成本。
-3. **轻量并行调度**：在现有原语上增强并发派发（fan-out）与等齐收敛（wait-all）。
-4. **无状态多机串联**：在现有 `nodes.json` 单跳转发基础上演进极简 `peers` 机制（如 `node:target` / `node/job_id` 风格寻址、防环与短超时降级），通过单个 MCP 入口调度多台设备，而非重型分布式框架。
+1. **线协议规范**：持续完善 [SPEC.md](SPEC.md)，方便其他语言实现客户端和适配器。
+2. **更轻的外部插件契约**：简化适配器规范与自动化契约测试（[#65](https://github.com/Igloo302/paihuo/issues/65)、[#69](https://github.com/Igloo302/paihuo/issues/69)）。
+3. **并行派活与收敛**：支持一次派发多个任务并等齐汇总结论（[#63](https://github.com/Igloo302/paihuo/issues/63)）。
+4. **观测与跨平台**：补齐只读事件流（[#67](https://github.com/Igloo302/paihuo/issues/67)）、运行统计（[#66](https://github.com/Igloo302/paihuo/issues/66)）以及 Linux / Windows 支持和三端 CI（[#70](https://github.com/Igloo302/paihuo/issues/70)）。
 
-The open-source base stays focused on four directions:
+Next up:
 
-1. **Protocol standardization**: Distill a thin, language-agnostic wire protocol specification (`SPEC.md`) and a minimal agent self-onboarding experience.
-2. **Pluggable adapter contract**: Formalize a thin single-file adapter specification so developers and coding agents can add new targets with minimal boilerplate.
-3. **Lightweight parallel dispatch**: Build concurrent fan-out and wait-all convergence directly on top of the existing primitives.
-4. **Stateless multi-machine chaining**: Evolve the existing single-hop `nodes.json` forwarding into a minimal `peers` mechanism (e.g., `node:target` / `node/job_id` style addressing, loop prevention, and short-timeout fallback) so one MCP endpoint can dispatch across machines without becoming a heavy distributed framework.
+1. **Wire protocol spec**: Keep [SPEC.md](SPEC.md) tight and easy to implement in any language.
+2. **Simpler plugin contract**: Streamline external adapters and automated contract tests ([#65](https://github.com/Igloo302/paihuo/issues/65), [#69](https://github.com/Igloo302/paihuo/issues/69)).
+3. **Parallel dispatch**: Dispatch multiple tasks at once and collect their conclusions together ([#63](https://github.com/Igloo302/paihuo/issues/63)).
+4. **Observability & cross-platform**: Add read-only event stream ([#67](https://github.com/Igloo302/paihuo/issues/67)), run stats ([#66](https://github.com/Igloo302/paihuo/issues/66)), and Linux / Windows support with 3-OS CI ([#70](https://github.com/Igloo302/paihuo/issues/70)).
 
 ---
 
