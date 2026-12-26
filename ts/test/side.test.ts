@@ -12,7 +12,7 @@ import type { TestContext } from "node:test";
 import { until } from "./help.ts";
 import { ask, served } from "./http-help.ts";
 import type { Raw, Server } from "./http-help.ts";
-import { copyOf, leftIn, livedIn, sidsIn } from "./side-help.ts";
+import { copyOf, leftIn, livedIn, runsIn, sidsIn } from "./side-help.ts";
 import { questions } from "./side-requests.ts";
 import type { Question } from "./side-requests.ts";
 
@@ -82,9 +82,19 @@ function pageStatus({ status, headers, body, all }: Raw): number | null {
   return found === null ? null : Number(found[1]);
 }
 
+/** Whether a server that has broken a connection still runs, and what it has said last. */
+async function stateOf({ over, said }: Server): Promise<string> {
+  const runs = new Promise<string>((resolve) => setTimeout(() => resolve("still runs"), 500));
+  const state = await Promise.race([over.then((end) => `has ended with ${end}`), runs]);
+  return `${state}: ${said().slice(-600)}`;
+}
+
 /** What is wrong with the answers to one question; null if nothing is. */
 async function compare(python: Server, here: Server, { name, bytes, half = false }: Question): Promise<string | null> {
-  const [theirs, ours] = await Promise.all([ask(python.port, bytes, { half }), ask(here.port, bytes, { half })]);
+  const answer = (server: Server): Promise<Raw | Error> => ask(server.port, bytes, { half }).catch((error: Error) => error);
+  const [theirs, ours] = await Promise.all([answer(python), answer(here)]);
+  if (theirs instanceof Error) return `${name}: ${theirs.message} from Python, which ${await stateOf(python)}`;
+  if (ours instanceof Error) return `${name}: ${ours.message} from here, which ${await stateOf(here)}`;
   const known = DIFFERENT[name];
   const status = pageStatus(theirs) ?? theirs.status;
   if (known !== undefined && (known[2] !== NO_HTTP || status !== ours.status)) {
@@ -117,13 +127,17 @@ test("the same answers to the same requests", async (t) => {
   const [python, here] = await both(t, folders, false);
   assert.equal(here.key, python.key);
   assert.deepEqual(leftIn(folders[1]), leftIn(folders[0]));
-  const all = questions(here.key, sidsIn(folders[0]));
-  assert.ok(all.length > 900, `${all.length}`);
+  const all = questions(here.key, sidsIn(folders[0]), runsIn(folders[0]));
+  assert.ok(all.length > 1400, `${all.length}`);
   assert.deepEqual(Object.keys(DIFFERENT).filter((name) => !all.some((one) => one.name === name)), []);
   const problems: string[] = [];
-  for (const one of all) {
-    const problem = await compare(python, here, one);
-    if (problem !== null) problems.push(problem);
+  for (let at = 0; at < all.length; ) {
+    // Slow ones that follow each other go together, but not so many that Python gets no thread.
+    const end = all.findIndex(({ slow = false }, index) => index > at && (!slow || index - at >= 25));
+    const some = all.slice(at, all[at]?.slow === true && end >= 0 ? end : at + 1);
+    const found = await Promise.all(some.map((one) => compare(python, here, one)));
+    problems.push(...found.filter((problem) => problem !== null));
+    at += some.length;
   }
   assert.equal(problems.length, 0, `${problems.length} differences\n${problems.join("\n")}`);
   assert.deepEqual(leftIn(folders[1]), leftIn(folders[0]));

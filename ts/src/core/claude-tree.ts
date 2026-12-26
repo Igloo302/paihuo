@@ -15,9 +15,10 @@ import { mayHaveWords, objectIn, objectsIn, objectsOf, textIn } from "./json-lin
 
 /** Lines that are not in the conversation, but next to it. Most have been seen, all are known. */
 const BESIDE: readonly string[] = `agent-color agent-name agent-setting ai-title api-request api-request-blob
-  api-request-route api-request-shape atis-latch attribution-snapshot content-replacement cost-state custom-title
-  file-history-delta file-history-snapshot last-prompt mode permission-mode pr-link progress session-owner
-  speculation-accept summary system tag task-summary tools-used worktree-state`.split(/\s+/);
+  api-request-route api-request-shape atis-latch attribution-snapshot call-started content-replacement cost-state
+  custom-title data-flow-incomplete data-flow-records derived-from file-history-delta file-history-snapshot
+  last-prompt mode permission-mode pr-link progress session-owner speculation-accept summary system tag
+  task-summary tools-used worktree-state`.split(/\s+/);
 /** Fields of every line. None of them has words of the conversation. */
 const ENVELOPE: readonly string[] = `cwd entrypoint gitBranch parentUuid sessionId slug timestamp type userType uuid
   version`.split(/\s+/);

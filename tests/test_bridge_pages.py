@@ -95,8 +95,8 @@ class TurnTest(PageCase):
             stub = self.new_stub()
             sid = self.start(target, text='say "hi"\nin two lines')
             self.assertEqual(self.ends(sid)[:2], ("done", "ok %d" % stub.count))
+            text = "answer %d\nRESULT: ok %d" % (stub.count + 1, stub.count + 1)  # Before it is there.
             self.send(sid, "and again")
-            text = "answer %d\nRESULT: ok %d" % (stub.count + 1, stub.count + 1)
             self.assertEqual(self.ends(sid), ("done", text[-4:], text))
             sent = [("SEND", 'say "hi"\nin two lines'), ("SEND", "and again")]
             self.assertEqual(stub.happened("SEND", "STOP", "DELETE"), sent)

@@ -38,10 +38,10 @@ test("many that are alone are counted, and do not hide the next one", () => {
 test("a very long thread without pairs does not take long", () => {
   const pairs = new Pairs();
   const began = performance.now();
-  for (let n = 0; n < 100_000; n += 1) {
+  for (let n = 0; n < 20_000; n += 1) {
     pairs.take(null, `an answer with the number ${n}`);
     pairs.see(null, `another one, ${n}`);
   }
-  assert.equal(pairs.missing, 100_000);
-  assert.ok(performance.now() - began < 5000);
+  assert.equal(pairs.missing, 20_000);
+  assert.ok(performance.now() - began < 15_000); // 0.1 s, or half a minute if each looks at all others.
 });

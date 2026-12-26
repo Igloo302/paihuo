@@ -1,9 +1,9 @@
 /** What the tests of ingress/ need: its vectors, raw requests, and a server in a process of its own. */
 
 import { spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { copyFileSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -16,6 +16,19 @@ interface Setting<T> {
   readonly said: string | null;
 }
 
+/** What a wait asks for, or with what words it is refused. */
+interface Waited {
+  readonly asked: {
+    readonly sid?: string;
+    readonly sids?: readonly string[];
+    readonly run?: string;
+    readonly timeout: number;
+    /** As paihuo.py takes it if the run is no batch. */
+    readonly summary: boolean | null;
+  } | null;
+  readonly error: string | null;
+}
+
 export interface HttpVectors {
   readonly version: string;
   readonly limits: {
@@ -25,13 +38,31 @@ export interface HttpVectors {
     readonly SOCKET_TIMEOUT_SEC: number;
     readonly DROP_BODY_SEC: number;
     readonly A2A_LAST_ANSWER_SEC: number;
+    readonly WAIT_DEFAULT_SEC: number;
+    readonly MCP_WAIT_DEFAULT_SEC: number;
+    readonly WAIT_MAX_SEC: number;
+    readonly FANOUT_MAX_TASKS: number;
+    readonly JSON_DEPTH_MAX: number;
   };
   readonly mcp_versions: readonly string[];
+  readonly mcp_tools: readonly { readonly name: string }[];
+  readonly waits: readonly (Waited & { readonly query: string })[];
+  readonly wait_tools: readonly (Waited & { readonly json: string })[];
+  readonly values: readonly {
+    readonly tool: "earlier" | "find" | "inbox" | "tasks";
+    readonly field: string;
+    readonly json: string;
+    /** The arguments for the command of Vibe Island. */
+    readonly asked: readonly (string | number)[] | null;
+    readonly error: string | null;
+  }[];
   readonly too_large_for_a2a: string;
   readonly targets: readonly {
     readonly target: string;
     readonly path: string;
     readonly fields: readonly (readonly [string, readonly string[]])[];
+    /** With the empty ones. */
+    readonly all_fields: readonly (readonly [string, readonly string[]])[];
   }[];
   readonly keys: readonly { readonly key: string; readonly header: string | null; readonly opens: boolean }[];
   readonly pages: readonly { readonly origin: string | null; readonly host: string | null; readonly good: boolean }[];
@@ -104,12 +135,18 @@ export function takenApart(all: string): Raw {
   return { status, headers: new Map(headers), body: all.slice(end + 4), all };
 }
 
+/** A port on which nobody listens. The system gives none of these to a connection in the meantime. */
 export async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
+  for (;;) {
+    const port = randomInt(20_000, 32_000);
+    const server = createServer();
+    const isFree = await new Promise<boolean>((resolve) => {
+      server.on("error", () => resolve(false)).listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (!isFree) continue;
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
 }
 
 export interface Program {

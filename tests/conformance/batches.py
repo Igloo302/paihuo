@@ -79,8 +79,9 @@ def is_summary(text, rows):
     parts += ["%d %s" % (count[name], name) for name in STATES[1:] if count[name]]
     right = len(str(text)) <= SUMMARY_MAX and first == ", ".join(parts)
     if len(lines) != len(rows) or not lines[-1].startswith("- ["):
-        said = re.findall(r"\d+", lines.pop() if lines else "")
-        right = right and len(lines) < len(rows) and str(len(rows) - len(lines)) in said
+        last = lines.pop() if lines else ""  # Not the line of a row, whose name may have any number.
+        right = right and len(lines) < len(rows) and not is_line(last, rows[len(lines)])
+        right = right and str(len(rows) - len(lines)) in re.findall(r"\d+", last)
     return right and all(map(is_line, lines, rows))
 
 

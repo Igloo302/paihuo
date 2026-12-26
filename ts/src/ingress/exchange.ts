@@ -11,12 +11,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 
-import { systemClock } from "../os/clock.ts";
+import { sleep, systemClock } from "../os/clock.ts";
 import { Room } from "../os/output.ts";
 import { VERSION } from "../version.ts";
 import { BODY_MAX, refuse } from "./reply.ts";
 import type { Reply, Request } from "./reply.ts";
 
+/** So often a client that has nothing more to say is written to before its answer. */
+const LOOKS = 2;
 /** So much of a body that is too large is read before the answer, in bytes with those of the chunks. */
 export const DROP_MAX = 10_000_000;
 /** What each piece counts besides. Else 10 MB in chunks of one byte take seconds, for all others too. */
@@ -36,6 +38,8 @@ export interface Limits {
   readonly dropMs: number;
   /** How long the answers under way may take at the end of paihuo. */
   readonly endMs: number;
+  /** How long after the last word of a client we look whether it is still there, and then once more. */
+  readonly leftMs: number;
 }
 
 export class Exchange implements Request {
@@ -63,6 +67,7 @@ export class Exchange implements Request {
       if (!this.#hasAnswered) this.#gone.abort(new Error("the client has gone"));
     });
     socket.setTimeout(0); // From here on it is the client that waits.
+    socket.once("end", () => void this.#lookForClient());
     // With a listener Node reads the socket like any other stream. Its short cut past that would
     // never go on with a body that it has held back, once dropRest() has taken the parser away.
     socket.on("data", () => undefined);
@@ -126,6 +131,21 @@ export class Exchange implements Request {
     this.#isBroken = true;
     this.#isLate ||= isLate;
     this.#endBody();
+  }
+
+  /**
+   * The client has nothing more to say. Most of them have left then, but one that waits for its
+   * answer looks the same: only the second attempt to write to somebody who is not there fails. So
+   * both get two times what every client of HTTP/1.1 has to skip.
+   */
+  async #lookForClient(): Promise<void> {
+    const { socket, httpVersion } = this.#request;
+    if (httpVersion !== "1.1") return; // An old one would take it for the answer.
+    for (let look = 1; look <= LOOKS; look += 1) {
+      await sleep(systemClock, this.#limits.leftMs);
+      if (this.#hasAnswered || socket.destroyed) return;
+      this.#response.writeContinue();
+    }
   }
 
   /** Sends the answer, and ends the connection as soon as the client can have it. */

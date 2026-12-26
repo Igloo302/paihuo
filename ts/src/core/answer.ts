@@ -29,3 +29,8 @@ export type Body = { readonly [name: string]: Writable | undefined };
 export function refusal(status: number, error: string): Answer {
   return { status, body: { error } };
 }
+
+/** Until the step comes that brings it. */
+export function laterAnswer(what: string): Answer {
+  return refusal(501, `${what} is not in the TypeScript version of paihuo yet`);
+}

@@ -241,9 +241,10 @@ describe("a session of which paihuo has no more than its log", () => {
     const place = await installed(t, sessions, { ...logs, "cli-6.md": '{"x": 1}\n{"text": "said"}\n' });
     const why = "paihuo cannot read the conversations of this target yet";
     const none = "the target keeps no conversation that has an id";
+    const unkept = "what the user has said is not kept once the turn is over";
     for (const [sid, reason, said = "one\ntwo\n"] of [
       ["acp-1", why],
-      ["a2a-1", `${why}; of what the user has said there are only the first 80 characters`],
+      ["a2a-1", why],
       ["cli-1", why],
       ["cli-2", none],
       ["cli-3", "the target is not in cli-targets.json any more"],
@@ -254,8 +255,10 @@ describe("a session of which paihuo has no more than its log", () => {
       ["echo-1", why],
     ] as const) {
       const { status, handoff } = await place.ask({ sid });
-      assert.deepEqual([status, cover(handoff)], [200, ["latest-turn", `${LOG_ONLY}: ${reason}`]], sid);
-      const asked = sid === "a2a-1" ? [`user: ${long}`] : sid === "cli-6" ? [] : ["user: Hello"];
+      // What the entry has of the message, a turn of these kinds has written over with its output.
+      const asked = sid === "gemini-1" ? ["user: Hello"] : [];
+      const all = asked.length > 0 ? reason : `${reason}; ${unkept}`;
+      assert.deepEqual([status, cover(handoff)], [200, ["latest-turn", `${LOG_ONLY}: ${all}`]], sid);
       assert.deepEqual(words(handoff), [...asked, `assistant: ${said}`], sid);
       assert.equal(handoff.source["path"], place.log(`${sid}.md`));
       assert.deepEqual(handoff.files, sid === "gemini-1" ? ["/a.png"] : []);
@@ -264,10 +267,15 @@ describe("a session of which paihuo has no more than its log", () => {
   });
 
   test("a log that is not whole, and none", async (t) => {
-    const acp = { ...ENTRY, target: "acp:mock", kind: "acp" };
+    const acp = { ...ENTRY, target: "gemini:web", kind: "gemini" };
     const why = "paihuo cannot read the conversations of this target yet";
     const logs = { "acp-1.md": "words\n[truncated at 2MB]\n" };
-    const place = await installed(t, { "acp-1": acp, "acp-2": acp, "acp-3": { ...acp, preview: "" } }, logs);
+    const long = "\u6d3e".repeat(80);
+    const others = { "acp-3": { ...acp, preview: "" }, "acp-4": { ...acp, preview: long } };
+    const place = await installed(t, { "acp-1": acp, "acp-2": acp, ...others }, { ...logs, "acp-4.md": "words\n" });
+    const { handoff } = await place.ask({ sid: "acp-4" });
+    assert.deepEqual(words(handoff), [`user: ${long}`, "assistant: words\n"]);
+    assert.match(handoff.reason ?? "", /; of what the user has said there are only the first 80 characters$/);
     const [cut, none] = [await place.ask({ sid: "acp-1" }), await place.ask({ sid: "acp-2" })];
     assert.deepEqual(cover(cut.handoff), ["latest-turn", `${LOG_ONLY}: ${why}; its log is not whole`]);
     assert.deepEqual([words(none.handoff), cover(none.handoff)], [["user: Hello"], ["latest-turn", `${LOG_ONLY}: ${why}; it has no output`]]);
@@ -279,10 +287,10 @@ describe("a session of which paihuo has no more than its log", () => {
     const place = await withTalk(t, "Hello", "Hello yourself.");
     fs.chmodSync(place.file, 0);
     const { handoff } = await place.ask({ sid: "cli-1" });
-    assert.deepEqual(words(handoff), ["user: Hello", "assistant: Hello yourself.\n"]);
+    assert.deepEqual(words(handoff), ["assistant: Hello yourself.\n"]);
     assert.equal(handoff.coverage, "latest-turn");
     const why = `its own conversation cannot be read: [Errno 13] Permission denied: '${place.file}'`;
-    assert.equal(handoff.reason, `${LOG_ONLY}: ${why}`);
+    assert.equal(handoff.reason, `${LOG_ONLY}: ${why}; what the user has said is not kept once the turn is over`);
     fs.chmodSync(place.log("cli-1.md"), 0);
     fs.utimesSync(place.log("cli-1.md"), 5000, 5000);
     const log = `conversation cannot be read: [Errno 13] Permission denied: '${place.log("cli-1.md")}'`;
@@ -491,7 +499,7 @@ describe("the latest turn", () => {
     const { folder, clock, say } = place;
     const parts = { logs: new Logs(folder), targets: new Targets(folder, folder, say), handoffs: new Handoffs(folder), clock };
     const transcripts = new Transcripts({ ...parts, programs: { claude: folder, codex: folder } });
-    const entry = (preview: string) => entryOf({ ...ENTRY, target: "acp:mock", kind: "acp", preview });
+    const entry = (preview: string) => entryOf({ ...ENTRY, target: "gemini:web", kind: "gemini", preview });
     const why = `${LOG_ONLY}: paihuo cannot read the conversations of this target yet`;
     const seen = [];
     for (const [preview, isRunning] of [["a", true], ["a", false], ["b", false], ["b", false]] as const) {
@@ -502,7 +510,7 @@ describe("the latest turn", () => {
   });
 
   test("of a very long log is its end", async (t) => {
-    const acp = { ...ENTRY, target: "acp:mock", kind: "acp" };
+    const acp = { ...ENTRY, target: "gemini:web", kind: "gemini" };
     const place = await installed(t, { "acp-1": acp, "acp-2": acp });
     fs.writeFileSync(place.log("acp-1.md"), `begin\n${"\u0001".repeat(9_000_000)}end`); // Each is six in JSON.
     fs.writeFileSync(place.log("acp-2.md"), `begin\n{"x": "${" ".repeat(33_000_000)}"}\nend`);

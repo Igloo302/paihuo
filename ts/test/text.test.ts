@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import * as text from "../src/os/text.ts";
-import { joined, like, vectors } from "./help.ts";
+import { joined, like, vectors, workedMs } from "./help.ts";
 
 describe("texts are read as paihuo.py reads them", () => {
   for (const vector of vectors.texts) {
@@ -50,6 +50,27 @@ test("without the white space at the end only", () => {
   const lines = ["\n\n", "\n x\n \n\n", "x", "x\u2028"].map((given) => text.stripEnd(given, "\n"));
   assert.deepEqual(lines, ["", "\n x\n ", "x", "x\u2028"]);
   assert.deepEqual([" a \u3000\x1c\n", " \t", "", "a\ufeff"].map((given) => text.stripEnd(given)), [" a", "", "", "a\ufeff"]);
+});
+
+test("the last line, and the last conclusion, are those of a text that is taken apart line by line", () => {
+  const pieces = ["RESULT:", "RESULT: a", " ", "\t", "x", "xRESULT:", "\n", "\r\n", "\r", "\x0b", "\x1c", "\x85", "\u2028", "\u3000", "\ufeff", "派活"];
+  let seed = 7;
+  const roll = (): number => (seed = (seed * 16_807) % 2_147_483_647);
+  for (let n = 0; n < 20_000; n += 1) {
+    const given = Array.from({ length: roll() % 9 }, () => pieces[roll() % pieces.length]).join("");
+    const lines = text.splitLines(given).map(text.strip);
+    assert.equal(text.lastLine(given), lines.findLast((line) => line !== "") ?? null, JSON.stringify(given));
+    const said = lines.findLast((line) => line.startsWith("RESULT:"));
+    assert.equal(text.resultOf(given), said === undefined ? null : text.strip(said.slice("RESULT:".length)), JSON.stringify(given));
+  }
+});
+
+test("the end of a log is found without a look at the millions of lines before it", () => {
+  const [before, after] = [`${"y\n".repeat(15_000_000)}last`, `RESULT: x\n${"y\n".repeat(15_000_000)}`];
+  const began = workedMs();
+  assert.deepEqual([text.lastLine(before), text.resultOf(before), text.resultOf(after)], ["last", null, "x"]);
+  const worked = workedMs() - began;
+  assert.ok(worked < 400, `${worked} ms`); // About 20 on a fast computer.
 });
 
 test("the sids of this paihuo", () => {

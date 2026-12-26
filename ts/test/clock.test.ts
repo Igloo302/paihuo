@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { getMaxListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import {
-  HandClock, SystemClock, createdSeconds, sleep, spentSeconds, systemClock, utcStamp, within,
+  HandClock, SystemClock, createdSeconds, endForAll, sleep, spentSeconds, systemClock, utcStamp, within,
 } from "../src/os/clock.ts";
 import { asNumber, isJsonObject, parseJson, writeJson } from "../src/os/json.ts";
 import type { JsonValue } from "../src/os/json.ts";
@@ -153,4 +154,8 @@ describe("a clock that is moved by hand", () => {
     await clock.advance(50);
     assert.deepEqual([clock.now(), clock.date(), rang], [50, HOUR + 50, false]);
   });
+});
+
+test("any number may listen to the signal that ends all waits", () => {
+  assert.equal(getMaxListeners(endForAll().signal), 0);
 });

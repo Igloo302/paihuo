@@ -1,17 +1,25 @@
 /** What the sessions have said and made: the files in logs/, by the names that Python gives them. */
 
-import { lstat, stat } from "node:fs/promises";
+import { lstat, rename, stat } from "node:fs/promises";
 
 import { describeError, unlessGone } from "../os/errors.ts";
-import { addLastLine, ensurePrivateFolder, readEnd } from "../os/files.ts";
+import { addLastLine, ensurePrivateFolder, readEnd, readStart } from "../os/files.ts";
 import { removeFile, removeFolder } from "../os/remove.ts";
-import { logText } from "../os/text.ts";
+import { logText, strip } from "../os/text.ts";
 
 /**
  * Of one log, in bytes. That of a command has no limit, and Python reads all of it. Here nobody
  * else would get an answer meanwhile, and more than its end does not fit into one anyway.
  */
 export const LOG_READ_MAX = 32_000_000;
+/** Of one that is longer than that, this much of its start is looked at too. */
+const START_MAX = 1_000_000;
+
+/** Of most logs both are all of it. */
+export interface Said {
+  readonly start: string;
+  readonly end: string;
+}
 
 export class Logs {
   readonly #folder: string;
@@ -37,16 +45,59 @@ export class Logs {
 
   /** What the latest turn has said so far; "" if there is no log. */
   async read(sid: string): Promise<string> {
-    const end = await readEnd(this.output(sid), this.#most);
-    if (end === null) return "";
+    return (await this.#end(this.output(sid))).text;
+  }
+
+  /** The same with its start, however long it is: there an agent says the id of its conversation. */
+  async readBoth(sid: string, what: "output" | "errors" = "output"): Promise<Said> {
+    const path = what === "output" ? this.output(sid) : this.errors(sid);
+    const { text, cut } = await this.#end(path);
+    if (!cut) return { start: text, end: text };
+    return { start: logText((await readStart(path, START_MAX))?.bytes ?? Buffer.alloc(0)), end: text };
+  }
+
+  async #end(path: string): Promise<{ readonly text: string; readonly cut: boolean }> {
+    const end = await readEnd(path, this.#most);
+    if (end === null) return { text: "", cut: false };
     const text = logText(end.bytes);
+    if (!end.cut) return { text, cut: false };
     // The first line is not whole, and what is left of it could look like a conclusion.
-    return end.cut ? text.slice(text.indexOf("\n") + 1) : text;
+    const whole = text.includes("\n") ? text.slice(text.indexOf("\n") + 1) : "";
+    if (strip(whole) !== "") return { text: whole, cut: true };
+    // It is the last one, too. Then its start is the conclusion, as far as there is room for it.
+    const line = await readStart(path, this.#most, "last line");
+    return { text: logText(line?.bytes ?? Buffer.alloc(0)), cut: true };
+  }
+
+  /**
+   * Makes room for the logs of the next turn. They are not emptied: a program that a command has
+   * left behind may still write to the old ones.
+   */
+  async clear(sid: string): Promise<void> {
+    await removeFile(this.output(sid));
+    await removeFile(this.errors(sid));
+  }
+
+  /** Sets the output of the turn with this number aside. False if there is none, or it is there already. */
+  async keep(sid: string, turn: number): Promise<boolean> {
+    const kept = `${sid}.${turn}`;
+    if (!(await this.has(sid)) || (await this.has(kept))) return false;
+    await rename(this.output(sid), this.output(kept));
+    return true;
+  }
+
+  /** Undoes that, because the next turn cannot begin. */
+  async putBack(sid: string, turn: number): Promise<void> {
+    await rename(this.output(`${sid}.${turn}`), this.output(sid));
   }
 
   /** Says something below what the latest turn has said. */
   async addLastLine(sid: string, line: string): Promise<void> {
     await addLastLine(this.output(sid), line);
+  }
+
+  async has(sid: string): Promise<boolean> {
+    return (await unlessGone(lstat(this.output(sid)))) !== undefined;
   }
 
   /** In bytes; 0 if nobody can tell. */

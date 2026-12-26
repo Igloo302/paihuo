@@ -17,7 +17,8 @@ const DIGITS = /^[0-9]{1,4000}$/;
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function isSpace(char: string | undefined): boolean {
-  return char !== undefined && SPACES.test(char);
+  // Most characters are told without the pattern: there may be millions.
+  return char !== undefined && (char <= " " || char >= "\x85") && SPACES.test(char);
 }
 
 /** The lines of a text without their ends, as str.splitlines() gives them. */
@@ -45,10 +46,27 @@ export function oneLine(text: string | null | undefined): string {
   return (text ?? "").split(SPACES).filter(Boolean).join(" ");
 }
 
-/** What the last line with `RESULT:` says, or null if there is none. */
+/**
+ * The last line that is not blank, without the white space around it; null if there is none. Before
+ * it may be millions of lines, so only what comes after the last "\n" is taken apart.
+ */
+export function lastLine(text: string): string | null {
+  const words = stripEnd(text);
+  const line = splitLines(words.slice(words.lastIndexOf("\n") + 1)).at(-1);
+  return line === undefined ? null : strip(line);
+}
+
+/** What the last line with `RESULT:` says, or null if there is none. It looks from the end too. */
 export function resultOf(text: string): string | null {
-  const line = splitLines(text).map(strip).findLast((line) => line.startsWith(RESULT));
-  return line === undefined ? null : strip(line.slice(RESULT.length));
+  for (let at = text.lastIndexOf(RESULT); at >= 0; at = at === 0 ? -1 : text.lastIndexOf(RESULT, at - 1)) {
+    let start = at;
+    while (start > 0 && isSpace(text[start - 1]) && !LINE_END.test(text[start - 1] ?? "")) start -= 1;
+    if (start > 0 && !LINE_END.test(text[start - 1] ?? "")) continue; // It is in the middle of a line.
+    const rest = text.slice(at + RESULT.length);
+    const end = rest.search(LINE_END);
+    return strip(end < 0 ? rest : rest.slice(0, end));
+  }
+  return null;
 }
 
 /** A conclusion for one row of an answer. */

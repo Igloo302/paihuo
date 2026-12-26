@@ -2,12 +2,11 @@
 
 import type { Core } from "../core/core.ts";
 import { unquote } from "../os/url.ts";
-import { BODY_MAX, notYet, refuse, refuseCall } from "./reply.ts";
+import { BODY_MAX, INVALID_REQUEST, notYet, refuse, refuseCall } from "./reply.ts";
 import type { Reply, Request } from "./reply.ts";
 
 const CALL_ENDS = ["", "/"];
 const CARD_ENDS = [...CALL_ENDS, "/.well-known/agent-card.json", "/.well-known/agent.json"];
-const INVALID_REQUEST = -32600;
 
 /** The public description of one target. It needs no key. */
 export async function a2aCard(core: Core, path: string): Promise<Reply> {

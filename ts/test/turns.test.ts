@@ -1,154 +1,104 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Gaps } from "../src/core/gaps.ts";
-import { Turns } from "../src/core/turns.ts";
+import { STOP_MS, Turns } from "../src/core/turns.ts";
+import type { Turn } from "../src/core/turns.ts";
+import { HandClock } from "../src/os/clock.ts";
+import type { Agent, HowEnded } from "../src/os/process.ts";
+import { cliVectors } from "./cli-help.ts";
+import { turn as moment } from "./store-help.ts";
 
-const parsed = (turns: Turns): unknown[] => turns.written().map((line) => JSON.parse(line) as unknown);
-/** Short names for what is left. */
-const shapes = (turns: Turns): string[] =>
-  (parsed(turns) as { text: string; parts?: { type: string; text?: string }[] }[]).map(({ text, parts = [] }) => {
-    return [text.slice(0, 3), ...parts.map(({ type, text: said }) => said?.slice(0, 3) ?? type)].join(" ");
+function taken(turns: Turns, sid: string): Turn {
+  const { turn, refusal } = turns.take(sid);
+  assert.ok(turn !== null, JSON.stringify(refusal));
+  return turn;
+}
+
+/** An agent that ends when the test says so. */
+function slowAgent() {
+  const { promise, resolve } = Promise.withResolvers<HowEnded>();
+  let asked = 0;
+  const end = (): Promise<HowEnded> => {
+    asked += 1;
+    return promise;
+  };
+  return { agent: { end } as unknown as Agent, ended: () => resolve("asked"), asked: () => asked };
+}
+
+/** Whether a promise is still open. */
+async function isOpen(promise: Promise<unknown>): Promise<boolean> {
+  const open = Symbol("open");
+  await moment();
+  return (await Promise.race([promise, Promise.resolve(open)])) === open;
+}
+
+test("so many places, one for each session, and each is free again at once", () => {
+  const turns = new Turns("cli", 2, new HandClock());
+  const [one] = [taken(turns, "a"), taken(turns, "b")];
+  assert.deepEqual(turns.take("a").refusal, { status: 409, body: { error: "cli turn in progress" } });
+  assert.deepEqual(turns.take("c").refusal, { status: 429, body: { error: "cli concurrency limit" } });
+  turns.free(one);
+  assert.equal(turns.get("a"), undefined);
+  const next = taken(turns, "a");
+  turns.free(one); // The late end of an earlier turn takes no place away.
+  assert.equal(turns.get("a"), next);
+});
+
+test("a stop waits for the agent, and then for the end to be recorded", async () => {
+  const clock = new HandClock();
+  const turn = taken(new Turns("cli", 1, clock), "a");
+  const { agent, ended, asked } = slowAgent();
+  turn.begin(agent);
+  assert.equal(turn.stopped, null);
+  const stop = turn.stop("");
+  assert.equal(turn.stopped, "");
+  await clock.advance(60_000); // However long it takes: after SIGKILL it has to end.
+  assert.ok(asked() === 1 && (await isOpen(stop)));
+  ended();
+  assert.ok(await isOpen(stop));
+  turn.finish();
+  await stop;
+});
+
+test("a stop does not wait for ever for a disk that hangs", async () => {
+  assert.equal(STOP_MS, cliVectors.limits.CLI_STOP_WAIT_SEC * 1000);
+  const clock = new HandClock();
+  const turn = taken(new Turns("cli", 1, clock), "a");
+  const stop = turn.stop("");
+  await clock.advance(2 * STOP_MS - 1);
+  assert.ok(await isOpen(stop));
+  await clock.advance(1);
+  await stop;
+});
+
+test("one that is stopped as its agent begins ends that agent", async () => {
+  const turn = taken(new Turns("cli", 1, new HandClock()), "a");
+  const { agent, ended, asked } = slowAgent();
+  const stop = turn.stop("");
+  turn.begin(agent);
+  await moment();
+  assert.equal(asked(), 1);
+  ended();
+  turn.finish();
+  await stop;
+});
+
+test("the end of all is side by side, with the reason, and nobody gets a place any more", async () => {
+  const turns = new Turns("cli", 3, new HandClock());
+  const agents = ["a", "b"].map((sid) => {
+    const [turn, agent] = [taken(turns, sid), slowAgent()];
+    turn.begin(agent.agent);
+    return { turn, ...agent };
   });
-
-test("words begin a turn, and what is not said belongs to the words before it", () => {
-  const turns = new Turns(new Gaps());
-  turns.add({ type: "interrupted" }); // Nobody has said anything that it could belong to.
-  turns.say("user", "one", "2026-12-24T01:02:03Z");
-  turns.addTo("assistant", { type: "x" }, null);
-  turns.say("assistant", "two", null, "m");
-  turns.say("assistant", " more", null, "m");
-  turns.add({ type: "y" });
-  turns.say("assistant", "three", null, "m");
-  turns.say("assistant", "four", null, "n");
-  turns.say("assistant", "five");
-  assert.deepEqual(parsed(turns), [
-    { role: "user", at: "2026-12-24T01:02:03Z", text: "one" },
-    { role: "assistant", text: "two more", parts: [{ type: "x" }, { type: "text" }, { type: "y" }] },
-    { role: "assistant", text: "three" },
-    { role: "assistant", text: "four" },
-    { role: "assistant", text: "five" },
-  ]);
-  assert.equal(turns.written()[1], '{"role":"assistant","text":"two more","parts":[{"type":"x"},{"type":"text"},{"type":"y"}]}');
-});
-
-test("half a character does not break the file", () => {
-  const turns = new Turns(new Gaps());
-  turns.say("user", "\ud83d and \u{1f600}");
-  turns.addTo("assistant", { type: "tool_result", text: "\ude00" }, null);
-  assert.deepEqual(parsed(turns), [
-    { role: "user", text: "\ufffd and \u{1f600}" },
-    { role: "assistant", text: "", parts: [{ type: "tool_result", text: "\ufffd" }] },
-  ]);
-});
-
-test("turns can be taken back to a mark", () => {
-  const turns = new Turns(new Gaps());
-  turns.say("user", "one");
-  const mark = turns.mark();
-  turns.addTo("user", { type: "x" }, null); // After a mark, nothing goes to a turn before it.
-  turns.say("user", "two");
-  turns.cutBack(mark);
-  turns.say("user", "three");
-  assert.deepEqual(shapes(turns), ["one", "thr"]);
-  turns.cutBack(0);
-  assert.deepEqual([shapes(turns), turns.count], [[], 0]);
-});
-
-test("if it is too much, first the oldest parts go, and then the oldest words", () => {
-  const long = (char: string): string => char.repeat(1000);
-  const part = (char: string) => ({ type: "tool_result", text: long(char) });
-  const gaps = new Gaps();
-  const turns = new Turns(gaps, 5000);
-  turns.say("user", long("a"));
-  turns.say("assistant", long("b"));
-  for (const char of ["1", "2", "3"]) turns.add(part(char));
-  assert.deepEqual(shapes(turns), ["aaa", "bbb text 222 333"]);
-  turns.say("user", long("c"));
-  turns.say("assistant", long("d"));
-  assert.deepEqual(shapes(turns), ["aaa", "bbb", "ccc", "ddd"]);
-  turns.add(part("4"));
-  assert.deepEqual(shapes(turns), ["aaa", "bbb", "ccc", "ddd"]);
-  turns.say("user", long("e"));
-  turns.say("user", long("f"));
-  assert.deepEqual(shapes(turns), ["ccc", "ddd", "eee", "fff"]);
-  assert.ok(Buffer.byteLength(turns.written().join()) <= 5000);
-  assert.equal(
-    gaps.reason(),
-    "the oldest 4 thoughts, tool calls and results are left out, because a file has at most 50 MB; " +
-      "the oldest 2 turns are left out, because a file has at most 50 MB",
-  );
-});
-
-test("one turn that is too much by itself leaves nothing", () => {
-  const gaps = new Gaps();
-  const turns = new Turns(gaps, 1000);
-  turns.say("user", "one");
-  turns.say("user", "x".repeat(2000));
-  assert.deepEqual(shapes(turns), []);
-  turns.say("user", "two");
-  assert.deepEqual(shapes(turns), ["two"]);
-  assert.match(gaps.reason() ?? "", /^the oldest 2 turns are left out/);
-  turns.say("assistant", "x".repeat(2000), null, "m");
-  turns.say("assistant", "end", null, "m"); // More of a message whose beginning is gone.
-  assert.deepEqual(shapes(turns), ["end"]);
-});
-
-test("the turn that is there gives up its parts, and not its words", () => {
-  const turns = new Turns(new Gaps(), 1500);
-  turns.say("user", "one");
-  turns.say("assistant", "two");
-  for (const char of ["1", "2", "3"]) turns.add({ type: "tool_result", text: char.repeat(2000) });
-  turns.add({ type: "tool_result", text: "444" });
-  assert.deepEqual(shapes(turns), ["one", "two text 444"]);
-  // Also after its own words have needed the room of others.
-  turns.say("assistant", "x".repeat(1000), null, "m");
-  turns.say("assistant", "y".repeat(600), null, "n");
-  turns.add({ type: "tool_result", text: "5".repeat(2000) });
-  assert.deepEqual(shapes(turns), ["yyy"]);
-});
-
-test("a message in several pieces stays one, also if others had to make room for it", () => {
-  const turns = new Turns(new Gaps(), 1500);
-  turns.say("user", "x".repeat(1000));
-  turns.say("assistant", "y".repeat(600), null, "m");
-  turns.say("assistant", "end", null, "m");
-  assert.deepEqual(parsed(turns), [{ role: "assistant", text: `${"y".repeat(600)}end` }]);
-});
-
-test("many small parts do not take long to let go", () => {
-  const turns = new Turns(new Gaps(), 100_000);
-  const began = performance.now();
-  turns.say("assistant", "x");
-  for (let n = 0; n < 300_000; n += 1) turns.add({ type: "tool_result", text: `${n}` });
-  assert.ok(performance.now() - began < 10_000);
-  assert.match(shapes(turns)[0] ?? "", / 299999$|299$/);
-});
-
-test("many turns that are taken back one by one do not take long", () => {
-  const turns = new Turns(new Gaps());
-  for (let n = 0; n < 200_000; n += 1) turns.say("user", "x");
-  const began = performance.now();
-  for (let n = 0; n < 5000; n += 1) {
-    const mark = turns.mark();
-    turns.say("user", "y");
-    turns.cutBack(mark);
+  const end = turns.endAll("paihuo stopped");
+  await moment();
+  assert.deepEqual(agents.map(({ asked, turn }) => [asked(), turn.stopped]), [[1, "paihuo stopped"], [1, "paihuo stopped"]]);
+  assert.deepEqual(turns.take("c").refusal, { status: 503, body: { error: "paihuo is stopping" } });
+  assert.equal(turns.take("a").refusal?.status, 409);
+  for (const { ended, turn } of agents) {
+    assert.ok(await isOpen(end));
+    ended();
+    turn.finish();
   }
-  assert.ok(performance.now() - began < 500);
-  assert.equal(turns.count, 200_000);
-});
-
-test("reasons have numbers and names, and there is none if nothing is missing", () => {
-  const gaps = new Gaps();
-  assert.equal(gaps.reason(), null);
-  gaps.count("unreadable");
-  gaps.count("pictures");
-  gaps.note("a reason");
-  gaps.note("a reason");
-  gaps.unknown("x");
-  assert.equal(
-    gaps.reason(),
-    "a reason; 1 entry of an unknown kind is left out (x); 1 line of its file cannot be read; " +
-      "1 picture or other file that the user has sent is left out",
-  );
+  await end;
 });

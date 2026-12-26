@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { shell, writeTargets } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
 import { ask, freePort, run, served } from "./http-help.ts";
 import type { Start } from "./http-help.ts";
@@ -174,6 +175,50 @@ test("whoever waits for the sessions when it ends is told so", async (t) => {
   assert.equal(await program.over, 0);
   assert.equal(program.said().split("\n").at(-2), '127.0.0.1 - "GET /sessions HTTP/1.1" 503 -');
   assert.doesNotMatch(program.said(), /Error|listening/);
+});
+
+test("200 who wait for a turn keep nobody else waiting, and at the end they are told so", async (t) => {
+  const place = folder(t);
+  // What an old version has left: it says that it runs, and nobody will ever say more.
+  const stuck = { ...ENTRY, activity: "processing" };
+  fs.writeFileSync(join(place, "registry.json"), JSON.stringify({ sessions: { "cli-1": ENTRY, "cli-2": stuck } }));
+  const server = await served(t, { folder: place });
+  const tool = '{"name": "wait", "arguments": {"sid": "cli-2", "timeout": 600}}';
+  const call = `{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ${tool}}`;
+  const all: ReturnType<typeof server.ask>[] = [];
+  for (let n = 0; n < 200; n += 1) {
+    all.push(n % 2 === 0 ? server.ask("GET", "/wait?timeout=600&sid=cli-2") : server.ask("POST", "/mcp", call));
+    // A Mac keeps only 128 of them in line, and resets the others.
+    if (n % 50 === 49) assert.equal((await server.ask("GET", "/health")).status, 200);
+  }
+  const others = Array.from({ length: 50 }, () => server.ask("GET", "/wait?timeout=600&sid=cli-1"));
+  for (const answer of await Promise.all(others)) assert.match(answer.body, /"timed_out": false/);
+  server.kill("SIGTERM");
+  const stopping = '{"error": "paihuo is stopping"}';
+  // If paihuo waited for them, it would cut them off after a while, and they had no answer.
+  for (const [n, { status, body }] of (await Promise.all(all)).entries()) {
+    if (n % 2 === 0) assert.deepEqual([status, body], [503, stopping]);
+    else assert.ok(body.includes(JSON.stringify(stopping)) && body.includes('"isError": true'), body);
+  }
+  assert.equal(await server.over, 0);
+  assert.doesNotMatch(server.said(), /Error|Warning/);
+});
+
+test("whoever waits for a turn when paihuo ends is told how it has ended", async (t) => {
+  const place = folder(t);
+  writeTargets(place, [shell("hangs", "trap '' TERM; echo up; n=0; while [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done")]);
+  const server = await served(t, { folder: place });
+  const { sid } = JSON.parse((await server.ask("POST", "/start", '{"target": "cli:hangs", "text": "x"}')).body) as { sid: string };
+  const waits = [server.ask("GET", `/wait?timeout=600&sid=${sid}`), server.ask("GET", `/wait?timeout=600&sids=${sid}`)];
+  await until("it runs", async () => (await server.ask("GET", `/show?sid=${sid}`)).body.includes("up"));
+  server.kill("SIGTERM");
+  // Its agent needs two seconds, for it does not listen. Nobody new gets in meanwhile.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await assert.rejects(server.ask("GET", "/health"));
+  const [one, several] = await Promise.all(waits);
+  assert.match(one?.body ?? "", /"activity": "failed", "timed_out": false/);
+  assert.match(several?.body ?? "", /"result": "FAIL paihuo stopped"/);
+  assert.equal(await server.over, 0);
 });
 
 test("a question for millions of lines does not take all the memory", async (t) => {

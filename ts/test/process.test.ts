@@ -11,7 +11,7 @@ import { CHILD_WAIT_MS, byLines, keepFirst } from "../src/os/output.ts";
 import type { Reader } from "../src/os/output.ts";
 import { Agent, Agents, INTERRUPT_MS, TERMINATE_MS, WRITE_MS, exitNumber } from "../src/os/process.ts";
 import type { AgentCommand, AgentEnd } from "../src/os/process.ts";
-import { PYTHON, folder, helper, python, until, vectors } from "./help.ts";
+import { PYTHON, folder, helper, python, until, vectors, workedMs } from "./help.ts";
 
 const nobodyReads: Reader = () => undefined;
 const root = process.getuid?.() === 0;
@@ -302,11 +302,11 @@ describe("output", () => {
   test("many small pieces of one line", async () => {
     let length = 0;
     const read = byLines(5_000_000, (line) => void (length = line.length));
-    const began = performance.now();
+    const began = workedMs();
     for (let n = 0; n < 1_000_000; n += 1) await read(Buffer.from("xy"));
     await read(Buffer.from("\n"));
     assert.equal(length, 2_000_000);
-    assert.ok(performance.now() - began < 20_000);
+    assert.ok(workedMs() - began < 20_000);
   });
 
   test("the first bytes are kept, and the agent goes on", async (t) => {

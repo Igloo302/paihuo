@@ -64,6 +64,42 @@ A2A_PATHS = [
     "/a2a/cli:a%2Fb/", "/a2a/cli:a:b", "/a2a/ACP:mock", "/.well-known/agent-card.json", "/.well-known/a2a/acp:mock/",
     "/x/a2a/acp:mock/", "/a2a/acp:mock/a2a/",
 ]
+WAITS = [
+    "", "sid", "sid=", "sid=+", "sid=a", "sid=+a+", "sid=a&sid=b", "sid=a&sid=", "sid=&sid=a", "sid=a&sid=a", "sid=&sid=",
+    "sid=a,b", "run", "run=", "run=+", "run=r", "run=+r+&run=s", "run=&run=r", "sid=a&run=r", "sid=&run=r", "sid=a&run=",
+    "sid=a&sid=b&run=r", "sid=a&sid=b&run=+", "sid=a&sid=&run=r", "sid=&sid=&run=r", "sids", "sids=", "sids=+", "sids=,",
+    "sids=a", "sids=a,b", "sids=+a+,+b+", "sids=a,,b", "sids=a,", "sids=a&sids=b,c", "sids=a&sids=", "sids=a&sid", "sids=a&sid=b",
+    "sids=a&run=r", "sids=a&run=", "sids=&run=r", "sids=a%2Cb", "sids=a,a", "SIDS=a", "sid=%00", "sid=%E6%B4%BE&&",
+    "sids=" + ",".join("abcdefghijklmnopqrstuvwxyz0123456789"),
+    "sid=a&timeout", "sid=a&timeout=", "sid=a&timeout=+7+", "sid=a&timeout=0", "sid=a&timeout=601", "sid=a&timeout=x",
+    "sid=a&timeout=-1", "sid=a&timeout=1.0", "sid=a&timeout=%C2%B2", "sid=a&timeout=007", "sid=a&timeout=&timeout=5",
+    "sid=a&timeout=5&timeout=x", "sid=a&timeout=" + "9" * 4000, "sid=a&timeout=" + "9" * 4001, "timeout=x", "run=r&timeout=x",
+    "sids=a&timeout=x", "sid=a&summary", "sid=a&summary=1&timeout=x", "sid=a&summary=x&timeout=x", "summary=x", "sids=a&summary=",
+    "sids=a&summary=+No+", "sids=a&summary=true", "sids=a&summary=0&summary=1", "sids=a&summary=1&summary=x", "sids=a&summary=on",
+    "run=r&summary=yes", "run=r&summary=FALSE", "run=r&summary=2", "run=r&summary=1&summary=", "sid=a&sid=b&summary=0",
+]
+# The arguments of the tool, as JSON.
+WAIT_ARGUMENTS = ["null", "{}"] + ["{%s}" % fields for fields in (
+    '"sid": "a"', '"sid": " a "', '"sid": ""', '"sid": " "', '"sid": null', '"sid": 5', '"sid": ["a"]', '"sid": "a,b"', '"run": "r"',
+    '"run": " r "', '"run": " "', '"run": 5', '"run": null', '"run": {}', '"sid": 5, "run": 5', '"sid": "a", "run": "r"',
+    '"sid": " ", "run": "r"', '"sids": ["a"]', '"sids": [" a ", "b", "a"]', '"sids": []', '"sids": "a"', '"sids": {}', '"sids": null',
+    '"sids": ["a", " "]', '"sids": ["a", 5]', '"sids": [null]', '"sids": ["a"], "sid": "b"', '"sids": ["a"], "sid": " "',
+    '"sids": ["a"], "run": "r"', '"sids": [], "sid": "a"', '"sids": [], "sid": 5', '"sids": ["a,b"]', '"timeout": "x"',
+    '"sid": "a", "timeout": null', '"sid": "a", "timeout": ""', '"sid": "a", "timeout": " "', '"sid": "a", "timeout": " 7 "',
+    '"sid": "a", "timeout": 7', '"sid": "a", "timeout": 7.0', '"sid": "a", "timeout": 0', '"sid": "a", "timeout": -5',
+    '"sid": "a", "timeout": "-5"', '"sid": "a", "timeout": 601', '"sid": "a", "timeout": ' + "9" * 400, '"sid": "a", "timeout": true',
+    '"sid": "a", "timeout": [7]', '"sid": "a", "timeout": "\\u00b2"', '"sid": "a", "summary": "x", "timeout": "x"',
+    '"sid": "a", "summary": null', '"sid": "a", "summary": ""', '"run": "r", "summary": true', '"run": "r", "summary": false',
+    '"run": "r", "summary": 1', '"run": "r", "summary": 0', '"run": "r", "summary": 2', '"run": "r", "summary": 1.0',
+    '"run": "r", "summary": " YES "', '"run": "r", "summary": []', '"sids": ["a"], "summary": false', '"sids": ["a"], "summary": "no"',
+    '"sid": "\\ud83d"', '"more": 1, "sid": "a"',
+)]
+# Numbers that only JSON can hold, as the limit of a list.
+VALUES = [
+    "null", '""', '" "', '" 7 "', "7", "0", "-0", "-1", "7.0", "1e3", "true", "false", "[7]", "{}", '"x"', '"-1"', '"007"',
+    "50", "51", "12345678901234567890", '"%s"' % ("9" * 30), "601",
+]
+FLAGS = ["null", "true", "false", "1", "0", "2", "1.0", "1.5", '"1"', '" YES "', '"True"', '"on"', '"no"', '""', "[]", "[1]", "{}"]
 ACP = [{"name": "mock", "cmd": "x", "permission": "work"}]
 CLI = [{"name": name, "cmd": "x", "extract": "last-line"} for name in ("it's one", "a/b", "a:b")]
 
@@ -75,7 +111,8 @@ def target_vector(mod, target):
     handler.rfile = io.BytesIO(b"\r\n")
     assert handler.parse_request(), target
     parsed = urlparse(handler.path)
-    return {"target": target, "path": parsed.path, "fields": list(parse_qs(parsed.query).items())}
+    fields, all_fields = parse_qs(parsed.query), parse_qs(parsed.query, keep_blank_values=True)
+    return {"target": target, "path": parsed.path, "fields": list(fields.items()), "all_fields": list(all_fields.items())}
 
 
 def key_vector(mod, key, header):
@@ -138,6 +175,66 @@ def a2a_vector(mod, path):
     }
 
 
+def wait_vector(mod, ask):
+    """What a wait is asked to do, or with what words it is refused."""
+    found = {}
+
+    def asked(who):
+        def wait(name, timeout, _hop=False, summary=None):
+            found.update({who: name, "timeout": timeout, "summary": summary})
+            return 200, {}
+
+        return wait
+
+    def summary(run, timeout, hop):
+        return asked("run")(run, timeout, hop, True)
+
+    names = {"exec_wait_sid": asked("sid"), "exec_wait_sids": asked("sids"), "exec_wait_run": asked("run")}
+    with mock.patch.multiple(mod, exec_wait_run_summary=summary, **names):
+        error = ask().get("error")
+    return {"asked": found or None, "error": error}
+
+
+def query_vector(mod, query):
+    said = []
+    handler = object.__new__(mod.Handler)
+    handler.path, handler.headers = "/wait?" + query, {}
+    handler._authorized = lambda: True
+    handler._send_json = lambda _status, payload, **_more: said.append(payload)
+
+    def ask():
+        handler._route_get()
+        return said[0]
+
+    return dict(query=query, **wait_vector(mod, ask))
+
+
+def told(mod, name, arguments):
+    """What a tool says, as the MCP client gets it."""
+    text = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+    answer = mod.handle_mcp_message(mod.map_strings(json.loads(text), mod.clean_text))
+    return json.loads(answer["result"]["content"][0]["text"])
+
+
+def value_vectors(mod):
+    """What Vibe Island is asked for with odd values, or with what words that is refused."""
+    asked = []
+
+    def island(args, timeout=None):
+        asked.append(args + ([] if timeout is None else [timeout]))
+        return 200, {}
+
+    def ask(name, text, **more):
+        del asked[:]
+        field = "pending" if name == "tasks" else "timeout" if name == "find" else "limit"
+        error = told(mod, name, dict(more, **{field: json.loads(text)})).get("error")
+        return {"tool": name, "field": field, "json": text, "asked": asked[0] if asked else None, "error": error}
+
+    with mock.patch.object(mod, "exec_island", island):
+        numbers = [ask(name, text, **more) for text in VALUES for name, more in (("earlier", {}), ("inbox", {}), ("find", {"q": "x"}))]
+        return numbers + [ask("tasks", text) for text in FLAGS]
+
+
 def vectors(mod):
     mod.exec_island = lambda *_args, **_options: (200, {})
     for path, rows in ((mod.ACP_TARGETS_PATH, ACP), (mod.CLI_TARGETS_PATH, CLI)):
@@ -148,9 +245,16 @@ def vectors(mod):
         "version": mod.VERSION,
         "limits": {
             name: getattr(mod, name)
-            for name in ("PORT", "BODY_MAX", "A2A_DROP_MAX", "SOCKET_TIMEOUT_SEC", "DROP_BODY_SEC", "A2A_LAST_ANSWER_SEC")
+            for name in ("PORT", "BODY_MAX", "A2A_DROP_MAX", "SOCKET_TIMEOUT_SEC", "DROP_BODY_SEC", "A2A_LAST_ANSWER_SEC",
+                "WAIT_DEFAULT_SEC", "MCP_WAIT_DEFAULT_SEC", "WAIT_MAX_SEC", "FANOUT_MAX_TASKS", "JSON_DEPTH_MAX")
         },
         "mcp_versions": mod.MCP_SUPPORTED_VERSIONS,
+        "mcp_tools": mod.MCP_TOOLS,
+        "waits": [query_vector(mod, query) for query in WAITS],
+        "wait_tools": [
+            dict(json=text, **wait_vector(mod, lambda: told(mod, "wait", json.loads(text)))) for text in WAIT_ARGUMENTS
+        ],
+        "values": value_vectors(mod),
         "too_large_for_a2a": json.dumps(mod.a2a_envelope(None, error=problem.payload())),
         "targets": [target_vector(mod, target) for target in TARGETS],
         "keys": [key_vector(mod, KEY, h) for h in HEADERS] + [key_vector(mod, key, h) for key, h in OTHER_KEYS],

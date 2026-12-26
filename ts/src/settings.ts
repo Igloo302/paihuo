@@ -1,10 +1,11 @@
 /** What the environment says about how paihuo runs. A wrong value stops the start, in Python's words. */
 
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 
 import type { Programs } from "./core/core.ts";
 import { StartError } from "./os/errors.ts";
+import { isPlainLocale } from "./os/locale.ts";
 import { expandUser } from "./os/paths.ts";
 import { firstCharacters, isDigits, pythonRepr } from "./os/text.ts";
 
@@ -17,16 +18,16 @@ export interface Settings {
   readonly port: number;
   /** Days without activity after which a session is removed; 0 keeps all of them. */
   readonly keepDays: number;
-  /**
-   * The only folders in which a task may run. Null for the folder of the user without its private
-   * parts. No task can be started yet, but a wrong value must not wait for the first one.
-   */
+  /** The only folders in which a task may run. Null for the folder of the user without its private parts. */
   readonly folders: readonly string[] | null;
   /** Where Claude Code and Codex keep their files. They ask the same variables. */
   readonly programs: Programs;
 }
 
 type Environment = Readonly<Record<string, string | undefined>>;
+
+/** An old Mac has only the second one. */
+const [LOCALE, OLD_LOCALE] = ["C.UTF-8", "UTF-8"];
 
 /** `home` is the folder of the user, for a "~" in a path. */
 export function readSettings(env: Environment, home: string): Settings {
@@ -37,6 +38,17 @@ export function readSettings(env: Environment, home: string): Settings {
     codex: resolve(env["CODEX_HOME"] || join(home, ".codex")),
   };
   return { port, keepDays, folders: foldersIn(env["PAIHUO_FOLDERS"] ?? "", home), programs };
+}
+
+/**
+ * The variables for the agents. A service has no locale, and without one that the system knows some
+ * programs write "?" for what is not ASCII. Python sets one then, so the agents of paihuo.py have
+ * always had it.
+ */
+export function agentEnvironment(env: Environment): Environment {
+  if (env["LC_ALL"] || !isPlainLocale(env["LC_CTYPE"] || env["LANG"] || "C")) return env;
+  const isOld = process.platform === "darwin" && !existsSync(`/usr/share/locale/${LOCALE}`);
+  return { ...env, LC_CTYPE: isOld ? OLD_LOCALE : LOCALE };
 }
 
 function keepDaysIn(raw: string): number {

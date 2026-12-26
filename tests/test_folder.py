@@ -9,9 +9,10 @@ import time
 import unittest
 from unittest import mock
 
+from tests import outside
 from tests.harness import ServerCase, free_port, http_json, write_state_dir
 
-KINDS = ("acp:cwd", "cli:cwd")
+KINDS = outside.only(("acp:cwd", "cli:cwd"))
 MISSING = {"error": "folder must be an existing directory"}
 RELATIVE = {"error": "folder must be an absolute path or begin with ~"}
 

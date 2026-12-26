@@ -6,13 +6,13 @@ import type { TestContext } from "node:test";
 
 import { archive } from "../src/core/archive.ts";
 import { Core } from "../src/core/core.ts";
-import type { Answer, Caller, CoreParts } from "../src/core/core.ts";
+import type { Answer, Caller, CoreParts, WaitQuestion } from "../src/core/core.ts";
 import { Logs } from "../src/core/logs.ts";
 import { Store } from "../src/core/store.ts";
-import { Targets } from "../src/core/targets.ts";
 import { writeJson } from "../src/os/json.ts";
 import { lockLog } from "../src/os/lock.ts";
 import { Queue } from "../src/os/queue.ts";
+import { idleCli, shell, writeTargets } from "./cli-help.ts";
 import { coreVectors, installation, logFiles } from "./core-help.ts";
 import type { FolderVector } from "./core-help.ts";
 import { like, python, until } from "./help.ts";
@@ -35,6 +35,15 @@ function rowsIn(answer: Answer): { readonly sid: string }[] {
   return (JSON.parse(String(answer.body["stdout"])) as { sessions: { sid: string }[] }).sessions;
 }
 
+/** What a /wait asks for. The words of its fields are tried in questions.test.ts. */
+function questionOf(fields: Readonly<Record<string, string | number>>): WaitQuestion {
+  const { sid, sids, run = "", summary } = fields;
+  const timeout = Number(fields["timeout"] ?? 120);
+  if (sid !== undefined) return { sid: String(sid).trim(), timeout };
+  if (sids === undefined) return { run: String(run), timeout, summary: summary === undefined ? null : summary === 1 };
+  return { sids: String(sids).split(",").map((one) => one.trim()), timeout, summary: summary !== "no" };
+}
+
 /** What a request to the Python version asks for, as a call. */
 function called(core: Core, [what, fields = {}]: FolderVector["answers"][number]["call"]): Promise<Answer> {
   const { limit = null, offset = 0, extract = "" } = fields;
@@ -49,6 +58,8 @@ function called(core: Core, [what, fields = {}]: FolderVector["answers"][number]
       return core.show(me, { sid, ...page, extract: String(extract) });
     case "archive":
       return core.archive(me, sid);
+    case "wait":
+      return core.wait(me, questionOf(fields));
     default:
       return core.resume(me, what === "resume" ? "resume" : "restart", sid);
   }
@@ -63,7 +74,9 @@ describe("every answer is that of the Python version", () => {
       const core = await Core.prepare({ folder, home: HOME, keepDays: 0, clock, say });
       await core.begin();
       for (const { call, status, body } of vector.answers) {
-        const answer = await called(core, call);
+        const asked = called(core, call);
+        if (call[0] === "wait") await clock.advance(1000); // Some are never over.
+        const answer = await asked;
         const text = like(body, writeJson(answer.body));
         assert.deepEqual([answer.status, text], [status, body], JSON.stringify(call));
       }
@@ -148,6 +161,33 @@ describe("the start", () => {
   });
 });
 
+test("whoever waits for a turn when paihuo ends is told so", async (t) => {
+  // An entry of an old version: it says that it runs, but nobody will ever say more.
+  const { core } = await begun(t, { sessions: { "cli-1": { ...ENDED, kind: "cli", activity: "processing" } } });
+  const asked = core.wait(me, { sid: "cli-1", timeout: 600 });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  core.giveUp();
+  assert.deepEqual(await asked, { status: 503, body: { error: "paihuo is stopping" } });
+});
+
+test("every answer has the time that a running turn has taken so far", async (t) => {
+  const { core, clock, folder } = await begun(t, null, {}, { environment: process.env });
+  writeTargets(folder, [shell("waits", "while [ ! -e ../go ]; do sleep 0.02; done; echo over")]);
+  const task = { target: "cli:waits", text: "x", report: false, run: null, folder: null, model: null, effort: null };
+  const sid = String((await core.start(me, task)).body["sid"]);
+  await clock.advance(260);
+  const page = { sid, limit: null, offset: 0 };
+  const waits = [core.wait(me, { sid, timeout: 1 }), core.wait(me, { sids: [sid], timeout: 1, summary: true })];
+  await clock.advance(1000);
+  const shows = ["", "result"].map((extract) => core.show(me, { ...page, extract }));
+  for (const { body } of await Promise.all([...waits, ...shows, core.sessions(me)])) {
+    assert.match(writeJson(body), /duration_sec\\*": 1\.3,/);
+  }
+  fs.writeFileSync(join(folder, "go"), ""); // It has to end by itself: the clock does not move for a signal.
+  const { body } = await core.wait(me, { sid, timeout: 1 });
+  assert.match(writeJson(body), /"activity": "done", .*"duration_sec": 1\.3,/);
+});
+
 test("only a caller who may do everything gets an answer", async (t) => {
   const { core } = await begun(t, { sessions: { "cli-1": { ...ENDED, kind: "cli" } } });
   for (const may of [{ inbox: "x" }, { artifact: "x" }] as const) {
@@ -158,6 +198,7 @@ test("only a caller who may do everything gets an answer", async (t) => {
       core.pending(other),
       core.show(other, { sid: "cli-1", limit: null, offset: 0, extract: "" }),
       core.archive(other, "cli-1"),
+      core.wait(other, { sid: "cli-1", timeout: 1 }),
       core.resume(other, "resume", "cli-1"),
       core.island(other, { what: "usage" }),
       core.transcript(other, new Map([["sid", "cli-1"]])),
@@ -290,7 +331,7 @@ describe("archive", () => {
     const { registry, folder, clock, say } = place;
     const store = await Store.open(registry, { clock, say });
     const queue = new Queue();
-    const parts = { store, logs: new Logs(folder), targets: new Targets(folder, HOME, say), queue, clock, say };
+    const parts = { store, logs: new Logs(folder), cli: idleCli(place, store, queue), queue, clock, say };
     const before = queue.run("cli-2", async () => store.remove(new Set(["cli-2"]))); // Such as the clean-up.
     assert.deepEqual(await archive(parts, "cli-2"), { status: 404, body: { error: "sid not found" } });
     await before;

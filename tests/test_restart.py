@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 
+from tests import outside
 from tests.harness import STUB_CLI, free_port, http_json, write_state_dir
 
 
@@ -31,11 +32,12 @@ class RestartTest(unittest.TestCase):
             "import paihuo; paihuo.PORT = %d; paihuo.WAIT_POLL_SEC = 0.05; "
             "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % (sigint, self.port)
         )
+        command, env = [sys.executable, "-c", code], None
+        if outside.command():
+            command = outside.as_started("SIG_IGN" if sigint == "SIG_IGN" else "SIG_DFL")
+            env = dict(os.environ, HOME=self.dir, PAIHUO_PORT=str(self.port))
         proc = subprocess.Popen(
-            [sys.executable, "-c", code],
-            cwd=self.dir,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            command, cwd=self.dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
         self.addCleanup(self.end, proc)
         for _ in range(100):
@@ -189,7 +191,11 @@ class RestartTest(unittest.TestCase):
         proc = self.boot()
         # Neither of them ends by itself when paihuo goes away.
         sids = [self.start("acp:deaf"), self.start("cli:sleep")]
+        deadline = time.monotonic() + 15
         agents = self.children(proc.pid)
+        while len(agents) < 2 and time.monotonic() < deadline:  # /start answers before they run.
+            time.sleep(0.05)
+            agents = self.children(proc.pid)
         self.assertEqual(len(agents), 2)
         self.assertEqual(self.end(proc, signum), 0)
         for pid in agents:

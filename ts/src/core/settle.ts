@@ -1,11 +1,11 @@
 /** Settles the sessions whose process or turn went away with the previous paihuo. */
 
 import type { Clock } from "../os/clock.ts";
-import { isJsonList, isJsonObject, isTruthy } from "../os/json.ts";
-import type { JsonObject } from "../os/json.ts";
+import { isTruthy } from "../os/json.ts";
 import { conclusionOf } from "./conclusion.ts";
 import { withFields } from "./frozen.ts";
 import type { Entry, Fields } from "./frozen.ts";
+import { withInbound } from "./inbound.ts";
 import type { Logs } from "./logs.ts";
 import { isKind, kindOf } from "./session.ts";
 import type { Store } from "./store.ts";
@@ -39,25 +39,7 @@ async function endedFields(sid: string, entry: Entry, logs: Logs, clock: Clock):
   // A conversation with a remote agent has no process here to lose.
   const expired = !isKind(entry, "a2a");
   if (entry.get("activity") === "processing") {
-    const inbound = await inboundCutOff(sid, entry, logs, clock);
-    return { expired, activity: "failed", result: RESTARTED, ...(inbound === null ? {} : { inbound }) };
+    return withInbound(sid, entry, { expired, activity: "failed", result: RESTARTED }, logs, clock);
   }
   return expired && entry.get("activity") !== "failed" ? { expired, activity: "done" } : { expired };
-}
-
-/** For a session that an A2A client has begun: its list of turns, with the end of the last one. */
-async function inboundCutOff(sid: string, entry: Entry, logs: Logs, clock: Clock): Promise<JsonObject | null> {
-  const inbound = entry.get("inbound");
-  const turns = isJsonObject(inbound) ? inbound.get("turns") : undefined;
-  const last = isJsonList(turns) ? turns.at(-1) : undefined;
-  if (!isJsonObject(inbound) || !isJsonList(turns)) return null;
-  if (!isJsonObject(last) || last.get("state") !== "working") return null;
-  const turn = {
-    state: "failed",
-    result: RESTARTED,
-    changed: new Date(clock.date()).toISOString(),
-    size: await logs.size(sid),
-    extract: entry.get("extract") ?? null,
-  };
-  return withFields(inbound, { turns: [...turns.slice(0, -1), new Map(Object.entries(turn))] });
 }

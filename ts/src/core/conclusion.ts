@@ -1,16 +1,18 @@
 /** What an agent has come to: from its `RESULT:` line, or from a field of the JSON that it prints. */
 
+import { Pieces } from "../os/clock.ts";
 import { describeError } from "../os/errors.ts";
-import { JsonError, isJsonList, isJsonObject, isTruthy, parsePythonJson, pythonStr, writeJson } from "../os/json.ts";
+import { isJsonList, isJsonObject, isTruthy, pythonJsonIn, pythonStr, writeJson } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
-import { pythonRepr, resultOf, strip, stripEnd } from "../os/text.ts";
+import { countCharacters, firstCharacters, lastLine, pythonRepr, resultOf, strip, stripEnd } from "../os/text.ts";
 import type { Entry } from "./frozen.ts";
 import type { Logs } from "./logs.ts";
 import { isKind } from "./session.ts";
 
 const JSON_FIELD = "json-field:";
-const STOPPED = "FAIL stopped";
-const NO_EXTRACT = "FAIL extract";
+/** The conclusion of a turn that somebody has stopped, and of one that a command has ended without any. */
+export const STOPPED = "FAIL stopped";
+export const NO_EXTRACT = "FAIL extract";
 
 /** Where the conclusion of a command is, as its config says. */
 export type Extract = { readonly kind: "last-line" } | { readonly kind: "json-field"; readonly path: string };
@@ -23,27 +25,90 @@ export function extractOf(value: JsonValue | undefined): Extract | null {
 }
 
 /** The values of a field in an output that is JSON, or that has JSON lines, one below the other. */
-export function jsonFieldWords(text: string, path: string): string {
-  const values = jsonFieldValues(text, path).map((value) => stripEnd(value)).filter(Boolean);
-  // A closing line may repeat the text before it, which may have been cut off.
+export async function jsonFieldWords(text: string, path: string): Promise<string> {
+  const words: string[] = [];
+  for await (const value of jsonFieldValues(text, path)) words.push(stripEnd(value));
+  return joinedWords(words.filter(Boolean));
+}
+
+/** The first characters of the same, without a look at the rest of a long output. */
+export async function firstFieldWords(text: string, path: string, count: number): Promise<string> {
+  const words: string[] = [];
+  let sure = 0;
+  for await (const value of jsonFieldValues(text, path)) {
+    const word = stripEnd(value);
+    if (word === "") continue;
+    words.push(word);
+    // Only the last two may be one and the same.
+    if (words.length > 2) sure += countCharacters(words.at(-3) ?? "") + 1;
+    if (sure >= count) break;
+  }
+  return firstCharacters(sure >= count ? words.join("\n") : joinedWords(words), count);
+}
+
+/** One below the other. A closing line may repeat the text before it, which may have been cut off. */
+function joinedWords(values: readonly string[]): string {
   const isRepeated = values.length > 1 && values.at(-1)?.startsWith(values.at(-2) ?? "");
   return (isRepeated ? values.toSpliced(-2, 1) : values).join("\n");
 }
 
-function jsonFieldValues(text: string, path: string): string[] {
+/** Each line is read only when somebody asks for its value. There may be millions, so others get their turn in between. */
+export async function* jsonFieldValues(text: string, path: string, newestFirst = false): AsyncGenerator<string, void> {
   const whole = strip(text);
-  // Not splitLines(): a JSON text may hold U+2028 as it is.
-  const texts = parsed(whole) === undefined ? whole.split(/[\r\n]+/) : [whole];
-  return texts.map((line) => fieldText(parsed(strip(line)), path)).filter((found) => found !== null);
+  const only = fieldsIn(whole);
+  if (only !== undefined) {
+    const found = fieldText(only, path);
+    if (found !== null) yield found;
+    return;
+  }
+  const pieces = new Pieces();
+  for (const line of newestFirst ? linesFromEnd(whole) : linesFromStart(whole)) {
+    const found = fieldText(fieldsIn(strip(line)), path);
+    if (found !== null) yield found;
+    if (pieces.isLong) await pieces.pause();
+  }
 }
 
-function parsed(text: string): JsonValue | undefined {
-  try {
-    return parsePythonJson(text);
-  } catch (error) {
-    if (error instanceof JsonError) return undefined; // Agents print other lines, too.
-    throw error;
+/** One at a time: only to make a list of millions would take long. Not splitLines(): a JSON text may hold U+2028 as it is. */
+function* linesFromStart(text: string): Generator<string, void> {
+  for (let start = 0; start < text.length; ) {
+    let end = start;
+    while (end < text.length && !isLineEnd(text, end)) end += 1;
+    if (end > start) yield text.slice(start, end);
+    start = end + 1;
   }
+}
+
+function* linesFromEnd(text: string): Generator<string, void> {
+  for (let end = text.length; end > 0; ) {
+    let start = end;
+    while (start > 0 && !isLineEnd(text, start - 1)) start -= 1;
+    if (end > start) yield text.slice(start, end);
+    end = start - 1;
+  }
+}
+
+function isLineEnd(text: string, at: number): boolean {
+  const code = text.charCodeAt(at);
+  return code === 0x0a || code === 0x0d;
+}
+
+/** What a command has come to, as its config says; null if it has not said it. */
+export async function commandConclusion(text: string, extract: Extract): Promise<string | null> {
+  if (extract.kind === "last-line") return lastLine(text);
+  // The last line that has the field: usage, for example, may come after it.
+  return strip(await newestValue(text, extract.path)) || null;
+}
+
+/** The last value of a field; "" if there is none. */
+export async function newestValue(text: string, path: string): Promise<string> {
+  return (await jsonFieldValues(text, path, true).next()).value ?? "";
+}
+
+/** The object or list in a line; nothing else has fields. Most other lines are told by their ends, without a look at the rest. */
+function fieldsIn(line: string): JsonValue | undefined {
+  const isObject = line.startsWith("{") && line.endsWith("}");
+  return isObject || (line.startsWith("[") && line.endsWith("]")) ? pythonJsonIn(line) : undefined;
 }
 
 /** The value at a path such as `out.0.text`, as a text. Null if there is none. */
@@ -72,14 +137,19 @@ export async function conclusionOf(
 ): Promise<JsonValue> {
   const stored = entry.get("result") ?? null;
   if (isTruthy(entry.get("settled")) || !logCounts(entry)) return stored;
-  let text: string;
   try {
-    text = await logs.read(sid);
+    return conclusionFrom(entry, await logs.read(sid));
   } catch (error) {
     say(`cannot read the log of ${pythonRepr(sid)}: ${describeError(error)}`);
     return stored;
   }
-  const found = resultOf(text) ?? (typeof stored === "string" ? resultOf(stored) : null);
+}
+
+/** The same for a log that somebody has read already. */
+export function conclusionFrom(entry: Entry, log: string): JsonValue {
+  const stored = entry.get("result") ?? null;
+  if (!logCounts(entry)) return stored;
+  const found = resultOf(log) ?? (typeof stored === "string" ? resultOf(stored) : null);
   return found ?? (isTruthy(stored) ? stored : null);
 }
 

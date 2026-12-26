@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 from datetime import datetime, timezone
 from unittest import mock
@@ -262,6 +263,8 @@ ODD = {
     "acp-later": entry("acp:mock", later={"x": [1.0, None]}, turns=[{"n": 1}], waiting={"reason": "x"}, **ENDED),
     "acp-unsettled-5": {"kind": "acp", "at": AT, "activity": "done", "result": 5, "expired": 1, "settled": 0},
     "cli-newest": entry("cli:codex", at="2026-12-24T01:02:04Z", **ENDED),
+    "cli-on-box": entry("cli:codex", node="box", **ENDED),
+    "no-target": {"target": "", "run": None, "at": AT},
 }
 LOGS = {
     "acp-done": ["one\r\ntwo\u2028three\n\nRESULT: not this one\n"],
@@ -296,6 +299,34 @@ BIG_SHOWS = [
     {}, {"limit": 0}, {"limit": 1}, {"limit": 1, "offset": 1}, {"limit": 3000}, {"limit": 10 ** 30},
     {"offset": 10 ** 30}, {"limit": 10, "offset": 6990}, {"extract": "result"},
 ]
+
+
+# Rows of a wait for several sessions, for the text that tells of all of them. A number: so many more of the last one.
+ROW = {"sid": "cli-1", "target": "cli:x", "activity": "done", "result": "fine", "status": "ok"}
+ROWS = [
+    [ROW], [dict(ROW, result="")], [dict(ROW, result=" two \u3000 words\n", attention="input-required")],
+    [dict(ROW, result="", attention=" input  required "), dict(ROW, result="", attention={"why": ["it's"]})],
+    [dict(ROW, status="failed", result="FAIL no", error="why"), dict(ROW, status="failed", result="", error=" node is\tgone ")],
+    [dict(ROW, status="running", result="", activity="processing"), dict(ROW, status="queued", result="")],
+    [{"sid": "cli-1", "status": "failed", "activity": "missing", "result": ""}, dict(ROW, target=5), dict(ROW, target=["x"])],
+    [dict(ROW, id="t1"), dict(ROW, id="two", sid=None, status="failed", result="", error="why")],  # Of a batch.
+    [dict(ROW, result=FAMILY * 100)], [dict(ROW, result="x" * 200), dict(ROW, result="x" * 201)],
+    [dict(ROW, target=FAMILY * 150, result=FAMILY * 100), 3],
+    [dict(ROW, target="t" * 3700, result="")], [dict(ROW, target="t" * 5000, result="")],
+    [dict(ROW, target="t" * 5000), ROW], [ROW, dict(ROW, target="t" * 5000)], [ROW, dict(ROW, target="t" * 5000), ROW],
+] + [
+    # Around the length at which the last lines have no place any more.
+    [dict(ROW, result="r" * size), count] for count, size in ((17, 199), (18, 198), (19, 190), (31, 100), (31, 200))
+] + [
+    [dict(ROW, result="r" * 200), 15, dict(ROW, result="r" * size), more] for size in range(68, 128, 4) for more in (0, 1)
+]
+# activity, result and error of a row
+STATUSES = [
+    [activity, result, error]
+    for activity in ("done", "waiting_for_input", "failed", "missing", "processing", "queued", None, "", 7, True, ["done"])
+    for result, error in (("", ""), ("fine", ""), ("FAIL", ""), ("FAIL no", ""), ("FAIL: 0", ""), ("FAILED", ""), ("fine", "why"))
+]
+RESULTS = [None, "", 0, 5, 1.0, True, False, [], ["a", None], {"a": " b "}, " a\u2028b ", "x" * 301, FAMILY * 100]
 
 
 def load_here(folder):
@@ -348,6 +379,16 @@ def word_vectors():
         ]
 
 
+def fast_time():
+    """`time` for a wait that nothing ends: ten seconds of it take one."""
+    began = time.monotonic()
+    return types.SimpleNamespace(
+        time=time.time,
+        monotonic=lambda: began + 10 * (time.monotonic() - began),
+        sleep=lambda seconds: time.sleep(seconds / 10),
+    )
+
+
 def request(mod, port, call):
     """(status, body as text) of a request to the real server."""
     what, fields = call[0], dict(call[1] if len(call) > 1 else {})
@@ -395,9 +436,10 @@ def folder_vector(name, registry, logs, calls):
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         answers = []
         try:
-            for call in calls:
-                status, body = request(mod, server.server_address[1], call)
-                answers.append({"call": call, "status": status, "body": kept(body)})
+            with mock.patch.multiple(mod, time=fast_time(), WAIT_POLL_SEC=0.05):
+                for call in calls:
+                    status, body = request(mod, server.server_address[1], call)
+                    answers.append({"call": call, "status": status, "body": kept(body)})
         finally:
             server.shutdown()
             server.server_close()
@@ -412,7 +454,22 @@ def folder_vector(name, registry, logs, calls):
         }
 
 
-def calls_for(sids):
+def waits_for(asked, runs):
+    """Alone, together, and by their run. All are over, but for a few odd ones."""
+    waits = [["wait", {"sid": sid, "timeout": 1}] for sid in asked]
+    asked = [sid for sid in asked if "," not in sid] + asked[:3]
+    for at in range(0, len(asked), 20):
+        several = ",".join(asked[at : at + 20])
+        waits.append(["wait", {"sids": several, "timeout": 1}])
+        waits.append(["wait", {"sids": several, "timeout": 1, "summary": "no"}])
+    waits += [["wait", {"sids": sid, "timeout": 1}] for sid in asked[:4] + ["acp-abcdef", "acp-nothing", "0f1e2d", "box/x"]]
+    waits += [["wait", {"sids": ",".join("cli-%d" % n for n in range(count)), "timeout": 1}] for count in (32, 33)]
+    for run in list(runs) + ["none"]:
+        waits += [["wait", dict(more, run=run, timeout=1)] for more in ({}, {"summary": 1}, {"summary": 0})]
+    return waits
+
+
+def calls_for(sids, runs):
     """Everything that this step can be asked, for every session."""
     calls = [["sessions"], ["pending"], ["targets"]]
     asked = [sid for sid in sids if sid.strip()]
@@ -423,6 +480,7 @@ def calls_for(sids):
             calls.append(["show", dict(more, sid=sid)])
     calls += [["show", {"sid": sid, "extract": "all"}] for sid in ("acp-done", "acp-nothing", "nothing-of-ours")]
     calls += [["resume", {"sid": sid}] for sid in asked] + [["restart", {"sid": "acp-done"}]]
+    calls += waits_for([sid for sid in asked if sid.strip()], runs)
     calls += [["archive", {"sid": sid}] for sid in asked]
     calls += [["archive", {"sid": "acp-done"}], ["sessions"], ["pending"], ["show", {"sid": "acp-done"}]]
     return calls
@@ -434,10 +492,17 @@ def folder_vectors():
     short_ones = {sid: entry("acp:mock", files=MANY_FILES if "files" in sid else [], **ENDED) for sid in SHORT}
     pages = [{"offset": offset, "limit": limit} for offset in range(6) for limit in (1, 2, 20)] + [{}, {"limit": 0}]
     turns = [["show", dict(page, sid=sid)] for sid in SHORT for page in pages]
-    runs = {"one": [{"sid": "acp-done", "at": AT}, "cli-done", 5], "2026": [], "__proto__": "x"}
+    ours = [sid for sid in KINDS if sid.startswith(("acp-d", "acp-i", "cli-", "a2a-"))]
+    runs = {
+        "one": [{"sid": "acp-done", "at": AT}, "cli-done", 5], "2026": [], "__proto__": "x",
+        "cut": ["acp-don", "cli-done", "acp-done"], "far": ["cli-done", "box/cli-1"], "only far": [{"sid": "box/cli-1"}],
+        "asks": [{"sid": "a2a-asks"}], "ours": ours, "never": ["acp-odd-run", "cli-exit"], "island": ["cli-done", "0f1e2d3c-island"],
+        "gone": ["cli-done", "cli-gone"], "short": ["acp-abcdef"], "many": ["cli-done"] + ["cli-%d" % n for n in range(32)],
+    }
+    odd = {"odd": [sid for sid in ODD if sid not in ("", "acp-text", "acp-list", "acp-null", "acp-empty")], "none": ["acp-text"], "on box": ["cli-on-box"]}
     return [
-        folder_vector("sessions of every kind", {"runs": runs, "sessions": KINDS}, LOGS, calls_for(KINDS)),
-        folder_vector("odd and old entries", {"runs": {}, "sessions": ODD}, LOGS, calls_for(ODD)),
+        folder_vector("sessions of every kind", {"runs": runs, "sessions": KINDS}, LOGS, calls_for(KINDS, runs)),
+        folder_vector("odd and old entries", {"runs": odd, "sessions": ODD}, LOGS, calls_for(ODD, odd)),
         folder_vector("logs that do not fit", {"runs": {}, "sessions": big}, BIG, shows),
         folder_vector("pages past the end, and many files", {"runs": {}, "sessions": short_ones}, SHORT, turns),
         folder_vector("nothing yet", "", {}, [["sessions"], ["pending"], ["targets"]]),
@@ -524,6 +589,14 @@ def conclusion_vector(mod, given, log):
     return {"entry": json.dumps(given), "log": log, "conclusion": mod.conclusion("cli-x", given)}
 
 
+def summary_vector(mod, rows):
+    several = []
+    for row in rows:
+        several += [row] if isinstance(row, dict) else several[-1:] * row
+    counts = mod.build_fanin_counts(several)
+    return {"rows": rows, "counts": counts, "text": kept(mod.format_fanin_summary(several, counts))}
+
+
 def begun(mod, value):
     found = mod.begun({"at": value})
     return {"at": value, "seconds": None if found == float("inf") else found}
@@ -540,6 +613,9 @@ def main():
             begun=[begun(mod, value) for value in BEGUN],
             runs=[run_vector(mod, text) for text in RUNS],
             conclusions=[conclusion_vector(mod, given, log) for given, log in CONCLUSIONS],
+            summaries=[summary_vector(mod, rows) for rows in ROWS],
+            statuses=[row + [mod.classify_branch_status(*row)] for row in STATUSES],
+            results=[{"json": json.dumps(value), "line": mod.normalize_result_line(value)} for value in RESULTS],
         )
     found.update(ages=age_vector(), folders=folder_vectors())
     sys.stdout.write(json.dumps(found, indent=1) + "\n")

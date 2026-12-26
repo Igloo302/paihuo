@@ -53,6 +53,17 @@ export function isJsonList(value: JsonValue | undefined): value is readonly Json
   return Array.isArray(value);
 }
 
+/** Thrown where nobody asks why: to make an error with its stack takes ten times as long as to read a short line. */
+const NO_JSON = new JsonError("no JSON");
+
+/** The same value with U+FFFD for each half of a character in its texts and names. */
+export function wellFormed(value: JsonValue): JsonValue {
+  if (typeof value === "string") return value.toWellFormed();
+  if (isJsonList(value)) return value.map(wellFormed);
+  if (!isJsonObject(value)) return value;
+  return new Map([...value].map(([name, item]) => [name.toWellFormed(), wellFormed(item)]));
+}
+
 /** Any number as one of JavaScript, a long integer rounded. Null for everything else. */
 export function asNumber(value: JsonValue | undefined): number | null {
   if (value instanceof Float) return value.value;
@@ -79,7 +90,7 @@ export function pythonStr(value: JsonValue): string {
 
 /** The value in a text. JsonError if there is none, or if other programs could not read it. */
 export function parseJson(text: string, depthMax = DEPTH_MAX): JsonValue {
-  return new Parser(text, depthMax, false).whole();
+  return new Parser(text, depthMax, false, false).whole();
 }
 
 /**
@@ -87,19 +98,31 @@ export function parseJson(text: string, depthMax = DEPTH_MAX): JsonValue {
  * become null: nothing else than Python could read them in an answer.
  */
 export function parsePythonJson(text: string): JsonValue {
-  return new Parser(text, DEPTH_MAX, true).whole();
+  return new Parser(text, DEPTH_MAX, true, false).whole();
+}
+
+/** The same, or undefined if there is none: of what an agent prints, millions of lines may be something else. */
+export function pythonJsonIn(text: string): JsonValue | undefined {
+  try {
+    return new Parser(text, DEPTH_MAX, true, true).whole();
+  } catch (error) {
+    if (error === NO_JSON) return undefined;
+    throw error;
+  }
 }
 
 class Parser {
   readonly #text: string;
   readonly #depthMax: number;
   readonly #ofPython: boolean;
+  readonly #isQuiet: boolean;
   #at = 0;
 
-  constructor(text: string, depthMax: number, ofPython: boolean) {
+  constructor(text: string, depthMax: number, ofPython: boolean, isQuiet: boolean) {
     this.#text = text;
     this.#depthMax = depthMax;
     this.#ofPython = ofPython;
+    this.#isQuiet = isQuiet;
   }
 
   whole(): JsonValue {
@@ -212,6 +235,7 @@ class Parser {
   }
 
   #error(what: string, at = this.#at): JsonError {
+    if (this.#isQuiet) return NO_JSON;
     const before = this.#text.slice(0, at).split("\n");
     return new JsonError(`${what}: line ${before.length} column ${(before.at(-1) ?? "").length + 1}`);
   }

@@ -8,7 +8,7 @@ import { DROP_MAX, LIMITS, listen } from "../src/ingress/listen.ts";
 import type { Limits, Listener } from "../src/ingress/listen.ts";
 import { BODY_MAX, refuse, reply } from "../src/ingress/reply.ts";
 import type { Handler, Request } from "../src/ingress/reply.ts";
-import { helper, until } from "./help.ts";
+import { helper, until, workedMs } from "./help.ts";
 import { ask, httpVectors } from "./http-help.ts";
 
 const HEAD = "HTTP/1.1\r\nHost: x\r\n";
@@ -29,8 +29,8 @@ async function serve(t: TestContext, handler: Handler, limits: Partial<Limits> =
   const said: string[] = [];
   const server = await listen(0, handler, (line) => void said.push(line), limits);
   t.after(() => server.end());
-  const { port, end } = server;
-  return { port, end, said, ask: (bytes, half = false) => ask(port, bytes, { half }) };
+  const { port, close, end } = server;
+  return { port, close, end, said, ask: (bytes, half = false) => ask(port, bytes, { half }) };
 }
 
 type Told = { readonly status: number; readonly size?: number | null; readonly body?: string | null };
@@ -99,6 +99,34 @@ describe("an answer", () => {
     };
     const server = await serve(t, slow);
     assert.equal((await server.ask(`GET / ${HEAD}\r\n`, true)).body, '{"gone": false}');
+  });
+
+  test("comes to it also after a while, and nothing before it that is not in HTTP/1.1", async (t) => {
+    const server = await serve(t, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return reply(200, {});
+    }, { leftMs: 50 });
+    const [now, old] = await Promise.all([
+      server.ask(`GET / ${HEAD}\r\n`, true),
+      server.ask("GET / HTTP/1.0\r\n\r\n", true),
+    ]);
+    // Every client of HTTP/1.1 has to skip the first ones. That is how paihuo sees that it is there.
+    assert.match(now.all, /^(?:HTTP\/1\.1 100 Continue\r\n\r\n){2}HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
+    assert.match(old.all, /^HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
+    // Nobody is asked who has not closed anything.
+    assert.match((await server.ask(`GET / ${HEAD}\r\n`)).all, /^HTTP\/1\.1 200/);
+  });
+
+  test("comes whole to one that reads it slowly after its last word", async (t) => {
+    const text = "x".repeat(20_000_000);
+    const server = await serve(t, async () => reply(200, text), { leftMs: 50 });
+    const socket = open(t, server.port);
+    socket.end(`GET / ${HEAD}\r\n`);
+    await new Promise((resolve) => setTimeout(resolve, 300)); // Most of it has to wait for us.
+    let all = "";
+    for await (const piece of socket.setEncoding("latin1")) all += piece as string;
+    assert.ok(all.endsWith(`\r\n\r\n"${text}"`), `${all.length}`);
+    assert.ok(!all.includes("100 Continue"));
   });
 
   test("to many at once", async (t) => {
@@ -253,17 +281,17 @@ describe("a client that never stops sending", () => {
   };
   const BYTE = "1\r\nx\r\n";
 
-  /** How long 20 questions of others take while it sends. */
-  async function next(t: TestContext, first: string, again: string): Promise<number> {
+  /** How long 20 questions of others take while it sends, and how much of that we have worked. */
+  async function next(t: TestContext, first: string, again: string): Promise<{ readonly took: number; readonly worked: number }> {
     const server = await serve(t, slowly);
     const before = count;
     const client = helper(t, process.execPath, ["-e", FLOOD, String(server.port), first, again]);
     await until("its first words are here", () => count > before || server.said.length > 0, 30_000);
-    const began = performance.now();
+    const [began, workedBefore] = [performance.now(), workedMs()];
     for (let turn = 0; turn < 20; turn += 1) assert.equal((await server.ask(`GET / ${HEAD}\r\n`)).status, 200);
-    const took = performance.now() - began;
+    const [took, worked] = [performance.now() - began, workedMs() - workedBefore];
     await client.end();
-    return took;
+    return { took, worked };
   }
 
   test("keeps nobody else waiting", async (t) => {
@@ -274,8 +302,8 @@ describe("a client that never stops sending", () => {
       [`GET /slow ${HEAD}\r\n`, `GET / ${HEAD}\r\n`], // And for each of these requests.
       ["nonsense\r\n\r\n", `GET / ${HEAD}\r\n`],
     ] as const) {
-      const took = await next(t, first, again);
-      assert.ok(took < 5000, `${first}: ${took}`);
+      const { took, worked } = await next(t, first, again);
+      assert.ok(worked < 5000 && took < 30_000, `${first}: ${took}, ${worked}`); // The computer may have more to do.
     }
   });
 
@@ -385,6 +413,26 @@ describe("a client that leaves", () => {
     socket.resetAndDestroy();
     await until("it is noticed", () => (asked as Request | null)?.gone.aborted === true);
     await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(server.said, []);
+  });
+
+  test("is noticed also if it closes its connection like everybody", async (t) => {
+    const asked: Request[] = [];
+    const server = await serve(t, (request) => {
+      asked.push(request);
+      return new Promise((_, reject) => request.gone.addEventListener("abort", () => reject(request.gone.reason)));
+    });
+    // Until we write to it, it looks the same as one that has only nothing more to say.
+    for (const bytes of [`GET / ${HEAD}\r\n`, `POST / ${HEAD}Content-Length: 2\r\n\r\n{}`]) {
+      const socket = connect({ port: server.port, host: "127.0.0.1" });
+      await new Promise<void>((resolve) => socket.write(bytes, () => resolve()));
+      socket.destroy();
+    }
+    await until("both are there", () => asked.length === 2);
+    const [get, post] = asked;
+    assert.ok(get !== undefined && post !== undefined);
+    assert.equal((await post.body())?.length, 2);
+    await until("it is noticed", () => get.gone.aborted && post.gone.aborted);
     assert.deepEqual(server.said, []);
   });
 

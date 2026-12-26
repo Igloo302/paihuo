@@ -39,6 +39,14 @@ export interface CoreVectors {
   readonly begun: readonly { readonly at: unknown; readonly seconds: number | null }[];
   readonly runs: readonly { readonly runs: string; readonly sids: readonly string[] }[];
   readonly conclusions: readonly { readonly entry: string; readonly log: string | null; readonly conclusion: unknown }[];
+  /** A number stands for so many more rows like the one before it. */
+  readonly summaries: readonly {
+    readonly rows: readonly (object | number)[];
+    readonly counts: Readonly<Record<string, number>>;
+    readonly text: string | Digest;
+  }[];
+  readonly statuses: readonly (readonly [unknown, string, string, string])[];
+  readonly results: readonly { readonly json: string; readonly line: string }[];
   readonly ages: {
     readonly registry: string;
     readonly files: Readonly<Record<string, number>>;

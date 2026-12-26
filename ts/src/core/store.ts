@@ -54,7 +54,8 @@ export class Store {
   readonly #bus: Bus;
   readonly #runs: Map<string, JsonValue>;
   readonly #sessions: Map<string, JsonValue>;
-  readonly #turns = new Map<string, { readonly number: number; readonly runs: boolean }>();
+  /** `began` is by the clock, and null after the end. `took` is there if its clock has stopped before that. */
+  readonly #turns = new Map<string, { readonly number: number; readonly began: number | null; readonly took?: number }>();
   /** While a record() waits for the disk: which change has set each field of its session last. */
   readonly #setBy = new Map<string, Map<string, number>>();
   // What was read counts as a change: the first write shows whether the disk takes it.
@@ -109,7 +110,23 @@ export class Store {
 
   /** Whether a turn has begun here and not ended. What an entry says may be from before a crash. */
   isRunning(sid: string): boolean {
-    return this.#turns.get(sid)?.runs ?? false;
+    return this.spent(sid) !== null;
+  }
+
+  /** The milliseconds since the running turn has begun; null if none runs. */
+  spent(sid: string): number | null {
+    const { began = null, took = null } = this.#turns.get(sid) ?? {};
+    return began === null ? null : (took ?? this.#clock.now() - began);
+  }
+
+  /**
+   * The command of the running turn is over, and only what it has left behind may still say
+   * something. Returns the milliseconds that it took: nobody is told more from now on.
+   */
+  stopClock(sid: string): number | null {
+    const [turn, took] = [this.#turns.get(sid), this.spent(sid)];
+    if (turn !== undefined && took !== null) this.#turns.set(sid, { ...turn, took });
+    return took;
   }
 
   /** Calls for every change, in their order. Returns a function that ends that. */
@@ -130,8 +147,8 @@ export class Store {
     for (const name of Object.keys(fields)) this.#setBy.get(sid)?.set(name, this.#changes);
     this.#sessions.set(sid, after);
     if (before === undefined) this.#addToRun(sid, after);
-    if (why === "begin") this.#turns.set(sid, { number: turn + 1, runs: true });
-    if (why === "end") this.#turns.set(sid, { number: turn, runs: false });
+    if (why === "begin") this.#turns.set(sid, { number: turn + 1, began: this.#clock.now() });
+    if (why === "end") this.#turns.set(sid, { number: turn, began: null });
     this.#changed([{ sid, why, before, after }]);
     return after;
   }
@@ -150,7 +167,7 @@ export class Store {
       const after = this.change(sid, why, fields);
       if (after === undefined) return undefined;
       await this.#untilSaved(() => {
-        if (why === "begin") this.#turns.set(sid, { number: this.turnOf(sid), runs: false });
+        if (why === "begin") this.#turns.set(sid, { number: this.turnOf(sid), began: null });
         this.#undo(sid, before, Object.keys(fields).filter((name) => setBy.get(name) === own));
       });
       return after;

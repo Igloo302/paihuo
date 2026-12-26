@@ -6,10 +6,14 @@
  * everything that waits or measures uses a Clock, and a test can have one that it moves by hand.
  */
 
+import { setMaxListeners } from "node:events";
+
 import { asNumber } from "./json.ts";
 import type { JsonValue } from "./json.ts";
 
 const TICK_MS = 250;
+/** So long a piece of work may keep all others waiting. */
+const PIECE_MS = 5;
 /** A gap between two looks that is no delay any more: the computer has slept. */
 const SLEPT_MS = 1500;
 const TIMER_MAX_MS = 2 ** 31 - 1; // One that is longer rings at once in Node.
@@ -37,6 +41,16 @@ export async function within<T>(clock: Clock, ms: number, promise: Promise<T>): 
   } finally {
     cancel();
   }
+}
+
+/**
+ * Ends any number of waits at once. Not every version of Node lets that be: some take more than ten
+ * who listen to one signal for a mistake, and say so on stderr.
+ */
+export function endForAll(): AbortController {
+  const end = new AbortController();
+  setMaxListeners(0, end.signal);
+  return end;
 }
 
 export class SystemClock implements Clock {
@@ -85,6 +99,21 @@ export class SystemClock implements Clock {
 
 /** The one that paihuo runs with. */
 export const systemClock: Clock = new SystemClock();
+
+/** For work that takes long. Nobody else gets an answer meanwhile, so between two steps it asks whether to pause. */
+export class Pieces {
+  #began = systemClock.now();
+
+  get isLong(): boolean {
+    return systemClock.now() - this.#began >= PIECE_MS;
+  }
+
+  /** Lets all others go first. */
+  async pause(): Promise<void> {
+    await new Promise((resolve) => setImmediate(resolve));
+    this.#began = systemClock.now();
+  }
+}
 
 /** For tests: it stands still until somebody moves it. */
 export class HandClock implements Clock {

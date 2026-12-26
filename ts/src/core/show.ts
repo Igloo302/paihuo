@@ -12,6 +12,16 @@ import { detailsOf, isKind, stateOf } from "./session.ts";
 const ANSWER_MAX = 6000;
 const LIMIT = 20;
 
+export interface ShowQuestion {
+  readonly sid: string;
+  /** How many of the newest lines; null for the usual number. Infinity is fine for both. */
+  readonly limit: number | null;
+  /** How many of them to leave out. */
+  readonly offset: number;
+  /** "result" for the conclusion only, "" for the output; anything else is refused. */
+  readonly extract: string;
+}
+
 type Item = { readonly text: string };
 type Shown = { readonly sid: string; readonly markdown: string; readonly items: readonly Item[] } & {
   readonly [name: string]: string | boolean | readonly Item[] | readonly string[];
@@ -26,7 +36,7 @@ export async function showAnswer(
   limit: number | null,
   offset: number,
 ): Promise<Answer> {
-  const markdown = shownText(entry, await logs.read(sid), isRunning);
+  const markdown = await shownText(entry, await logs.read(sid), isRunning);
   const lines = splitLines(markdown);
   const end = Math.max(lines.length - offset, 0);
   const count = Math.min(limit ?? LIMIT, ANSWER_MAX); // More never fit, and a log may have millions.
@@ -37,10 +47,10 @@ export async function showAnswer(
 }
 
 /** The log, or the words in it: an agent that can go on may write JSON, which nobody wants to read. */
-export function shownText(entry: Entry, log: string, isRunning: boolean): string {
+export async function shownText(entry: Entry, log: string, isRunning: boolean): Promise<string> {
   const extract = extractOf(entry.get("extract"));
   if (!entry.has("session") || extract?.kind !== "json-field") return log;
-  return jsonFieldWords(log, extract.path) || (isRunning ? "" : log);
+  return (await jsonFieldWords(log, extract.path)) || (isRunning ? "" : log);
 }
 
 /** Only the conclusion. While a turn runs, it is what the agent has said so far. */

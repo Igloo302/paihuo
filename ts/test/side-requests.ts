@@ -7,6 +7,8 @@ export interface Question {
   readonly bytes: string;
   /** Afterwards the client closes its half, and waits. */
   readonly half?: boolean;
+  /** It may take a second and changes nothing, so others may be asked at the same time. */
+  readonly slow?: boolean;
 }
 
 const LINE = "HTTP/1.1\r\n";
@@ -24,8 +26,20 @@ const BODIES = [
   `{"n": ${"9".repeat(4001)}}`,
 ];
 
+/** Messages to /mcp. */
+const MESSAGES = [
+  '"id": 1, "method": "ping"', '"id": "a", "method": "ping", "params": 5', '"id": 1.0, "method": "ping"', '"id": [1], "method": "ping"',
+  '"id": 12345678901234567890, "method": "ping"', '"id": null, "method": "ping"', '"method": "ping"', '"id": 1', '"id": 1, "result": 1',
+  '"id": 1, "method": 5', '"id": 1, "method": "none"', '"id": 1, "method": "\\ud83d"', '"id": "\\ud83d", "method": "ping"',
+  '"id": 1, "method": "tools/list"', '"id": 1, "method": "tools/list", "params": []', '"id": 1, "method": "initialize"',
+  '"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}', '"id": 1, "method": "initialize", "params": 5',
+  '"id": 1, "method": "tools/call"', '"id": 1, "method": "tools/call", "params": []', '"id": 1, "method": "tools/call", "params": {"name": ""}',
+  '"id": 1, "method": "tools/call", "params": {"name": "none", "arguments": []}', '"id": 1, "method": "tools/call", "params": {"name": "none"}',
+  '"id": 1, "method": "tools/call", "params": {"name": "wait", "arguments": 5}', '"id": 1, "id": 2, "method": "ping"',
+].map((fields) => `{"jsonrpc": "2.0", ${fields}}`);
+
 /** All of them, in an order that both servers have to keep: some change something. */
-export function questions(key: string, sids: readonly string[]): Question[] {
+export function questions(key: string, sids: readonly string[], runs: readonly string[]): Question[] {
   const auth = `Authorization: Bearer ${key}\r\n`;
   const lists = LISTS.map((path) => get(path, auth));
   const shows = [...sids, ...UNKNOWN].flatMap((sid) => {
@@ -37,7 +51,46 @@ export function questions(key: string, sids: readonly string[]): Question[] {
     ...sids.map((sid) => post("/archive", JSON.stringify({ sid }), auth)),
     ...sids.slice(0, 5).map((sid) => post("/archive", JSON.stringify({ sid, more: 1 }), auth)),
   ];
-  return [...lists, ...shows, ...odd(auth), ...heads(auth), ...bodies(auth), ...methods(auth), ...archives, ...lists];
+  const plain = [...odd(auth), ...heads(auth), ...bodies(auth), ...methods(auth)];
+  return [...lists, ...shows, ...plain, ...waits(sids, runs, auth), ...tools(sids, runs, auth), ...archives, ...lists];
+}
+
+/** For each session, for many at once, and for each run. A few of them are never over. */
+function waits(sids: readonly string[], runs: readonly string[], auth: string): Question[] {
+  const asked = [...sids, ...UNKNOWN].filter((sid) => sid.trim() !== "" && !sid.includes(",")).map(encodeURIComponent);
+  const some = Array.from({ length: Math.ceil(asked.length / 30) }, (_, n) => asked.slice(30 * n, 30 * n + 30).join(","));
+  const queries = [
+    ...asked.map((sid) => `sid=${sid}`),
+    ...some.flatMap((names) => [`sids=${names}`, `sids=${names}&summary=0`]),
+    ...["none", ...runs].flatMap((run) => ["", "&summary=1"].map((more) => `run=${encodeURIComponent(run)}${more}`)),
+  ];
+  const words = httpVectors.waits.map(({ query }) => get(`/wait?${query}`, auth));
+  return [...words, ...queries.map((query) => ({ ...get(`/wait?${query}&timeout=1`, auth), slow: true }))];
+}
+
+function tools(sids: readonly string[], runs: readonly string[], auth: string): Question[] {
+  const message = (name: string, args: string): string =>
+    `{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "${name}", "arguments": ${args}}}`;
+  const about = sids.filter((_, n) => n % 4 === 0).map((sid) => JSON.stringify(sid));
+  const pages = ['"limit": 2, "offset": 1', '"extract": "result"', '"extract": "all"', '"limit": 1.0', '"offset": "x"'];
+  const last = JSON.stringify(sids.at(-1));
+  const changing = ["resume", "archive"].flatMap((name) => ["{}", '{"sid": 5}', `{"sid": ${last}}`].map((args) => message(name, args)));
+  // Only what is refused: what these do is in side-cli.test.ts.
+  const refused = ["{}", '{"sid": 5}', '{"sid": "cli-none"}', '{"target": "cli:none", "text": "x"}', '{"tasks": []}', '{"sid": "x", "text": "\\ud83d"}'];
+  const calls = [
+    ...["start", "send", "stop"].flatMap((name) => refused.map((args) => message(name, args))),
+    ...["targets", "sessions", "pending", "usage", "health"].map((name) => message(name, "{}")),
+    ...httpVectors.values.map(({ tool, field, json }) => message(tool, `{"q": "x", "${field}": ${json}}`)),
+    ...httpVectors.wait_tools.map(({ json }) => message("wait", json)),
+    ...about.flatMap((sid) => pages.map((page) => message("show", `{"sid": ${sid}, ${page}}`))),
+    ...about.map((sid) => message("wait", `{"sid": ${sid}, "timeout": 1}`)),
+    ...runs.map((run) => message("wait", `{"run": ${JSON.stringify(run)}, "summary": true, "timeout": 1}`)),
+  ];
+  const lists = [`[${MESSAGES.join(", ")}]`, `[${message("sessions", "{}")}, 5, ${MESSAGES[0]}]`, `[${MESSAGES[6]}]`];
+  return [
+    ...[...MESSAGES, ...calls].map((body) => ({ ...post("/mcp", body, auth), slow: true })),
+    ...[...lists, ...changing].map((body) => post("/mcp", body, auth)),
+  ];
 }
 
 function get(target: string, head: string): Question {
@@ -47,7 +100,7 @@ function get(target: string, head: string): Question {
 function post(target: string, body: string, head: string): Question {
   const bytes = Buffer.from(body).toString("latin1");
   const all = `POST ${target} ${LINE}${head}Content-Length: ${bytes.length}\r\n\r\n${bytes}`;
-  return { name: `POST ${target} ${body.slice(0, 60)}`, bytes: all };
+  return { name: `POST ${target} ${body.slice(0, 200)}`, bytes: all };
 }
 
 function named(cases: Readonly<Record<string, string>>): Question[] {
@@ -60,10 +113,8 @@ function odd(auth: string): Question[] {
   const pages = httpVectors.pages.map(({ origin, host }) => {
     return get("/mcp", auth + (origin === null ? "" : `Origin: ${origin}\r\n`) + (host === null ? "" : `Host: ${host}\r\n`));
   });
-  const posts = ["/archive", "/resume", "/restart", "/none", "/mcp"].flatMap((path) => {
-    // A message to /mcp would get an answer in Python, and later here too.
-    const fitting = BODIES.filter((body) => path !== "/mcp" || !body.startsWith("{"));
-    return [...fitting.map((body) => post(path, body, auth)), post(path, "{}", "")];
+  const posts = ["/start", "/send", "/stop", "/archive", "/resume", "/restart", "/none", "/mcp"].flatMap((path) => {
+    return [...BODIES.map((body) => post(path, body, auth)), post(path, "{}", "")];
   });
   return [
     ...httpVectors.targets.map(({ target }) => get(target, auth)),

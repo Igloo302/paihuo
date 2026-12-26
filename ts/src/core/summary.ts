@@ -1,0 +1,75 @@
+/** Several sessions in few words: a status for each, how many there are of each, and one text. */
+
+import { isTruthy, pythonStr } from "../os/json.ts";
+import type { JsonValue } from "../os/json.ts";
+import { conclusionLine, countCharacters, firstCharacters, oneLine } from "../os/text.ts";
+
+/** Characters of the text, and of what it says of one session. */
+const SUMMARY_MAX = 4000;
+const NOTE_MAX = 200;
+/** In the order in which they are told. Only tasks of a batch can be `timed_out`. */
+const STATUSES = ["ok", "failed", "timed_out", "running", "queued"] as const;
+
+type Status = (typeof STATUSES)[number];
+export type Counts = { readonly [name in "total" | Status]: number };
+/** What a wait tells of one session. A field that is undefined is not there. */
+export type WaitRow = { readonly [name: string]: JsonValue | undefined };
+
+/** What `str(value or "")` is in Python. A field that should be a text may be anything in an odd entry. */
+function textOf(value: JsonValue | undefined): string {
+  return isTruthy(value) ? pythonStr(value ?? null) : "";
+}
+
+/** The conclusion of a session for its row. */
+export function conclusionIn(result: JsonValue | undefined): string {
+  return conclusionLine(textOf(result));
+}
+
+/** `result` has to be a line from conclusionIn(). */
+export function statusOf(activity: JsonValue, result: string, error: string): Status {
+  if (activity === "queued") return "queued";
+  if (error !== "" || activity === "failed" || activity === "missing") return "failed";
+  if (activity !== "done" && activity !== "waiting_for_input") return "running";
+  return /^FAIL(?:$|[ :])/.test(result) ? "failed" : "ok";
+}
+
+export function countsOf(rows: readonly WaitRow[]): Counts {
+  const none = { total: rows.length, ok: 0, failed: 0, timed_out: 0, running: 0, queued: 0 };
+  const count = (status: Status): number => rows.filter((row) => row["status"] === status).length;
+  return { ...none, ...Object.fromEntries(STATUSES.map((status) => [status, count(status)])) };
+}
+
+/** How many went well, a line for each session as long as there is room, and one about the others. */
+export function summaryOf(rows: readonly WaitRow[]): string {
+  const counts = countsOf(rows);
+  const others = STATUSES.slice(1).filter((status) => counts[status] > 0).map((status) => `${counts[status]} ${status}`);
+  const lines = [[`${counts.ok}/${counts.total} ok`, ...others].join(", ")];
+  let used = countCharacters(lines.join("\n"));
+  for (const [index, row] of rows.entries()) {
+    const line = lineOf(row);
+    used += 1 + countCharacters(line);
+    const left = rows.length - index - 1;
+    // If this line takes the last place, the next one would find none for the words about the others.
+    if (used + (left > 0 ? 1 + othersLine(left).length : 0) > SUMMARY_MAX) return [...lines, othersLine(left + 1)].join("\n");
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+function othersLine(count: number): string {
+  return `... (${count} more ${count === 1 ? "branch" : "branches"}; see sessions)`;
+}
+
+function lineOf(row: WaitRow): string {
+  const [id = "", sid = "", target = "", status = ""] = [row["id"], row["sid"], row["target"], row["status"]].map(textOf);
+  const name = id !== "" ? `${id} (${target})` : target === "" ? sid : `${target} (${sid})`; // In a batch it has an id.
+  return `- [${status}] ${name}: ${firstCharacters(noteOf(row, status), NOTE_MAX)}`;
+}
+
+/** The conclusion, or what else there is to say. */
+function noteOf(row: WaitRow, status: string): string {
+  const [result, error, attention] = [row["result"], row["error"], row["attention"]].map((value) => oneLine(textOf(value)));
+  if (result || error) return result || error || "";
+  if (attention) return `attention: ${attention}`;
+  return status === "ok" ? "(no RESULT: line; use show for full output)" : status;
+}

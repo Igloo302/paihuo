@@ -5,12 +5,13 @@
  * may be missing or of another type, and then they mean what they mean in paihuo.py.
  */
 
-import { createdSeconds } from "../os/clock.ts";
-import { isJsonList, isJsonObject, isTruthy, pythonStr } from "../os/json.ts";
+import { createdSeconds, spentSeconds } from "../os/clock.ts";
+import { Float, isTruthy, pythonStr } from "../os/json.ts";
 import type { JsonValue, Writable } from "../os/json.ts";
 import { countCharacters, firstCharacters, strip, stripEnd } from "../os/text.ts";
 import { refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
+import { withFields } from "./frozen.ts";
 import type { Entry } from "./frozen.ts";
 import type { Store } from "./store.ts";
 
@@ -23,6 +24,12 @@ const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 export type Kind = (typeof KINDS)[number];
 /** `createdAt` is there if it is a row of a session, of whatever type an odd entry has it. */
 export type Row = { readonly createdAt?: JsonValue; readonly [name: string]: Writable | undefined };
+
+export interface Details {
+  readonly duration_sec: JsonValue;
+  readonly process_exit_code: JsonValue;
+  readonly attention?: JsonValue;
+}
 
 /** Whether a session is of this kind; it may look like one of another kind, too. */
 export function isKind(entry: Entry | undefined, kind: Kind): boolean {
@@ -47,10 +54,20 @@ export function sidOf(store: Store, sid: string): string | null {
   return onlyOne(store, sid, (entry) => kindOf(entry) !== null);
 }
 
-/** The first kind of which only one session fits. */
-export function kindOfSid(store: Store, sid: string): Kind | null {
-  const kinds = ["acp", ...KINDS] as const; // Here paihuo.py asks for this one first.
-  return kinds.find((kind) => onlyOne(store, sid, (entry) => isKind(entry, kind)) !== null) ?? null;
+/** A session of ours by its full sid, and the kind that has it. */
+export interface Found {
+  readonly kind: Kind;
+  readonly sid: string;
+}
+
+/** The session of the first kind of which only one fits. */
+export function sessionOf(store: Store, asked: string): Found | null {
+  // Here paihuo.py asks for ACP first.
+  for (const kind of new Set<Kind>(["acp", ...KINDS])) {
+    const sid = onlyOne(store, asked, (entry) => isKind(entry, kind));
+    if (sid !== null) return { kind, sid };
+  }
+  return null;
 }
 
 function onlyOne(store: Store, sid: string, isWanted: (entry: Entry | undefined) => boolean): string | null {
@@ -67,6 +84,24 @@ export function sidProblem(store: Store, sid: string): Answer | null {
   return fitsSome ? refusal(409, "ambiguous sid") : refusal(404, "sid not found");
 }
 
+/** No node can be asked yet, so each of them is like one that is not in nodes.json any more. */
+export function nodeProblem(store: Store, sid: string): Answer | null {
+  if (!sid.includes("/")) return null;
+  const isThere = store.entries().some(([key, entry]) => isOnNode(entry) && key.startsWith(sid));
+  return isThere ? refusal(410, "node is gone") : null;
+}
+
+/**
+ * The entry of a session for an answer. While a turn runs and nobody has said how long it has
+ * taken, that is the time since it began: `duration_sec` has to be null or missing until then.
+ */
+export function entryNow(store: Store, sid: string): Entry | undefined {
+  const entry = store.get(sid);
+  const spent = store.spent(sid);
+  if (entry === undefined || spent === null || (entry.get("duration_sec") ?? null) !== null) return entry;
+  return withFields(entry, { duration_sec: new Float(spentSeconds(spent)) });
+}
+
 /** What a session is doing. Its conclusion is null as long as there is none. */
 export function stateOf(entry: Entry): { readonly activity: JsonValue; readonly result: JsonValue } {
   const activity = orElse(entry.get("activity"), "done");
@@ -74,13 +109,18 @@ export function stateOf(entry: Entry): { readonly activity: JsonValue; readonly 
 }
 
 /** What goes with every session: two numbers, and `attention` if it needs something. */
-export function detailsOf(entry: Entry | undefined): Row {
+export function detailsOf(entry: Entry | undefined): Details {
   const attention = entry?.get("attention") ?? null;
   return {
     duration_sec: entry?.get("duration_sec") ?? null,
     process_exit_code: entry?.get("process_exit_code") ?? null,
     ...(needsSomething(attention) ? { attention } : {}),
   };
+}
+
+/** Who runs a session, for a list: its target. A very old entry may have none. */
+export function agentOf(entry: Entry): JsonValue {
+  return orElse(entry.get("target"), kindOf(entry) ?? "acp");
 }
 
 /** The row of a session in a list. */
@@ -91,7 +131,7 @@ export function rowOf(sid: string, entry: Entry): Row {
   const folder = pythonStr(orElse(entry.get("folder"), ""));
   return {
     sid,
-    agent: orElse(target, kind),
+    agent: agentOf(entry),
     activity,
     attention: orElse(entry.get("attention"), ""),
     project: stripEnd(folder, "/").split("/").at(-1) ?? "",
@@ -103,6 +143,13 @@ export function rowOf(sid: string, entry: Entry): Row {
     result: orElse(result, ""),
     ...detailsOf(entry),
   };
+}
+
+/** The rows of all sessions of ours that are not archived, the newest first. */
+export function rowsOf(store: Store): Row[] {
+  const ours = store.entries().filter(([, entry]) => kindOf(entry) !== null && !isTruthy(entry.get("archived")));
+  // The registry is in starting order, and its times have whole seconds only.
+  return newestFirst(ours.toReversed().map(([sid, entry]) => rowOf(sid, entryNow(store, sid) ?? entry)));
 }
 
 /** Whether the `attention` of a row says anything. */
@@ -123,13 +170,6 @@ export function newestFirst<T extends Row>(rows: readonly T[]): T[] {
 export function begunSeconds(entry: Entry): number | null {
   const at = entry.get("at");
   return typeof at === "string" && STAMP.test(at) ? createdSeconds(at) : null;
-}
-
-/** How many turns an A2A client has had with a session; 0 if none has begun it. */
-export function inboundTurns(entry: Entry): number {
-  const inbound = entry.get("inbound");
-  const turns = isJsonObject(inbound) ? inbound.get("turns") : undefined;
-  return isJsonList(turns) ? turns.length : 0;
 }
 
 /** `value or other` in Python. */

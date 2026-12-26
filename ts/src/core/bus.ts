@@ -1,5 +1,6 @@
 /** Tells those who want to know what has happened to a session: events, waits, batches, history. */
 
+import { traceOf } from "../os/errors.ts";
 import type { Entry } from "./frozen.ts";
 
 /**
@@ -48,7 +49,7 @@ export class Bus {
     try {
       listener(change);
     } catch (error) {
-      this.#say(`a listener has failed: ${error instanceof Error ? error.stack : String(error)}`);
+      this.#say(`a listener has failed: ${traceOf(error)}`);
     }
   }
 }

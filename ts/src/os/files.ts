@@ -22,7 +22,7 @@ export const LOG_MAX = 2_000_000;
 const LOG_FULL = "\n[truncated at 2MB]\n";
 const TAIL_MAX = 262_144;
 const PIECE = 262_144;
-const LINE_ENDS = [0x0a, 0x0d];
+const [LF, CR, SPACE] = [0x0a, 0x0d, 0x20];
 const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY } = constants;
 
 /** What is in the place of a file is a folder, a pipe or a device. */
@@ -198,7 +198,7 @@ export async function addLastLine(path: string, line: string): Promise<void> {
   try {
     const found = await file.stat();
     if (!found.isFile()) throw new NotAFileError(path);
-    const end = await textEnd(file, found.size);
+    const end = await endOf(file, found.size, (bytes) => bytes.findLastIndex((byte) => byte !== LF && byte !== CR));
     const { bytesWritten } = await file.write(`${end === 0 ? "" : "\n"}${line}\n`, end);
     await file.truncate(end + bytesWritten);
   } finally {
@@ -206,11 +206,11 @@ export async function addLastLine(path: string, line: string): Promise<void> {
   }
 }
 
-/** Where the line ends at the end of a file begin. */
-async function textEnd(file: FileHandle, size: number): Promise<number> {
+/** Where the last byte ends that `find` wants, of the first `size` bytes; 0 if there is none. */
+async function endOf(file: FileHandle, size: number, find: (bytes: Buffer) => number): Promise<number> {
   for (let end = size; end > 0; end = Math.max(0, end - PIECE)) {
     const start = Math.max(0, end - PIECE);
-    const last = (await bytesFrom(file, start, end - start)).findLastIndex((byte) => !LINE_ENDS.includes(byte));
+    const last = find(await bytesFrom(file, start, end - start));
     if (last >= 0) return start + last + 1;
   }
   return 0;
@@ -222,10 +222,15 @@ export interface Piece {
   readonly cut: boolean;
 }
 
-/** The first bytes of a file, without half a character at the end. Null if there is no file. */
-export function readStart(path: string, most: number): Promise<Piece | null> {
-  return withFile(path, async (file) => {
-    const bytes = await bytesFrom(file, 0, most + 1);
+/**
+ * The first bytes of a file, or of its last line that is not blank, however long that is, without
+ * half a character at the end. Null if there is no file.
+ */
+export function readStart(path: string, most: number, of: "file" | "last line" = "file"): Promise<Piece | null> {
+  return withFile(path, async (file, size) => {
+    const end = of === "file" ? 0 : await endOf(file, size, (bytes) => bytes.findLastIndex((byte) => byte > SPACE));
+    const start = await endOf(file, end, (bytes) => Math.max(bytes.lastIndexOf(LF), bytes.lastIndexOf(CR)));
+    const bytes = await bytesFrom(file, start, most + 1);
     const cut = bytes.length > most;
     return { bytes: cut ? wholeStart(bytes, most) : bytes, cut };
   });

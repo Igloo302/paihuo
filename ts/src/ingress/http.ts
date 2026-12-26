@@ -1,54 +1,53 @@
 /** The routes: which request asks the Core for what, and what is wrong with the others. */
 
-import type { Answer, Caller, Core, IslandQuestion } from "../core/core.ts";
-import { isJsonObject } from "../os/json.ts";
+import type { Answer, Caller, Core } from "../core/core.ts";
+import { isJsonObject, wellFormed } from "../os/json.ts";
 import type { JsonObject } from "../os/json.ts";
-import { isDigits, pythonRepr, strip } from "../os/text.ts";
+import { pythonRepr, strip } from "../os/text.ts";
 import { queryFields, splitTarget } from "../os/url.ts";
 import { a2aCall, a2aCard } from "./a2a-server.ts";
 import { callerOf } from "./admit.ts";
 import type { Key } from "./admit.ts";
 import { health } from "./health.ts";
 import { MCP_PATHS, mcpDelete, mcpGet, mcpPost } from "./mcp.ts";
-import { jsonIn, notYet, refuse, reply } from "./reply.ts";
+import { WAIT_SEC, islandQuestion, sendQuestion, showQuestion, sidIn, waitInQuery } from "./questions.ts";
+import type { Fields } from "./questions.ts";
+import { jsonIn, refuse, reply } from "./reply.ts";
 import type { Handler, Reply, Request } from "./reply.ts";
+import { start } from "./start.ts";
+import { WrongValue } from "./values.ts";
 
-/** A field of a query as it was written, "" if it is missing. The first one counts. */
-type Query = (name: string) => string;
-type Get = (core: Core, caller: Caller, query: Query) => Promise<Reply>;
-type Post = (core: Core, caller: Caller, sid: string) => Promise<Answer>;
+/** What a route asks for. It throws a WrongValue if that has no meaning. */
+type Route = (core: Core, caller: Caller, fields: Fields, query: string) => Promise<Answer>;
 
-const GETS: ReadonlyMap<string, Get> = new Map<string, Get>([
-  ["/targets", async (core, caller) => given(await core.targets(caller))],
-  ["/sessions", async (core, caller) => given(await core.sessions(caller))],
-  ["/pending", async (core, caller) => given(await core.pending(caller))],
-  ["/show", show],
-  ["/wait", async () => notYet("/wait")],
-  ["/usage", (core, caller) => island(core, caller, { what: "usage" })],
-  ["/tasks", (core, caller, query) => island(core, caller, { what: "tasks", pending: isYes(query("pending")) })],
-  ["/earlier", earlier],
-  ["/inbox", inbox],
-  ["/find", find],
+const GETS: ReadonlyMap<string, Route> = new Map<string, Route>([
+  ["/targets", (core, caller) => core.targets(caller)],
+  ["/sessions", (core, caller) => core.sessions(caller)],
+  ["/pending", (core, caller) => core.pending(caller)],
+  ["/show", (core, caller, fields) => core.show(caller, showQuestion(fields))],
+  ["/wait", (core, caller, _fields, query) => core.wait(caller, waitInQuery(query))],
 ]);
-/** What only needs a sid. */
-const POSTS: ReadonlyMap<string, Post> = new Map<string, Post>([
-  ["/archive", (core, caller, sid) => core.archive(caller, sid)],
-  ["/resume", (core, caller, sid) => core.resume(caller, "resume", sid)],
-  ["/restart", (core, caller, sid) => core.resume(caller, "restart", sid)],
+const POSTS: ReadonlyMap<string, Route> = new Map<string, Route>([
+  ["/start", (core, caller, fields) => start(core, caller, fields, WAIT_SEC)],
+  ["/send", (core, caller, fields) => core.send(caller, sendQuestion(fields))],
+  ["/stop", (core, caller, fields) => core.stop(caller, sidIn(fields))],
+  ["/archive", (core, caller, fields) => core.archive(caller, sidIn(fields))],
+  ["/resume", (core, caller, fields) => core.resume(caller, "resume", sidIn(fields))],
+  ["/restart", (core, caller, fields) => core.resume(caller, "restart", sidIn(fields))],
 ]);
-const LATER: readonly string[] = ["/start", "/send", "/stop"];
 
-export function routes(core: Core, key: Key): Handler {
+/** `say` takes a line for stderr. */
+export function routes(core: Core, key: Key, say: (line: string) => void): Handler {
   return async (request) => {
     const { path, query } = splitTarget(request.target);
     const hasKey = key.opens(request.header("Authorization"));
     switch (request.method) {
       case "GET":
-        if (path === "/health") return health(core);
+        if (path === "/health") return given(await health(core));
         if (path.startsWith("/a2a/") || path.startsWith("/.well-known/")) return a2aCard(core, path);
         return hasKey ? get(core, request, path, query) : unauthorized();
       case "POST":
-        return hasKey ? post(core, request, path) : unauthorized();
+        return hasKey ? post(core, request, path, say) : unauthorized();
       case "DELETE":
         if (hasKey && MCP_PATHS.includes(path)) return mcpDelete(request);
         break;
@@ -70,80 +69,50 @@ function given({ status, body }: Answer): Reply {
   return reply(status, body);
 }
 
-async function get(core: Core, request: Request, path: string, query: string): Promise<Reply> {
-  if (MCP_PATHS.includes(path)) return mcpGet(request);
-  const fields = queryFields(query);
-  const route = GETS.get(path);
-  if (route === undefined) return refuse(404, "not found");
-  return route(core, callerOf(request), (name) => fields.get(name)?.[0] ?? "");
+/** What comes of a question. One without a meaning is refused. */
+async function answerTo(ask: () => Promise<Answer>): Promise<Reply> {
+  try {
+    return given(await ask());
+  } catch (error) {
+    if (error instanceof WrongValue) return refuse(400, error.message);
+    throw error;
+  }
 }
 
-async function post(core: Core, request: Request, path: string): Promise<Reply> {
+async function get(core: Core, request: Request, path: string, query: string): Promise<Reply> {
+  if (MCP_PATHS.includes(path)) return mcpGet(request);
+  const all = queryFields(query);
+  const fields: Fields = (name) => {
+    const first = all.get(name)?.[0] ?? "";
+    return name === "q" ? first : strip(first); // What somebody searches for may begin with a space.
+  };
+  return answerTo(async () => {
+    const route = GETS.get(path);
+    if (route !== undefined) return route(core, callerOf(request), fields, query);
+    const question = islandQuestion(path.slice(1), fields);
+    if (question !== null) return core.island(callerOf(request), question);
+    return { status: 404, body: { error: "not found" } };
+  });
+}
+
+async function post(core: Core, request: Request, path: string, say: (line: string) => void): Promise<Reply> {
   if (path.startsWith("/a2a/")) return a2aCall(core, path, request);
-  if (MCP_PATHS.includes(path)) return mcpPost(request);
-  const fields = fieldsIn(await request.body());
-  if (fields === null) return refuse(400, "invalid json");
-  if (path === "/transcript") return given(await core.transcript(callerOf(request), fields));
-  if (LATER.includes(path)) return notYet(path);
+  if (MCP_PATHS.includes(path)) return mcpPost(core, request, say);
+  const body = objectIn(await request.body());
+  if (body === null) return refuse(400, "invalid json");
+  if (path === "/transcript") return given(await core.transcript(callerOf(request), body));
   const route = POSTS.get(path);
   if (route === undefined) return refuse(404, "not found");
-  const sid = fields.get("sid");
-  if (typeof sid !== "string" || strip(sid) === "") return refuse(400, "sid required");
-  return given(await route(core, callerOf(request), sid.toWellFormed()));
+  const fields: Fields = (name) => {
+    const value = body.get(name);
+    return value === undefined ? undefined : wellFormed(value);
+  };
+  return answerTo(() => route(core, callerOf(request), fields, ""));
 }
 
 /** The fields in a body; an empty one has none. Null if it is no JSON object, or too large. */
-function fieldsIn(raw: Buffer | null): JsonObject | null {
+function objectIn(raw: Buffer | null): JsonObject | null {
   if (raw === null) return null;
   const found = raw.length === 0 ? new Map() : jsonIn(raw);
   return isJsonObject(found) ? found : null;
-}
-
-async function show(core: Core, caller: Caller, query: Query): Promise<Reply> {
-  const sid = strip(query("sid"));
-  if (sid === "") return refuse(400, "sid required");
-  const problem = numberProblem(query, "limit", 0) ?? numberProblem(query, "offset", 0);
-  if (problem !== null) return problem;
-  const page = { limit: numberIn(query, "limit"), offset: numberIn(query, "offset") ?? 0 };
-  return given(await core.show(caller, { sid, ...page, extract: strip(query("extract")) }));
-}
-
-async function island(core: Core, caller: Caller, question: IslandQuestion): Promise<Reply> {
-  return given(await core.island(caller, question));
-}
-
-async function earlier(core: Core, caller: Caller, query: Query): Promise<Reply> {
-  const question = { what: "earlier", limit: numberIn(query, "limit") } as const;
-  return numberProblem(query, "limit", 1) ?? island(core, caller, question);
-}
-
-async function inbox(core: Core, caller: Caller, query: Query): Promise<Reply> {
-  const question = { what: "inbox", limit: strip(query("limit")) || null } as const;
-  return numberProblem(query, "limit", 0) ?? island(core, caller, question);
-}
-
-async function find(core: Core, caller: Caller, query: Query): Promise<Reply> {
-  const q = query("q");
-  if (strip(q) === "") return refuse(400, "q required");
-  const question = { what: "find", q, timeout: numberIn(query, "timeout") } as const;
-  return numberProblem(query, "timeout", 1) ?? island(core, caller, question);
-}
-
-/** What is wrong with a number in a query; null if it is fine or not there. */
-function numberProblem(query: Query, name: string, least: number): Reply | null {
-  const raw = strip(query(name));
-  if (raw === "") return null;
-  if (!isDigits(raw)) return refuse(400, `${name} must be an integer`);
-  return Number(raw) < least ? refuse(400, `${name} must be >= ${least}`) : null;
-}
-
-/** Null if it is not there. Ask for its problems first. */
-function numberIn(query: Query, name: string): number | null {
-  const raw = strip(query(name));
-  return raw === "" ? null : Number(raw);
-}
-
-/** Whether somebody says yes to a switch. */
-function isYes(text: string): boolean {
-  return ["1", "true", "yes"].includes(strip(text).toLowerCase());
 }

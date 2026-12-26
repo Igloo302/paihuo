@@ -19,10 +19,11 @@ test("in brackets there has to be an address of version 6", () => {
 });
 
 test("what a request asks for", () => {
-  for (const { target, path, fields } of httpVectors.targets) {
+  for (const { target, path, fields, all_fields } of httpVectors.targets) {
     const found = splitTarget(target);
     assert.equal(found.path, path, target);
     assert.deepEqual([...queryFields(found.query)], fields, target);
+    assert.deepEqual([...queryFields(found.query, true)], all_fields, target);
   }
 });
 

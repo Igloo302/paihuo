@@ -15,7 +15,7 @@ import { readClaudeCode } from "./claude-code.ts";
 import type { Rollout } from "./codex-files.ts";
 import { readCodex } from "./codex.ts";
 import type { Gaps } from "./gaps.ts";
-import type { Turns } from "./turns.ts";
+import type { SpokenTurns } from "./spoken-turns.ts";
 
 const LINK = "its file is a link";
 const NO_FILE = "in the place of its file is something else";
@@ -38,7 +38,7 @@ export interface Conversation {
   readonly path: string;
   /** Changes with that file. */
   readonly stamp: string;
-  read(turns: Turns, gaps: Gaps): Promise<void>;
+  read(turns: SpokenTurns, gaps: Gaps): Promise<void>;
 }
 
 /** An id in the form in which the programs write it; null if it is none. It becomes part of a path. */

@@ -18,7 +18,7 @@ import type { Gaps } from "./gaps.ts";
 import {
   beginOf, blocksOf, mayHaveWords, objectIn, objectsIn, objectsOf, stampIn, textIn, wordsOf,
 } from "./json-lines.ts";
-import type { Part, Turns } from "./turns.ts";
+import type { Part, SpokenTurns } from "./spoken-turns.ts";
 
 /** What the program says in the name of the user stands in tags, or below a title. */
 const BY_PROGRAM = /^\s*(?:<|# )/;
@@ -26,7 +26,7 @@ const BY_PROGRAM = /^\s*(?:<|# )/;
 const ASKING = "request_user_input";
 
 /** `rollouts` are all files of the thread, the one that counts first. */
-export async function readCodex(rollouts: readonly Rollout[], turns: Turns, gaps: Gaps): Promise<void> {
+export async function readCodex(rollouts: readonly Rollout[], turns: SpokenTurns, gaps: Gaps): Promise<void> {
   const reader = new Reader(turns, gaps);
   for (const { path, end } of await piecesOf(rollouts, gaps)) {
     await withFile(path, async (file) => {
@@ -46,7 +46,7 @@ interface Mark {
 }
 
 class Reader {
-  readonly #turns: Turns;
+  readonly #turns: SpokenTurns;
   readonly #gaps: Gaps;
   /** Of all turns so far, for a user who goes back. */
   readonly #marks: Mark[] = [];
@@ -62,7 +62,7 @@ class Reader {
   /** The calls that are questions to the user. */
   readonly #questions = new Set<string>();
 
-  constructor(turns: Turns, gaps: Gaps) {
+  constructor(turns: SpokenTurns, gaps: Gaps) {
     this.#turns = turns;
     this.#gaps = gaps;
   }
