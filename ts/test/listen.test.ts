@@ -284,6 +284,9 @@ describe("a client that never stops sending", () => {
     const chunks = BYTE.repeat(DROP_MAX / BYTE.length + 20_000); // 1.7 MB of data.
     const bytes = `POST /read ${HEAD}Transfer-Encoding: chunked\r\n\r\n${chunks}`;
     assert.equal((await told(server, bytes)).size, null);
+    // Many small ones may be all right. How many are too many depends on how Node joins them.
+    const some = `POST /read ${HEAD}Transfer-Encoding: chunked\r\n\r\n${BYTE.repeat(20_000)}0\r\n\r\n`;
+    assert.equal((await told(server, some)).size, 20_000);
   });
 });
 

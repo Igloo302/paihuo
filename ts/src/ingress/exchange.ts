@@ -19,6 +19,8 @@ import type { Reply, Request } from "./reply.ts";
 
 /** So much of a body that is too large is read before the answer, in bytes with those of the chunks. */
 export const DROP_MAX = 10_000_000;
+/** What each piece counts besides. Else 10 MB in chunks of one byte take seconds, for all others too. */
+const PIECE = 100;
 
 /** The time of a client was over before all of its body was here. */
 export class LateError extends Error {
@@ -99,6 +101,7 @@ export class Exchange implements Request {
     const { promise, resolve, reject } = Promise.withResolvers<Buffer | null>();
     const bytes = new Room();
     let count = 0;
+    let pieces = 0;
     const end = (): void => resolve(Math.max(announced, count) > BODY_MAX ? null : bytes.copy());
     this.#endBody = () => {
       if (this.#isLate) reject(new LateError());
@@ -109,7 +112,8 @@ export class Exchange implements Request {
     this.#request.on("end", end).on("data", (piece: Buffer) => {
       count += piece.length;
       if (count <= BODY_MAX) bytes.add(piece);
-      if (socket.bytesRead > DROP_MAX) resolve(null);
+      pieces += 1;
+      if (socket.bytesRead + pieces * PIECE > DROP_MAX) resolve(null);
     });
     const found = await promise;
     socket.setTimeout(0);
