@@ -182,7 +182,10 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false }
   // Nothing of the user's own paihuo. The bridges would look for apps and browsers, and some
   // versions of Node say on stderr that they can run TypeScript.
   const none = { HOME: "/nonexistent/home", PAIHUO_EXPERIMENTAL: "0", NODE_NO_WARNINGS: "1" };
-  const all = { PATH: process.env["PATH"] ?? "", ...none, ...env };
+  // With it a start of this version takes a quarter of the processor time.
+  const cache = old ? undefined : process.env["NODE_COMPILE_CACHE"];
+  const quick = cache === undefined ? {} : { NODE_COMPILE_CACHE: cache };
+  const all = { PATH: process.env["PATH"] ?? "", ...none, ...quick, ...env };
   const [name = "", ...words] = [...command, ...args];
   const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
   let [said, complaints] = ["", ""];

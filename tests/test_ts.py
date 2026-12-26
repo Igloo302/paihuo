@@ -153,6 +153,7 @@ SHARED = "the other job for macOS runs them: all of them would take longer than 
 def runs_here(with_old_python, platform=sys.platform, in_ci=bool(os.environ.get("CI")), old_python=OLD_PYTHON):
     """Whether this job runs a long class. The Macs of GitHub are slow, so its two jobs there share them.
 
+    The one with the old Python takes half as long again for the same, so it has only one of them.
     Everywhere else, also in both jobs for Linux, all of them run.
     """
     return platform != "darwin" or not in_ci or with_old_python == old_python
@@ -249,9 +250,19 @@ class OutsideTest(unittest.TestCase):
         self.assertIsNone(early.proc)
 
 
-class NodeCase(unittest.TestCase):
+class CachedCase(unittest.TestCase):
     LONG = True  # tests/side_by_side.py begins with these.
 
+    def setUp(self):
+        """Node keeps what it has compiled, so all starts but the first take a quarter of the time."""
+        cache = tempfile.mkdtemp(prefix="paihuo-ts-cache-")
+        self.addCleanup(shutil.rmtree, cache, True)
+        patch = mock.patch.dict(os.environ, NODE_COMPILE_CACHE=cache)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class NodeCase(CachedCase):
     def run_files(self, is_wanted):
         """Runs those files of ts/test whose names are wanted, and returns how many there are."""
         node, version = find_node()
@@ -279,7 +290,7 @@ class BothNodeTest(NodeCase):
         self.assertEqual(self.run_files(lambda name: name in WITH_BOTH), len(WITH_BOTH))
 
 
-@unittest.skipUnless(runs_here(with_old_python=True), SHARED)
+@unittest.skipUnless(runs_here(with_old_python=False), SHARED)
 class ServerNodeTest(NodeCase):
     def test_the_tests_with_whole_servers(self):
         self.assertEqual(self.run_files(lambda name: name in WITH_SERVERS), len(WITH_SERVERS))
@@ -356,9 +367,7 @@ class NodeTest(NodeCase):
 
 
 @unittest.skipUnless(runs_here(with_old_python=False), SHARED)
-class ReferenceTest(unittest.TestCase):
-    LONG = True
-
+class ReferenceTest(CachedCase):
     def test_the_tests_of_the_python_version(self):
         """Those that need nothing but the server, against this one. A skipped one would prove nothing."""
         node, version = find_node()
@@ -380,9 +389,7 @@ class ReferenceTest(unittest.TestCase):
 
 
 @unittest.skipUnless(runs_here(with_old_python=False), SHARED)
-class LifecycleTest(unittest.TestCase):
-    LONG = True
-
+class LifecycleTest(CachedCase):
     def test_the_lifecycle_checks(self):
         """As tests/conformance/lifecycle --copy ts node ts/src/main.ts."""
         node, version = find_node()
