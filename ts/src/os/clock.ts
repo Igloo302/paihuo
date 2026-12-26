@@ -204,3 +204,11 @@ function isoSeconds(text: string): number | null {
   if (offset >= 86_400) return null;
   return date / 1000 - (sign === "-" ? -offset : offset) + Number(fraction);
 }
+
+/**
+ * Lets Node tell of all that has happened until now, such as the exit of a process. One round of its
+ * loop may have begun to look before that, so it takes two.
+ */
+export async function caughtUp(): Promise<void> {
+  for (let round = 0; round < 2; round += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+}

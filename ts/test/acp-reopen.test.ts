@@ -32,7 +32,7 @@ const BOTH = '{"loadSession": true, "sessionCapabilities": {"resume": {}}}';
 /** An agent that counts its turns in a file, so that the next process knows them. `opens` is how it answers the call that opens an old conversation. */
 function memory(can = RESUMES, opens = "result '{}'", more: Partial<Speaker> = {}): Speaker {
   const script = `
-    here=\${0%/*}; hello '${can}'; hear; echo "$line" >> "$here/calls"
+    here=\${0%/*}; echo $$ > "$here/agent"; hello '${can}'; hear; echo "$line" >> "$here/calls"
     case $line in *session/new*) result '{"sessionId": "c-1"}';; *) ${opens};; esac
     while hear; do
       case $line in *session/cancel*) id=$mine; over cancelled; continue;; esac
@@ -119,6 +119,16 @@ describe("a conversation goes on", () => {
       }
     });
     // For a second nobody can know whether more comes. A message must not go to an agent that is not there.
+    assert.equal(await place.turn(sid), "2 turns");
+    assert.equal(place.field(sid, "reopened"), 1);
+  });
+
+  test("although nobody has been told yet that its agent is gone", async (t) => {
+    const place = await begun(t, { both: memory() });
+    const sid = await place.start("both", "one");
+    await place.over(sid);
+    process.kill(Number(readFileSync(join(place.folder, "agent"), "utf8")), "SIGKILL");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300); // Node tells of nothing meanwhile.
     assert.equal(await place.turn(sid), "2 turns");
     assert.equal(place.field(sid, "reopened"), 1);
   });

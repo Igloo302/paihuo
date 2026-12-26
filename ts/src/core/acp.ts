@@ -6,7 +6,7 @@
  * process has ended, whatever has ended it. All others lose their memory with it.
  */
 
-import { sleep, utcStamp, within } from "../os/clock.ts";
+import { caughtUp, sleep, utcStamp, within } from "../os/clock.ts";
 import { asNumber, isTruthy, pythonStr, writeJson } from "../os/json.ts";
 import { isLocked } from "../os/lock.ts";
 import type { Queue } from "../os/queue.ts";
@@ -92,6 +92,7 @@ export class Acp {
   async send(sid: string, text: string): Promise<Answer> {
     const { store, places } = this.#parts;
     if (store.get(sid)?.get("multi_turn") === false) return refusal(400, "acp session cannot send");
+    await caughtUp(); // Its agent may be gone already, and then the message has to go to a new one.
     const session = places.get(sid);
     const claimed = session?.claim() ?? "ending";
     if (claimed === "busy") return refusal(409, BUSY);
