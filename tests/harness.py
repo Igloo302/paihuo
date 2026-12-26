@@ -13,6 +13,8 @@ import time
 import unittest
 import uuid
 
+from tests import outside
+
 os.environ.pop("PAIHUO_PORT", None)  # Tests pick their own port.
 os.environ.pop("PAIHUO_FOLDERS", None)  # And their own folders.
 os.environ.pop("PAIHUO_EXPERIMENTAL", None)  # Default experimental policy.
@@ -249,6 +251,10 @@ class ServerCase(unittest.TestCase):
     def rows(self, path="/sessions"):
         payload = self.call("GET", path)[1]
         return payload, json.loads(payload["stdout"])
+
+
+if outside.command():
+    outside.take_over(ServerCase, sys.modules[__name__])
 
 
 class A2aCase(ServerCase):

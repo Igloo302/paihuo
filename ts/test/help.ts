@@ -148,3 +148,23 @@ export async function until(what: string, check: () => boolean | Promise<boolean
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+/** Milliseconds that this process has worked. Unlike a clock, it does not count what others do at the same time. */
+export function workedMs(): number {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+}
+
+/** How long this process has worked at a stretch, at most, until `work` is done: so long nobody else got an answer. */
+export async function longestMs(work: Promise<unknown>): Promise<number> {
+  let [longest, before, isOver] = [0, workedMs(), false];
+  const end = work.finally(() => (isOver = true));
+  while (!isOver) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    const now = workedMs();
+    longest = Math.max(longest, now - before);
+    before = now;
+  }
+  await end;
+  return longest;
+}

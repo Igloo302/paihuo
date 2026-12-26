@@ -8,9 +8,9 @@ import { CleanUp } from "../src/core/cleanup.ts";
 import { Handoffs } from "../src/core/handoffs.ts";
 import { Logs } from "../src/core/logs.ts";
 import { Store } from "../src/core/store.ts";
-import { Targets } from "../src/core/targets.ts";
 import { replaceFile } from "../src/os/files.ts";
 import { Queue } from "../src/os/queue.ts";
+import { idleCli } from "./cli-help.ts";
 import { NOW_MS, coreVectors, installation } from "./core-help.ts";
 import { until } from "./help.ts";
 
@@ -121,11 +121,13 @@ describe("sessions without activity for some days", () => {
   test("one that is archived meanwhile leaves no log behind", async (t) => {
     const asks = { kind: "a2a", expired: false, attention: "input-required", remote: { task: "t", open: true } };
     const entries = Array.from({ length: 100 }, (_, n) => old(`a2a-${n}`, asks));
-    const { cleanUp, store, log, folder, parts } = await withOld(t, entries);
+    const place = await withOld(t, entries);
+    const { cleanUp, store, log, parts } = place;
+    const cli = idleCli(place, store, parts.queue);
     const pass = cleanUp.pass();
     const archives = entries.map(async ([sid], n) => {
       await new Promise((resolve) => setTimeout(resolve, n / 2)); // Before it, during it and after it.
-      return archive({ ...parts, targets: new Targets(folder, folder, parts.say) }, sid);
+      return archive({ ...parts, cli }, sid);
     });
     const answers = await Promise.all(archives);
     await pass;

@@ -19,6 +19,13 @@ import type { Row } from "./session.ts";
 const TIMEOUT_SEC = 600;
 const TIMEOUT_MAX_SEC = 86_400;
 const CONFIG_MAX = 50_000_000;
+const FILES = {
+  acp: "acp-targets.json",
+  cli: "cli-targets.json",
+  a2a: "a2a-targets.json",
+  nodes: "nodes.json",
+  plugins: "plugins.json",
+} as const;
 const SCRIPT = /\.(?:py|js|mjs|cjs|sh)$/;
 // Permission rules such as Bash(./test.sh) or mcp__*,Edit(src/**), also after --name=.
 // The class is what \w is in Python.
@@ -72,10 +79,14 @@ export interface Place {
   readonly home: string;
 }
 
+type File = keyof typeof FILES;
+
 export class Targets {
   readonly #place: Place;
   readonly #say: (line: string) => void;
   readonly #warned = new Set<string>();
+  /** Every `token_env` that a file has had since the start. */
+  readonly #tokenNames = new Set<string>();
 
   constructor(folder: string, home: string, say: (line: string) => void) {
     this.#place = { folder, home };
@@ -84,7 +95,7 @@ export class Targets {
 
   /** Makes the files that are missing, so that nobody has to guess their names. */
   async prepare(): Promise<void> {
-    for (const kind of ["acp", "cli", "a2a"]) await createPrivate(this.#path(kind), "[]\n");
+    for (const kind of ["acp", "cli", "a2a"] as const) await createPrivate(this.#path(kind), "[]\n");
   }
 
   async acp(): Promise<AcpTarget[]> {
@@ -104,6 +115,26 @@ export class Targets {
       if (target !== null) found.push(target);
     }
     return found;
+  }
+
+  /** The first `cli:` target with this name, as the file has it now: rights that are taken away stay away. */
+  async cliTarget(name: string): Promise<CliTarget | undefined> {
+    return (await this.cli()).find((target) => target.name === name);
+  }
+
+  /**
+   * The variables that hold the token of a node or an A2A target. An agent must not get them: it
+   * may print its environment. A name stays here also if its entry is gone, or the file is broken
+   * for a moment, because the variable is still set.
+   */
+  async tokenNames(): Promise<ReadonlySet<string>> {
+    await Promise.all([this.#entries("a2a"), this.#entries("nodes")]);
+    return this.#tokenNames;
+  }
+
+  /** Whether plugins.json, or nodes.json, has an entry with this name. */
+  async isNamed(file: "plugins" | "nodes", name: string): Promise<boolean> {
+    return (await this.#entries(file)).some((item) => nameIn(item) === name);
   }
 
   /** The rows of all targets, in the order of the files. */
@@ -127,17 +158,20 @@ export class Targets {
     return targets.some((target) => target.name === name);
   }
 
-  #path(kind: string): string {
-    return join(this.#place.folder, `${kind}-targets.json`);
+  #path(file: File): string {
+    return join(this.#place.folder, FILES[file]);
   }
 
   /** The entries of a file as they are, good or bad; none if it cannot be read. */
-  async #entries(kind: string): Promise<JsonObject[]> {
-    const start = await readStart(this.#path(kind), CONFIG_MAX).catch(() => null); // `paihuo doctor` tells why.
+  async #entries(file: File): Promise<JsonObject[]> {
+    const start = await readStart(this.#path(file), CONFIG_MAX).catch(() => null); // `paihuo doctor` tells why.
     const text = start === null || start.cut ? null : strictText(start.bytes);
     try {
       const all = text === null ? null : parsePythonJson(text);
-      return isJsonList(all) ? all.filter(isJsonObject) : [];
+      const entries = isJsonList(all) ? all.filter(isJsonObject) : [];
+      const names = file === "a2a" || file === "nodes" ? entries.map((item) => item.get("token_env")) : [];
+      for (const name of names) if (typeof name === "string") this.#tokenNames.add(name);
+      return entries;
     } catch (error) {
       if (error instanceof JsonError) return []; // The same.
       throw error;

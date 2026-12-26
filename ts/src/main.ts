@@ -14,7 +14,7 @@ import { routes } from "./ingress/http.ts";
 import { HOST, listen } from "./ingress/listen.ts";
 import { StartError, UnsupportedSystemError, describeError, errorCode } from "./os/errors.ts";
 import { LockError, lockFolder } from "./os/lock.ts";
-import { readSettings } from "./settings.ts";
+import { agentEnvironment, readSettings } from "./settings.ts";
 
 const USAGE = "usage: node main.ts [folder]";
 const WRONG_USAGE = 2;
@@ -30,14 +30,17 @@ function say(line: string): void {
 }
 
 async function start(folder: string): Promise<void> {
-  const { port, keepDays, programs } = readSettings(process.env, homedir());
+  const { port, ...settings } = readSettings(process.env, homedir());
   await lockFolder(folder); // Until the end of the process. Nothing is changed before.
   const key = await readOrCreateKey(folder, say);
   const hide = withoutKey(key);
   const sayWithoutKey = (line: string): void => say(hide(line));
-  const core = await Core.prepare({ folder, keepDays, programs, say: sayWithoutKey });
-  const server = await listen(port, routes(core, new Key(key)), sayWithoutKey);
+  const environment = agentEnvironment(process.env);
+  const core = await Core.prepare({ ...settings, folder, environment, say: sayWithoutKey });
+  const server = await listen(port, routes(core, new Key(key), sayWithoutKey), sayWithoutKey);
   const end = async (): Promise<void> => {
+    server.close();
+    await core.stopAgents(); // First: whoever waits for a turn is told how it has ended.
     core.giveUp();
     await server.end();
     await core.end();

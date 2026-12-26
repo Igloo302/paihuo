@@ -11,7 +11,7 @@ import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 
 import { systemClock, within } from "../os/clock.ts";
-import { StartError, errorCode, systemWords } from "../os/errors.ts";
+import { StartError, errorCode, systemWords, traceOf } from "../os/errors.ts";
 import { pythonRepr } from "../os/text.ts";
 import { Exchange, LateError, answerRaw, dropRest } from "./exchange.ts";
 import type { Limits } from "./exchange.ts";
@@ -22,7 +22,7 @@ export { DROP_MAX } from "./exchange.ts";
 export type { Limits } from "./exchange.ts";
 
 export const HOST = "127.0.0.1";
-export const LIMITS: Limits = { silentMs: 30_000, requestMs: 300_000, dropMs: 2000, endMs: 2000 };
+export const LIMITS: Limits = { silentMs: 30_000, requestMs: 300_000, dropMs: 2000, endMs: 2000, leftMs: 500 };
 /** Of the first line and of that of each header, and of all of them together, in bytes. */
 const LINE_MAX = 65_536;
 const HEAD_MAX = 200_000;
@@ -33,7 +33,9 @@ const TOO_LATE = [408, "the request took too long"] as const;
 
 export interface Listener {
   readonly port: number;
-  /** Lets nobody in any more, and waits a moment for the answers under way. */
+  /** Lets nobody in any more. The requests that are here already go on. */
+  close(): void;
+  /** The same, and waits a moment for the answers under way. */
   end(): Promise<void>;
 }
 
@@ -53,7 +55,8 @@ export async function listen(
   });
   // One client that cannot be let in must not end paihuo.
   front.server.on("error", (error) => say(`cannot take a connection: ${systemWords(error)}`));
-  return { port: (front.server.address() as AddressInfo).port, end: () => front.end() };
+  const { port: own } = front.server.address() as AddressInfo;
+  return { port: own, close: () => front.close(), end: () => front.end() };
 }
 
 class Front {
@@ -98,9 +101,13 @@ class Front {
     });
   }
 
-  async end(): Promise<void> {
+  close(): void {
     this.server.close();
     for (const socket of this.#open) if (!this.#underWay.has(socket)) socket.destroy();
+  }
+
+  async end(): Promise<void> {
+    this.close();
     const answers = [...this.#underWay.values()].map((exchange) => exchange.over);
     await within(systemClock, this.#limits.endMs, Promise.all(answers));
     for (const socket of this.#open) socket.destroy();
@@ -131,7 +138,7 @@ class Front {
   }
 
   #tell(error: unknown): void {
-    this.#say(String(error instanceof Error ? error.stack : error));
+    this.#say(traceOf(error));
   }
 
   /** Node cannot read what has come, or the connection is broken. */

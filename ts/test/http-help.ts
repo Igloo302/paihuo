@@ -16,6 +16,19 @@ interface Setting<T> {
   readonly said: string | null;
 }
 
+/** What a wait asks for, or with what words it is refused. */
+interface Waited {
+  readonly asked: {
+    readonly sid?: string;
+    readonly sids?: readonly string[];
+    readonly run?: string;
+    readonly timeout: number;
+    /** As paihuo.py takes it if the run is no batch. */
+    readonly summary: boolean | null;
+  } | null;
+  readonly error: string | null;
+}
+
 export interface HttpVectors {
   readonly version: string;
   readonly limits: {
@@ -25,13 +38,31 @@ export interface HttpVectors {
     readonly SOCKET_TIMEOUT_SEC: number;
     readonly DROP_BODY_SEC: number;
     readonly A2A_LAST_ANSWER_SEC: number;
+    readonly WAIT_DEFAULT_SEC: number;
+    readonly MCP_WAIT_DEFAULT_SEC: number;
+    readonly WAIT_MAX_SEC: number;
+    readonly FANOUT_MAX_TASKS: number;
+    readonly JSON_DEPTH_MAX: number;
   };
   readonly mcp_versions: readonly string[];
+  readonly mcp_tools: readonly { readonly name: string }[];
+  readonly waits: readonly (Waited & { readonly query: string })[];
+  readonly wait_tools: readonly (Waited & { readonly json: string })[];
+  readonly values: readonly {
+    readonly tool: "earlier" | "find" | "inbox" | "tasks";
+    readonly field: string;
+    readonly json: string;
+    /** The arguments for the command of Vibe Island. */
+    readonly asked: readonly (string | number)[] | null;
+    readonly error: string | null;
+  }[];
   readonly too_large_for_a2a: string;
   readonly targets: readonly {
     readonly target: string;
     readonly path: string;
     readonly fields: readonly (readonly [string, readonly string[]])[];
+    /** With the empty ones. */
+    readonly all_fields: readonly (readonly [string, readonly string[]])[];
   }[];
   readonly keys: readonly { readonly key: string; readonly header: string | null; readonly opens: boolean }[];
   readonly pages: readonly { readonly origin: string | null; readonly host: string | null; readonly good: boolean }[];

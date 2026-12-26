@@ -8,6 +8,7 @@
 
 import { utcStamp } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
+import { isTruthy } from "../os/json.ts";
 import type { JsonObject } from "../os/json.ts";
 import { ShrunkError, stampOf } from "../os/lines.ts";
 import { Queue } from "../os/queue.ts";
@@ -25,8 +26,9 @@ import { readLatestTurn } from "./latest-turn.ts";
 import type { Logs } from "./logs.ts";
 import { kindOf } from "./session.ts";
 import { filesOf } from "./show.ts";
+import { SpokenTurns } from "./spoken-turns.ts";
+import type { Store } from "./store.ts";
 import type { Targets } from "./targets.ts";
-import { Turns } from "./turns.ts";
 
 /** Goes into every id. Another number makes all files anew: after a change of what is read, or how. */
 const FORMAT = "1";
@@ -58,7 +60,7 @@ export function transcriptQuestion(fields: JsonObject): TranscriptQuestion | Ans
 }
 
 /** For a source that has no step yet. */
-export function cannotReadYet(what: string): Answer {
+function cannotReadYet(what: string): Answer {
   return refusal(501, `conversations ${what} are not in the TypeScript version of paihuo yet`);
 }
 
@@ -84,6 +86,17 @@ export class Transcripts {
     const id = conversationId(nativeId);
     if (id === null) return refusal(400, "native_id must be a UUID");
     return answered(() => this.#original({ target, kind: "cli", sid: null }, program, id));
+  }
+
+  /** Of a session that was asked for with these words; `sid` is null if we do not have it. */
+  async ofSid(store: Store, sid: string | null, asked: string): Promise<Answer> {
+    const entry = sid === null ? undefined : store.get(sid);
+    if (sid === null || entry === undefined) {
+      return cannotReadYet(asked.includes("/") ? "on other machines" : "of Vibe Island");
+    }
+    // The clean-up is deleting its log, and would not see a new file.
+    if (isTruthy(entry.get("removed"))) return refusal(404, "sid not found");
+    return this.ofSession(sid, entry, store.isRunning(sid));
   }
 
   /** Of a session of ours, by its full sid. */
@@ -143,7 +156,7 @@ export class Transcripts {
 
   async #readOriginal(found: Conversation): Promise<Read> {
     const gaps = new Gaps();
-    const turns = new Turns(gaps);
+    const turns = new SpokenTurns(gaps);
     await found.read(turns, gaps);
     const reason = gaps.reason();
     if (turns.count === 0) throw new UnreadableError(["there is no message in it", reason].filter(Boolean).join("; "));
@@ -163,7 +176,7 @@ export class Transcripts {
     const state = [await stampOf(path), textIn(entry, "preview"), why, String(isRunning), ...files];
     return this.#written(source, state, async () => {
       const gaps = new Gaps();
-      const turns = new Turns(gaps);
+      const turns = new SpokenTurns(gaps);
       gaps.note(why);
       await orUnreadable(() => readLatestTurn(about.sid, entry, logs, isRunning, turns, gaps));
       const reason = `this is only its latest turn, from the log of paihuo: ${gaps.reason()}`;

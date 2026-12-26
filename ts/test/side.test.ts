@@ -12,7 +12,7 @@ import type { TestContext } from "node:test";
 import { until } from "./help.ts";
 import { ask, served } from "./http-help.ts";
 import type { Raw, Server } from "./http-help.ts";
-import { copyOf, leftIn, livedIn, sidsIn } from "./side-help.ts";
+import { copyOf, leftIn, livedIn, runsIn, sidsIn } from "./side-help.ts";
 import { questions } from "./side-requests.ts";
 import type { Question } from "./side-requests.ts";
 
@@ -117,13 +117,17 @@ test("the same answers to the same requests", async (t) => {
   const [python, here] = await both(t, folders, false);
   assert.equal(here.key, python.key);
   assert.deepEqual(leftIn(folders[1]), leftIn(folders[0]));
-  const all = questions(here.key, sidsIn(folders[0]));
-  assert.ok(all.length > 900, `${all.length}`);
+  const all = questions(here.key, sidsIn(folders[0]), runsIn(folders[0]));
+  assert.ok(all.length > 1400, `${all.length}`);
   assert.deepEqual(Object.keys(DIFFERENT).filter((name) => !all.some((one) => one.name === name)), []);
   const problems: string[] = [];
-  for (const one of all) {
-    const problem = await compare(python, here, one);
-    if (problem !== null) problems.push(problem);
+  for (let at = 0; at < all.length; ) {
+    // Slow ones that follow each other go together, but not so many that Python gets no thread.
+    const end = all.findIndex(({ slow = false }, index) => index > at && (!slow || index - at >= 25));
+    const some = all.slice(at, all[at]?.slow === true && end >= 0 ? end : at + 1);
+    const found = await Promise.all(some.map((one) => compare(python, here, one)));
+    problems.push(...found.filter((problem) => problem !== null));
+    at += some.length;
   }
   assert.equal(problems.length, 0, `${problems.length} differences\n${problems.join("\n")}`);
   assert.deepEqual(leftIn(folders[1]), leftIn(folders[0]));

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { begunSeconds, isKind, kindOf, kindOfSid, newestFirst, rowOf, sidOf, sidProblem } from "../src/core/session.ts";
+import {
+  begunSeconds, entryNow, isKind, kindOf, newestFirst, rowOf, rowsOf, sessionOf, sidOf, sidProblem,
+} from "../src/core/session.ts";
 import { Store } from "../src/core/store.ts";
-import { isJsonObject, parseJson } from "../src/os/json.ts";
+import { Float, isJsonObject, parseJson, writeJson } from "../src/os/json.ts";
 import { coreVectors, entryOf, installation } from "./core-help.ts";
+import { handStore } from "./store-help.ts";
 
 test("when a session has begun, in the one form that paihuo writes", () => {
   for (const { at, seconds } of coreVectors.begun) assert.equal(begunSeconds(entryOf({ at })), seconds, JSON.stringify(at));
@@ -37,6 +40,26 @@ test("what runs a session", () => {
   const both = entryOf({ kind: "acp", target: "cli:x" });
   assert.deepEqual((["acp", "cli", "a2a"] as const).map((kind) => isKind(both, kind)), [true, true, false]);
   assert.equal(isKind(undefined, "acp"), false);
+});
+
+test("while a turn runs, its time counts, until somebody says how long it has taken", async (t) => {
+  const { store, disk, clock } = await handStore(t, { sessions: { "cli-1": { kind: "cli", duration_sec: 7.5 } } });
+  const seconds = (): string => writeJson(entryNow(store, "cli-1")?.get("duration_sec") ?? null);
+  await clock.advance(1000);
+  assert.deepEqual([seconds(), entryNow(store, "none")], ["7.5", undefined]);
+  store.change("cli-1", "begin", { activity: "processing", duration_sec: null });
+  assert.equal(seconds(), "0.0");
+  await clock.advance(1260);
+  assert.equal(seconds(), "1.3");
+  assert.deepEqual(rowsOf(store).map((row) => row["duration_sec"]), [new Float(1.3)]);
+  assert.equal(store.get("cli-1")?.get("duration_sec"), null); // It is not in the file.
+  // The command has ended, but what it has started may still write.
+  store.change("cli-1", "progress", { duration_sec: new Float(1.3) });
+  await clock.advance(5000);
+  assert.equal(seconds(), "1.3");
+  store.change("cli-1", "end", { activity: "done" });
+  assert.equal(seconds(), "1.3");
+  await disk.end();
 });
 
 test("the project is the last name in the folder, and an odd folder does not take minutes", () => {
@@ -79,8 +102,9 @@ test("a sid that may stand for sessions of two kinds is of the first one", async
   const { registry, clock } = installation(t, { runs: {}, sessions });
   const store = await Store.open(registry, { clock });
   // As in Python, the short one fits because only one of the two is of this kind.
-  const kinds = ["twofold-1", "twofold-2", "twofold", "island-1", "none"].map((sid) => kindOfSid(store, sid));
-  assert.deepEqual(kinds, ["cli", "acp", "acp", null, null]);
+  const found = ["twofold-1", "twofold-2", "twofold", "island-1", "none"].map((sid) => sessionOf(store, sid));
+  const [first, second] = [{ kind: "cli", sid: "twofold-1" }, { kind: "acp", sid: "twofold-2" }];
+  assert.deepEqual(found, [first, second, second, null, null]);
 });
 
 test("the newest comes first, and what has no time comes last in its old order", () => {

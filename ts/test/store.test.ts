@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { describe, test } from "node:test";
-import type { TestContext } from "node:test";
 
 import type { Change } from "../src/core/bus.ts";
 import { Store } from "../src/core/store.ts";
@@ -11,49 +10,7 @@ import type { JsonObject } from "../src/os/json.ts";
 import { Queue } from "../src/os/queue.ts";
 import { installation } from "./core-help.ts";
 import { python } from "./help.ts";
-
-const turn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
-const full = (): Error => Object.assign(new Error("ENOSPC"), { code: "ENOSPC", errno: -28 });
-
-/** A disk that writes only when the test says so. */
-class HandDisk {
-  text = "";
-  /** Each text that a write has begun with. */
-  readonly begun: string[] = [];
-  #end: ((error?: Error) => void) | null = null;
-
-  readonly write = async (_path: string, text: string): Promise<void> => {
-    assert.equal(this.#end, null, "two writes at once");
-    this.begun.push(text);
-    await new Promise<void>((resolve, reject) => (this.#end = (error) => (error ? reject(error) : resolve())));
-    this.text = text;
-  };
-
-  /** Ends the write that has begun, or will in a moment. */
-  async end(error?: Error): Promise<void> {
-    await turn();
-    const end = this.#end;
-    assert.ok(end, "nothing is being written");
-    this.#end = null;
-    end(error);
-    await turn();
-  }
-
-  get isBusy(): boolean {
-    return this.#end !== null;
-  }
-}
-
-/** A Store on such a disk, after its first write. */
-async function handStore(t: TestContext, registry: object = { runs: {}, sessions: {} }) {
-  const place = installation(t, registry);
-  const disk = new HandDisk();
-  const store = await Store.open(place.registry, { clock: place.clock, say: place.say, disk: disk.write });
-  const first = store.saved();
-  await disk.end();
-  await first;
-  return { store, disk, ...place };
-}
+import { full, handStore, turn } from "./store-help.ts";
 
 const session = (text: string, sid: string): unknown =>
   (JSON.parse(text || "{}") as { sessions?: Record<string, unknown> }).sessions?.[sid];
@@ -386,6 +343,24 @@ test("the late end of an earlier turn changes nothing", async (t) => {
   assert.deepEqual([store.get("a")?.get("activity"), store.turnOf("a"), store.isRunning("a")], ["done", 2, false]);
   store.remove(new Set(["a"]));
   assert.equal(store.turnOf("a"), 0);
+});
+
+test("the time of a turn counts from its begin to its end", async (t) => {
+  const { store, disk, clock } = await handStore(t, { runs: {}, sessions: { a: { activity: "done" } } });
+  await clock.advance(1000);
+  assert.deepEqual([store.spent("a"), store.spent("none")], [null, null]);
+  store.change("a", "begin", { activity: "processing" });
+  await clock.advance(1500);
+  store.change("a", "progress", { preview: "x" });
+  assert.equal(store.spent("a"), 1500);
+  assert.equal(store.stopClock("a"), 1500); // Its command is over, but not yet the turn.
+  await clock.advance(700);
+  assert.deepEqual([store.spent("a"), store.isRunning("a")], [1500, true]);
+  store.change("a", "end", { activity: "done" });
+  assert.deepEqual([store.spent("a"), store.stopClock("a"), store.stopClock("none")], [null, null, null]);
+  store.change("a", "begin", { activity: "processing" });
+  assert.equal(store.spent("a"), 0);
+  await disk.end();
 });
 
 describe("listeners", () => {

@@ -17,6 +17,7 @@ READONLY = IDLE = ("acp:plain", "plain:agent")
 WORK = ("acp:work", "work:agent")
 TALKS = ("cli:plain", "cli:own-id", "acp:plain", "acp:loads", "plain:agent")
 TURNS = (("acp:plain", "hello"), ("cli:plain", "fail"), ("cli:plain", "hello"))
+HELD = ("cli:plain", "acp:plain")  # They run when the router ends.
 CHECKS = []  # In the order in which they are told.
 
 
@@ -219,10 +220,10 @@ def changes(before, after):
 
 
 def sessions_stay(v, signum):
-    """Two turns that run when the signal comes, then three that are over when it comes
+    """Turns that run when the signal comes, then others that are over when it comes
     again. Each time it follows the last answer at once: what the router keeps only in
     memory at that moment is lost, and no later change brings it to the disk."""
-    cut = [v.begin(name, "hold " + name, run="all") for name in ("cli:plain", "acp:plain")]
+    cut = [v.begin(name, "hold " + name, run="all") for name in HELD]
     v.restart(signum)
     over = [v.begin(target, text, run="all") for target, text in TURNS]
     for sid in over:
@@ -230,7 +231,7 @@ def sessions_stay(v, signum):
     before = rows_of(v, "sids=" + ",".join(over))
     v.restart(signum)
     after = rows_of(v, "run=all")
-    must(list(after) == cut + over, "of five sessions there are %s" % list(after))
+    must(list(after) == cut + over, "of %d sessions there are %s" % (len(cut + over), list(after)))
     rows = []
     for sid, row in before.items():
         came = changes(row, after[sid])
@@ -288,9 +289,8 @@ def kill_send(v):
         v.over(sid)
         return target, v.result(sid)
 
-    talks = ("cli:plain", "acp:plain")
-    sids = {target: v.begin(target, "hold " + target) for target in talks}
-    must(v.until(lambda: all(map(v.runs, talks))), "the agents did not start")
+    sids = {target: v.begin(target, "hold " + target) for target in HELD}
+    must(v.until(lambda: all(map(v.runs, HELD))), "the agents did not start")
     v.restart(signal.SIGKILL)
-    came = at_once(goes_on, talks)
+    came = at_once(goes_on, HELD)
     return every((name, result, result == "heard hold %s, two" % name) for name, result in came)

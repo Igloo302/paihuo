@@ -143,5 +143,13 @@ export function leftIn(place: string): Record<string, string> {
 }
 
 export function sidsIn(place: string): string[] {
-  return [...part(readRegistry(readFileSync(join(place, "registry.json"), "utf8")), "sessions").keys()];
+  return namesIn(place, "sessions");
+}
+
+export function runsIn(place: string): string[] {
+  return namesIn(place, "runs");
+}
+
+function namesIn(place: string, name: "runs" | "sessions"): string[] {
+  return [...part(readRegistry(readFileSync(join(place, "registry.json"), "utf8")), name).keys()];
 }

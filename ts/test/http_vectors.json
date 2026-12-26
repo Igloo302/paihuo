@@ -6,7 +6,12 @@
   "A2A_DROP_MAX": 10000000,
   "SOCKET_TIMEOUT_SEC": 30,
   "DROP_BODY_SEC": 2,
-  "A2A_LAST_ANSWER_SEC": 2
+  "A2A_LAST_ANSWER_SEC": 2,
+  "WAIT_DEFAULT_SEC": 120,
+  "MCP_WAIT_DEFAULT_SEC": 45,
+  "WAIT_MAX_SEC": 600,
+  "FANOUT_MAX_TASKS": 32,
+  "JSON_DEPTH_MAX": 100
  },
  "mcp_versions": [
   "2025-11-25",
@@ -14,22 +19,2298 @@
   "2025-03-26",
   "2024-11-05"
  ],
+ "mcp_tools": [
+  {
+   "name": "targets",
+   "description": "List available paihuo execution targets grouped by stability tier (each row has tier: 'standard' for Vibe Island, ACP, CLI, A2A, and plugins; 'experimental' for optional loopback CDP bridges such as grokbot:desktop, gemini:web, and doubao:desktop), with supported models and reasoning efforts. Experimental adapter faults are isolated and reported inline under 'experimental'.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "start",
+   "description": "Start a new agent session on a target with a task prompt, or dispatch a concurrent fan-out batch with tasks (mutually exclusive with target). Single mode returns sid at once: call wait, then show. Batch mode enforces max_concurrent (default 4, max 16), queues on slot limits (429), isolates branch failures/timeouts, and with wait=true waits and returns the converged summary (default timeout 45s). Fields that the target does not use are listed in ignored. If it says concurrency limit, too many sessions are open, and finished ones may count too: stop those that you started and no longer need.",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "target": {
+      "type": "string",
+      "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web, doubao:desktop, <plugin>:...). <node>/<target> runs on another machine. Mutually exclusive with tasks."
+     },
+     "text": {
+      "type": "string",
+      "description": "Task prompt or instruction (in batch mode, used as default text for tasks that omit text)."
+     },
+     "folder": {
+      "type": "string",
+      "description": "Optional folder to work in, on the machine of the target: an absolute path, or one that begins with ~. Without it, ACP and CLI agents work in a folder of paihuo and do not see the project of the user."
+     },
+     "model": {
+      "type": "string",
+      "description": "Optional model identifier. For grokbot:desktop, selects a bot by name or id."
+     },
+     "effort": {
+      "type": "string",
+      "description": "Optional reasoning effort level."
+     },
+     "run": {
+      "type": "string",
+      "description": "Optional run/batch label to group multiple sessions (auto-generated in batch mode if omitted)."
+     },
+     "report": {
+      "type": "boolean",
+      "description": "If true, appends a RESULT: line requirement for show(extract='result')."
+     },
+     "tasks": {
+      "type": "array",
+      "description": "Optional batch of independent tasks to dispatch concurrently (mutually exclusive with target).",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+       "type": "object",
+       "properties": {
+        "id": {
+         "type": "string",
+         "description": "Optional unique branch label (default t1, t2, ...)."
+        },
+        "target": {
+         "type": "string",
+         "description": "Target name from targets."
+        },
+        "text": {
+         "type": "string",
+         "description": "Task prompt (overrides top-level text)."
+        },
+        "folder": {
+         "type": "string",
+         "description": "Optional folder override."
+        },
+        "model": {
+         "type": "string",
+         "description": "Optional model override."
+        },
+        "effort": {
+         "type": "string",
+         "description": "Optional reasoning effort override."
+        },
+        "report": {
+         "type": "boolean",
+         "description": "Optional report flag override."
+        },
+        "timeout": {
+         "type": "integer",
+         "description": "Optional per-task timeout in seconds (1-86400).",
+         "minimum": 1,
+         "maximum": 86400
+        }
+       },
+       "required": [
+        "target"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "max_concurrent": {
+      "type": "integer",
+      "description": "Batch mode only: max tasks running at once (1-16, default 4).",
+      "minimum": 1,
+      "maximum": 16
+     },
+     "task_timeout": {
+      "type": "integer",
+      "description": "Batch mode only: default per-task timeout in seconds (1-86400).",
+      "minimum": 1,
+      "maximum": 86400
+     },
+     "wait": {
+      "type": "boolean",
+      "description": "Batch mode only: if true, wait for convergence and return summary."
+     },
+     "timeout": {
+      "type": "integer",
+      "description": "Batch mode with wait=true: max seconds to wait (1-600, default 45).",
+      "minimum": 1,
+      "maximum": 600
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "wait",
+   "description": "Wait until a session (sid), multiple sessions (sids), or all sessions in a run finish (waiting_for_input, done, or failed) or until timeout. With sids, batch runs, or summary=true, isolates branch errors and returns counts plus a minimal multi-branch summary with RESULT: conclusions. done only means that the turn is over: a CLI target may lack the right to change things, and only its answer says so. If timed_out is true, call wait again: the task is still running. Keep timeout below the limit of your client for one tool call. If attention is input-required, the agent asks something: read it with show and answer with send. Any other attention means that the session waits for the user in Vibe Island: tell the user instead of only waiting again. With run or sids, a session with an error could not be asked: if the error stays, tell the user. After node is gone it never finishes.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id to wait for (provide sid, sids, or run)."
+     },
+     "sids": {
+      "type": "array",
+      "description": "Multiple session ids to wait for in parallel (provide sid, sids, or run).",
+      "items": {
+       "type": "string"
+      },
+      "minItems": 1,
+      "maxItems": 32
+     },
+     "run": {
+      "type": "string",
+      "description": "Run label to wait for all sessions in that run (provide sid, sids, or run)."
+     },
+     "summary": {
+      "type": "boolean",
+      "description": "Include normalized status, result, counts, and summary text (default true for sids and batch runs, false for legacy runs)."
+     },
+     "timeout": {
+      "type": "integer",
+      "description": "Max seconds to wait (1-600, default 45).",
+      "minimum": 1,
+      "maximum": 600
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "show",
+   "description": "Read output/transcript of a session, or extract its final RESULT: conclusion line. ACP, CLI, A2A and plugin sessions have only their latest turn. At most 6000 characters come at once: if truncated or markdown_truncated is true, read what comes before with offset.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id."
+     },
+     "limit": {
+      "type": "integer",
+      "description": "Optional max number of output items to return (0 returns none). The default is 20, except for Vibe Island sessions.",
+      "minimum": 0
+     },
+     "offset": {
+      "type": "integer",
+      "description": "How many of the newest items to skip (default 0).",
+      "minimum": 0
+     },
+     "extract": {
+      "type": "string",
+      "enum": [
+       "result"
+      ],
+      "description": "Set to 'result' to extract only the final RESULT: line."
+     }
+    },
+    "required": [
+     "sid"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "send",
+   "description": "Send another message to a session: continue the conversation after its turn, or answer the question of an A2A agent. Then call wait again. Read the last answer with show first: the new turn may replace it. An ACP or plugin session that has ended is opened again if its agent can do that. That can take 75 seconds; if your client gives up earlier, call wait before you send the message again. If it says session expired, start a new one. If it says concurrency limit, the conversation stays: send again when another session is done. If it says reopen failed, try once more, then tell the user instead of starting a new one. Sessions of some CLI targets and of some plugins take no further messages.",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id."
+     },
+     "text": {
+      "type": "string",
+      "description": "The message or the answer."
+     },
+     "steer": {
+      "type": "boolean",
+      "description": "Vibe Island sessions only: passed on to Island as --steer."
+     },
+     "model": {
+      "type": "string",
+      "description": "Optional model override for targets that support switching on send (e.g. gemini:web)."
+     },
+     "effort": {
+      "type": "string",
+      "description": "Optional thinking level override for targets that support switching on send (e.g. gemini:web)."
+     }
+    },
+    "required": [
+     "sid",
+     "text"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "stop",
+   "description": "Stop what a session is doing and end it. A2A sessions cannot be continued afterwards, and ACP, CLI and plugin sessions only if note in the result says that the conversation stays. To end one for good, use archive.",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id."
+     }
+    },
+    "required": [
+     "sid"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "archive",
+   "description": "End a session if it is still running, and hide it from sessions. Its log stays, so show can still read it, but send cannot continue it; a Vibe Island session is archived by Vibe Island itself.",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id."
+     }
+    },
+    "required": [
+     "sid"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "resume",
+   "description": "Resume a Vibe Island session. Sessions of any other kind are refused: continue them with send, or start a new one.",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id."
+     }
+    },
+    "required": [
+     "sid"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "restart",
+   "description": "Restart a Vibe Island session. Sessions of any other kind are refused: continue them with send, or start a new one.",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id."
+     }
+    },
+    "required": [
+     "sid"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "sessions",
+   "description": "List all sessions that are not archived, newest first, with activity, attention and result. It has finished ones too, until they are archived, so it can be long: if you know the sid, use wait or show. Sessions of other machines follow and have node: to start there again, the target is <node>/<target>, because target alone means this machine.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "pending",
+   "description": "List only the sessions whose attention is not empty. If it is input-required, read the question with show and answer with send; any other attention is for the user in Vibe Island, so tell the user. An agent that only ends its answer with a question is not listed: its activity in sessions is waiting_for_input, as after every finished turn.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "usage",
+   "description": "Get the usage information of Vibe Island, which has to be installed on the paihuo host. If truncated is true, the end is missing.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "earlier",
+   "description": "Get earlier entries from Vibe Island, which has to be installed on the paihuo host. For current sessions use sessions. If truncated is true, the end is missing: use a smaller limit.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "description": "Max number of entries (1-50, default 20).",
+      "minimum": 1,
+      "maximum": 50
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "find",
+   "description": "Search in Vibe Island, which has to be installed on the paihuo host. It may take as long as timeout: keep that below the limit of your client for one tool call. If Vibe Island hangs, it takes 60 seconds or more. If truncated is true, the end is missing.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "q": {
+      "type": "string",
+      "description": "What to search for."
+     },
+     "timeout": {
+      "type": "integer",
+      "description": "Max seconds to search (1-600, default 30).",
+      "minimum": 1,
+      "maximum": 600
+     }
+    },
+    "required": [
+     "q"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "tasks",
+   "description": "List the tasks of Vibe Island, which has to be installed on the paihuo host. For what you began with start, use sessions, wait or show. If truncated is true, the end is missing.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "pending": {
+      "type": "boolean",
+      "description": "If true, only pending tasks."
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "inbox",
+   "description": "Read the inbox of Vibe Island, which has to be installed on the paihuo host. For sessions that wait for somebody, use pending. If truncated is true, the end is missing: use a smaller limit.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "description": "Optional max number of entries.",
+      "minimum": 0
+     }
+    },
+    "additionalProperties": false
+   }
+  },
+  {
+   "name": "health",
+   "description": "Check paihuo itself: its version, the number of targets of each kind, and whether Vibe Island is ok, missing (not installed), not_running (its app is not open: tell the user to open it) or in error. What it says about Vibe Island may be up to a minute old; targets asks Vibe Island at once and gives the names of the targets.",
+   "annotations": {
+    "readOnlyHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": false
+   }
+  }
+ ],
+ "waits": [
+  {
+   "query": "",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "sid",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "sid=",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "sid=+",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "sid=a",
+   "asked": {
+    "sid": "a",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=+a+",
+   "asked": {
+    "sid": "a",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&sid=b",
+   "asked": {
+    "sids": [
+     "a",
+     "b"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&sid=",
+   "asked": null,
+   "error": "sids must not contain empty values"
+  },
+  {
+   "query": "sid=&sid=a",
+   "asked": null,
+   "error": "sids must not contain empty values"
+  },
+  {
+   "query": "sid=a&sid=a",
+   "asked": {
+    "sids": [
+     "a",
+     "a"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sid=&sid=",
+   "asked": null,
+   "error": "sids must not contain empty values"
+  },
+  {
+   "query": "sid=a,b",
+   "asked": {
+    "sid": "a,b",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "run",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "run=",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "run=+",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "run=r",
+   "asked": {
+    "run": "r",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "run=+r+&run=s",
+   "asked": {
+    "run": "r",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "run=&run=r",
+   "asked": {
+    "run": "r",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&run=r",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sid=&run=r",
+   "asked": {
+    "run": "r",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&run=",
+   "asked": {
+    "sid": "a",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&sid=b&run=r",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sid=a&sid=b&run=+",
+   "asked": {
+    "sids": [
+     "a",
+     "b"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&sid=&run=r",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sid=&sid=&run=r",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sids",
+   "asked": null,
+   "error": "sids must be a non-empty comma-separated list"
+  },
+  {
+   "query": "sids=",
+   "asked": null,
+   "error": "sids must be a non-empty comma-separated list"
+  },
+  {
+   "query": "sids=+",
+   "asked": null,
+   "error": "sids must be a non-empty comma-separated list"
+  },
+  {
+   "query": "sids=,",
+   "asked": null,
+   "error": "sids must be a non-empty comma-separated list"
+  },
+  {
+   "query": "sids=a",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a,b",
+   "asked": {
+    "sids": [
+     "a",
+     "b"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=+a+,+b+",
+   "asked": {
+    "sids": [
+     "a",
+     "b"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a,,b",
+   "asked": null,
+   "error": "sids must be a non-empty comma-separated list"
+  },
+  {
+   "query": "sids=a,",
+   "asked": null,
+   "error": "sids must be a non-empty comma-separated list"
+  },
+  {
+   "query": "sids=a&sids=b,c",
+   "asked": {
+    "sids": [
+     "a",
+     "b",
+     "c"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a&sids=",
+   "asked": null,
+   "error": "sids must be a non-empty comma-separated list"
+  },
+  {
+   "query": "sids=a&sid",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sids=a&sid=b",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sids=a&run=r",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sids=a&run=",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=&run=r",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "query": "sids=a%2Cb",
+   "asked": {
+    "sids": [
+     "a",
+     "b"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a,a",
+   "asked": {
+    "sids": [
+     "a",
+     "a"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "SIDS=a",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "sid=%00",
+   "asked": {
+    "sid": "\u0000",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=%E6%B4%BE&&",
+   "asked": {
+    "sid": "\u6d3e",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,0,1,2,3,4,5,6,7,8,9",
+   "asked": {
+    "sids": [
+     "a",
+     "b",
+     "c",
+     "d",
+     "e",
+     "f",
+     "g",
+     "h",
+     "i",
+     "j",
+     "k",
+     "l",
+     "m",
+     "n",
+     "o",
+     "p",
+     "q",
+     "r",
+     "s",
+     "t",
+     "u",
+     "v",
+     "w",
+     "x",
+     "y",
+     "z",
+     "0",
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout",
+   "asked": {
+    "sid": "a",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=",
+   "asked": {
+    "sid": "a",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=+7+",
+   "asked": {
+    "sid": "a",
+    "timeout": 7,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=0",
+   "asked": null,
+   "error": "timeout must be >= 1"
+  },
+  {
+   "query": "sid=a&timeout=601",
+   "asked": {
+    "sid": "a",
+    "timeout": 600,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=x",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "sid=a&timeout=-1",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "sid=a&timeout=1.0",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "sid=a&timeout=%C2%B2",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "sid=a&timeout=007",
+   "asked": {
+    "sid": "a",
+    "timeout": 7,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=&timeout=5",
+   "asked": {
+    "sid": "a",
+    "timeout": 5,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=5&timeout=x",
+   "asked": {
+    "sid": "a",
+    "timeout": 5,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+   "asked": {
+    "sid": "a",
+    "timeout": 600,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "sid=a&timeout=99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "timeout=x",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "run=r&timeout=x",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "sids=a&timeout=x",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "sid=a&summary",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "query": "sid=a&summary=1&timeout=x",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "query": "sid=a&summary=x&timeout=x",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "query": "summary=x",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "query": "sids=a&summary=",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "query": "sids=a&summary=+No+",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 120,
+    "summary": false
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a&summary=true",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a&summary=0&summary=1",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "sids=a&summary=1&summary=x",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "query": "sids=a&summary=on",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "query": "run=r&summary=yes",
+   "asked": {
+    "run": "r",
+    "timeout": 120,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "query": "run=r&summary=FALSE",
+   "asked": {
+    "run": "r",
+    "timeout": 120,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "query": "run=r&summary=2",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "query": "run=r&summary=1&summary=",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "query": "sid=a&sid=b&summary=0",
+   "asked": {
+    "sids": [
+     "a",
+     "b"
+    ],
+    "timeout": 120,
+    "summary": false
+   },
+   "error": null
+  }
+ ],
+ "wait_tools": [
+  {
+   "json": "null",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"sid\": \"a\"}",
+   "asked": {
+    "sid": "a",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \" a \"}",
+   "asked": {
+    "sid": "a",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"\"}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"sid\": \" \"}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"sid\": null}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"sid\": 5}",
+   "asked": null,
+   "error": "sid must be a string"
+  },
+  {
+   "json": "{\"sid\": [\"a\"]}",
+   "asked": null,
+   "error": "sid must be a string"
+  },
+  {
+   "json": "{\"sid\": \"a,b\"}",
+   "asked": {
+    "sid": "a,b",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \"r\"}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \" r \"}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \" \"}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"run\": 5}",
+   "asked": null,
+   "error": "run must be a string"
+  },
+  {
+   "json": "{\"run\": null}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"run\": {}}",
+   "asked": null,
+   "error": "run must be a string"
+  },
+  {
+   "json": "{\"sid\": 5, \"run\": 5}",
+   "asked": null,
+   "error": "sid must be a string"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"run\": \"r\"}",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "json": "{\"sid\": \" \", \"run\": \"r\"}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sids\": [\"a\"]}",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 45,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sids\": [\" a \", \"b\", \"a\"]}",
+   "asked": {
+    "sids": [
+     "a",
+     "b",
+     "a"
+    ],
+    "timeout": 45,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sids\": []}",
+   "asked": null,
+   "error": "sids must be a non-empty list"
+  },
+  {
+   "json": "{\"sids\": \"a\"}",
+   "asked": null,
+   "error": "sids must be a non-empty list"
+  },
+  {
+   "json": "{\"sids\": {}}",
+   "asked": null,
+   "error": "sids must be a non-empty list"
+  },
+  {
+   "json": "{\"sids\": null}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"sids\": [\"a\", \" \"]}",
+   "asked": null,
+   "error": "sids must contain non-empty strings"
+  },
+  {
+   "json": "{\"sids\": [\"a\", 5]}",
+   "asked": null,
+   "error": "sids must contain non-empty strings"
+  },
+  {
+   "json": "{\"sids\": [null]}",
+   "asked": null,
+   "error": "sids must contain non-empty strings"
+  },
+  {
+   "json": "{\"sids\": [\"a\"], \"sid\": \"b\"}",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "json": "{\"sids\": [\"a\"], \"sid\": \" \"}",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 45,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sids\": [\"a\"], \"run\": \"r\"}",
+   "asked": null,
+   "error": "provide sid, sids, or run, not multiple"
+  },
+  {
+   "json": "{\"sids\": [], \"sid\": \"a\"}",
+   "asked": null,
+   "error": "sids must be a non-empty list"
+  },
+  {
+   "json": "{\"sids\": [], \"sid\": 5}",
+   "asked": null,
+   "error": "sid must be a string"
+  },
+  {
+   "json": "{\"sids\": [\"a,b\"]}",
+   "asked": {
+    "sids": [
+     "a,b"
+    ],
+    "timeout": 45,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "json": "{\"timeout\": \"x\"}",
+   "asked": null,
+   "error": "sid or run required"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": null}",
+   "asked": {
+    "sid": "a",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": \"\"}",
+   "asked": {
+    "sid": "a",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": \" \"}",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": \" 7 \"}",
+   "asked": {
+    "sid": "a",
+    "timeout": 7,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": 7}",
+   "asked": {
+    "sid": "a",
+    "timeout": 7,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": 7.0}",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": 0}",
+   "asked": null,
+   "error": "timeout must be >= 1"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": -5}",
+   "asked": null,
+   "error": "timeout must be >= 1"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": \"-5\"}",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": 601}",
+   "asked": {
+    "sid": "a",
+    "timeout": 600,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": 9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}",
+   "asked": {
+    "sid": "a",
+    "timeout": 600,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": true}",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": [7]}",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"timeout\": \"\\u00b2\"}",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"summary\": \"x\", \"timeout\": \"x\"}",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "json": "{\"sid\": \"a\", \"summary\": null}",
+   "asked": {
+    "sid": "a",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"a\", \"summary\": \"\"}",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": true}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": false}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": 1}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": 0}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": 2}",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": 1.0}",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": \" YES \"}",
+   "asked": {
+    "run": "r",
+    "timeout": 45,
+    "summary": true
+   },
+   "error": null
+  },
+  {
+   "json": "{\"run\": \"r\", \"summary\": []}",
+   "asked": null,
+   "error": "summary must be a boolean"
+  },
+  {
+   "json": "{\"sids\": [\"a\"], \"summary\": false}",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 45,
+    "summary": false
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sids\": [\"a\"], \"summary\": \"no\"}",
+   "asked": {
+    "sids": [
+     "a"
+    ],
+    "timeout": 45,
+    "summary": false
+   },
+   "error": null
+  },
+  {
+   "json": "{\"sid\": \"\\ud83d\"}",
+   "asked": {
+    "sid": "\ufffd",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  },
+  {
+   "json": "{\"more\": 1, \"sid\": \"a\"}",
+   "asked": {
+    "sid": "a",
+    "timeout": 45,
+    "summary": null
+   },
+   "error": null
+  }
+ ],
+ "values": [
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "null",
+   "asked": [
+    "earlier",
+    "--limit",
+    "20"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "null",
+   "asked": [
+    "inbox"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "null",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "30",
+    60
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "\"\"",
+   "asked": [
+    "earlier",
+    "--limit",
+    "20"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "\"\"",
+   "asked": [
+    "inbox"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "\"\"",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "30",
+    60
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "\" \"",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "\" \"",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "\" \"",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "\" 7 \"",
+   "asked": [
+    "earlier",
+    "--limit",
+    "7"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "\" 7 \"",
+   "asked": [
+    "inbox",
+    "--limit",
+    "7"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "\" 7 \"",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "7",
+    60
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "7",
+   "asked": [
+    "earlier",
+    "--limit",
+    "7"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "7",
+   "asked": [
+    "inbox",
+    "--limit",
+    "7"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "7",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "7",
+    60
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "0",
+   "asked": null,
+   "error": "limit must be >= 1"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "0",
+   "asked": [
+    "inbox",
+    "--limit",
+    "0"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "0",
+   "asked": null,
+   "error": "timeout must be >= 1"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "-0",
+   "asked": null,
+   "error": "limit must be >= 1"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "-0",
+   "asked": [
+    "inbox",
+    "--limit",
+    "0"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "-0",
+   "asked": null,
+   "error": "timeout must be >= 1"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "-1",
+   "asked": null,
+   "error": "limit must be >= 1"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "-1",
+   "asked": null,
+   "error": "limit must be >= 0"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "-1",
+   "asked": null,
+   "error": "timeout must be >= 1"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "7.0",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "7.0",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "7.0",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "1e3",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "1e3",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "1e3",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "true",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "true",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "true",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "false",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "false",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "false",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "[7]",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "[7]",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "[7]",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "{}",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "{}",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "{}",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "\"x\"",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "\"x\"",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "\"x\"",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "\"-1\"",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "\"-1\"",
+   "asked": null,
+   "error": "limit must be an integer"
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "\"-1\"",
+   "asked": null,
+   "error": "timeout must be an integer"
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "\"007\"",
+   "asked": [
+    "earlier",
+    "--limit",
+    "7"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "\"007\"",
+   "asked": [
+    "inbox",
+    "--limit",
+    "007"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "\"007\"",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "7",
+    60
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "50",
+   "asked": [
+    "earlier",
+    "--limit",
+    "50"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "50",
+   "asked": [
+    "inbox",
+    "--limit",
+    "50"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "50",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "50",
+    60
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "51",
+   "asked": [
+    "earlier",
+    "--limit",
+    "50"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "51",
+   "asked": [
+    "inbox",
+    "--limit",
+    "51"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "51",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "51",
+    60
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "12345678901234567890",
+   "asked": [
+    "earlier",
+    "--limit",
+    "50"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "12345678901234567890",
+   "asked": [
+    "inbox",
+    "--limit",
+    "12345678901234567890"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "12345678901234567890",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "600",
+    605
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "\"999999999999999999999999999999\"",
+   "asked": [
+    "earlier",
+    "--limit",
+    "50"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "\"999999999999999999999999999999\"",
+   "asked": [
+    "inbox",
+    "--limit",
+    "999999999999999999999999999999"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "\"999999999999999999999999999999\"",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "600",
+    605
+   ],
+   "error": null
+  },
+  {
+   "tool": "earlier",
+   "field": "limit",
+   "json": "601",
+   "asked": [
+    "earlier",
+    "--limit",
+    "50"
+   ],
+   "error": null
+  },
+  {
+   "tool": "inbox",
+   "field": "limit",
+   "json": "601",
+   "asked": [
+    "inbox",
+    "--limit",
+    "601"
+   ],
+   "error": null
+  },
+  {
+   "tool": "find",
+   "field": "timeout",
+   "json": "601",
+   "asked": [
+    "find",
+    "x",
+    "--timeout",
+    "600",
+    605
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "null",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "true",
+   "asked": [
+    "tasks",
+    "--pending"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "false",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "1",
+   "asked": [
+    "tasks",
+    "--pending"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "0",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "2",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "1.0",
+   "asked": [
+    "tasks",
+    "--pending"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "1.5",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "\"1\"",
+   "asked": [
+    "tasks",
+    "--pending"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "\" YES \"",
+   "asked": [
+    "tasks",
+    "--pending"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "\"True\"",
+   "asked": [
+    "tasks",
+    "--pending"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "\"on\"",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "\"no\"",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "\"\"",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "[]",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "[1]",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  },
+  {
+   "tool": "tasks",
+   "field": "pending",
+   "json": "{}",
+   "asked": [
+    "tasks"
+   ],
+   "error": null
+  }
+ ],
  "too_large_for_a2a": "{\"jsonrpc\": \"2.0\", \"id\": null, \"error\": {\"code\": -32600, \"message\": \"The request is larger than 1000000 bytes\"}}",
  "targets": [
   {
    "target": "/",
    "path": "/",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/health",
    "path": "/health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/health?",
    "path": "/health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/health?x=1",
@@ -41,27 +2322,46 @@
       "1"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "x",
+     [
+      "1"
+     ]
+    ]
    ]
   },
   {
    "target": "/health#x",
    "path": "/health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/health?a#b?c=d",
    "path": "/health",
-   "fields": []
+   "fields": [],
+   "all_fields": [
+    [
+     "a",
+     [
+      ""
+     ]
+    ]
+   ]
   },
   {
    "target": "/health;x",
    "path": "/health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/a;b/c",
    "path": "/a;b/c",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/a;b/c;d?e=;f",
@@ -73,12 +2373,21 @@
       ";f"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "e",
+     [
+      ";f"
+     ]
+    ]
    ]
   },
   {
    "target": "//health",
    "path": "/health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "///health?x=1",
@@ -90,42 +2399,57 @@
       "1"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "x",
+     [
+      "1"
+     ]
+    ]
    ]
   },
   {
    "target": "/./health",
    "path": "/./health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/a/../health",
    "path": "/a/../health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/HEALTH",
    "path": "/HEALTH",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/health/",
    "path": "/health/",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/%68ealth",
    "path": "/%68ealth",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/show%3Fsid=x",
    "path": "/show%3Fsid=x",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "*",
    "path": "*",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "http://x:1/health?a=1",
@@ -137,17 +2461,27 @@
       "1"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "a",
+     [
+      "1"
+     ]
+    ]
    ]
   },
   {
    "target": "HTTP://x/health",
    "path": "/health",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "http://x",
    "path": "",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "http://x?a=1",
@@ -159,17 +2493,27 @@
       "1"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "a",
+     [
+      "1"
+     ]
+    ]
    ]
   },
   {
    "target": "http://x#/health",
    "path": "",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "http://a@b/c;d",
    "path": "/c",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "https://[::1]:5/show?sid=a",
@@ -181,12 +2525,21 @@
       "a"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "a"
+     ]
+    ]
    ]
   },
   {
    "target": "/http://x/y",
    "path": "/http://x/y",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/show?sid=a;b",
@@ -198,17 +2551,34 @@
       "a;b"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "a;b"
+     ]
+    ]
    ]
   },
   {
    "target": "/a:b/c",
    "path": "/a:b/c",
-   "fields": []
+   "fields": [],
+   "all_fields": []
   },
   {
    "target": "/show?u=http://x/?y=1#z",
    "path": "/show",
    "fields": [
+    [
+     "u",
+     [
+      "http://x/?y=1"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "u",
      [
@@ -228,6 +2598,15 @@
       "b"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "a",
+      "b"
+     ]
+    ]
    ]
   },
   {
@@ -240,22 +2619,55 @@
       "b"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "",
+      "b"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid",
    "path": "/x",
-   "fields": []
+   "fields": [],
+   "all_fields": [
+    [
+     "sid",
+     [
+      ""
+     ]
+    ]
+   ]
   },
   {
    "target": "/x?sid=",
    "path": "/x",
-   "fields": []
+   "fields": [],
+   "all_fields": [
+    [
+     "sid",
+     [
+      ""
+     ]
+    ]
+   ]
   },
   {
    "target": "/x?=a",
    "path": "/x",
    "fields": [
+    [
+     "",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "",
      [
@@ -274,12 +2686,28 @@
       "a"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "a"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=a=b=",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "a=b="
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [
@@ -298,12 +2726,28 @@
       "a b+c"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "a b+c"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=%E6%B4%BE%e6%b4%bb",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "\u6d3e\u6d3b"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [
@@ -322,12 +2766,28 @@
       "\ufffd"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "\ufffd"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=%ff%fe",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "\ufffd\ufffd"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [
@@ -346,12 +2806,28 @@
       "\ufffd\ufffd\ufffd"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "\ufffd\ufffd\ufffd"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=%F0%9F%98%80%F0%9F",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "\ud83d\ude00\ufffd"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [
@@ -370,12 +2846,28 @@
       "%"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "%"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=%4",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "%4"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [
@@ -394,12 +2886,28 @@
       "%zzA"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "%zzA"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=%%41",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "%A"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [
@@ -418,12 +2926,28 @@
       "%41"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "%41"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=%u0041",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "%u0041"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [
@@ -442,6 +2966,14 @@
       "\u0000\n\r"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "\u0000\n\r"
+     ]
+    ]
    ]
   },
   {
@@ -454,12 +2986,34 @@
       "a"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "a"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?s%2Bid=a&s+id=b",
    "path": "/x",
    "fields": [
+    [
+     "s+id",
+     [
+      "a"
+     ]
+    ],
+    [
+     "s id",
+     [
+      "b"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "s+id",
      [
@@ -490,12 +3044,40 @@
       "b"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "__proto__",
+     [
+      "a"
+     ]
+    ],
+    [
+     "constructor",
+     [
+      "b"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?2=b&1=a",
    "path": "/x",
    "fields": [
+    [
+     "2",
+     [
+      "b"
+     ]
+    ],
+    [
+     "1",
+     [
+      "a"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "2",
      [
@@ -520,12 +3102,28 @@
       "\ufeffa"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "\ufeffa"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?a=b?c=d",
    "path": "/x",
    "fields": [
+    [
+     "a",
+     [
+      "b?c=d"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "a",
      [
@@ -544,12 +3142,28 @@
       "\u00e9A\ufffd"
      ]
     ]
+   ],
+   "all_fields": [
+    [
+     "sid",
+     [
+      "\u00e9A\ufffd"
+     ]
+    ]
    ]
   },
   {
    "target": "/x?sid=\"<>\\^`{|}",
    "path": "/x",
    "fields": [
+    [
+     "sid",
+     [
+      "\"<>\\^`{|}"
+     ]
+    ]
+   ],
+   "all_fields": [
     [
      "sid",
      [

@@ -15,8 +15,9 @@ import type { Queue } from "../os/queue.ts";
 import { isLocalSid } from "../os/text.ts";
 import type { Entry } from "./frozen.ts";
 import type { Handoffs } from "./handoffs.ts";
+import { inboundTurns } from "./inbound.ts";
 import type { Logs } from "./logs.ts";
-import { begunSeconds, inboundTurns, isKind, isOnNode, kindOf } from "./session.ts";
+import { begunSeconds, isKind, isOnNode, kindOf } from "./session.ts";
 import type { Store } from "./store.ts";
 
 const PASS_EVERY_MS = 3_600_000;
@@ -128,7 +129,7 @@ export class CleanUp {
     const { store, logs } = this.#parts;
     const entry = store.get(sid);
     if (entry === undefined || !this.#isOver(sid, entry)) return true; // On a node: it has none here.
-    const problems = await logs.remove(sid, inboundTurns(entry));
+    const problems = await logs.remove(sid, inboundTurns(entry).length);
     problems.forEach((problem) => said.add(problem));
     return problems.length === 0;
   }

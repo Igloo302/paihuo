@@ -4,6 +4,7 @@ import concurrent.futures
 import glob
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -13,15 +14,98 @@ import time
 import unittest
 from unittest import mock
 
-from tests.harness import ROOT, is_running
+from tests import outside
+from tests.conformance.lifecycle import checks
+from tests.conformance.lifecycle.command import visit
+from tests.harness import ROOT, ServerCase, free_port, is_running
 from tests.test_installer import _isolated_env
 
 TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
-VECTORS = ("vectors", "core_vectors", "http_vectors")  # Each is a script that prints what is in the file next to it.
+# Each is a script that prints what is in the file next to it.
+VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors")
 LIMIT = 240  # Seconds for one file. The slowest takes half a minute.
-TEST_LIMIT = 100  # For one test. The slowest takes five seconds.
+TEST_LIMIT = 200  # For one test. The slowest takes 15 seconds, and a minute on slow processors.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
+# Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
+# Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
+# Of what ts/test compares with paihuo.py itself (requests, prompts, outcomes, spellings of folders) there are only a few.
+OUTSIDE = {
+    "test_acp_only.AcpOnlyTest": """
+        targets_lists_acp_without_island""",
+    "test_cli.CliTest": """
+        a_failing_command_is_reported a_timeout_ends_the_command_and_keeps_its_output archive_ends_and_hides_a_job
+        commands_do_not_run_next_to_the_key_file concurrent_starts_respect_the_limit long_output_stays_valid_json
+        odd_json_ends_the_session send_and_resume_are_refused stop_has_taken_effect_when_it_returns
+        targets_and_sessions_work_without_island the_conclusion_is_extracted""",
+    "test_cli_dsh.DshTest": """
+        it_goes_on_after_a_stop it_goes_on_and_only_reads_in_every_turn show_has_a_long_answer_once show_has_its_words_once
+        the_reason_of_a_failure""",
+    "test_cli_progress.CliProgressTest": """
+        a_child_left_behind_does_not_hold_the_session a_command_that_cannot_start_leaves_the_reason_in_the_log
+        a_half_written_character_does_not_break_show a_half_written_result_line_is_not_a_result
+        a_removed_stderr_log_does_not_fail_the_session a_stopped_session_ends_after_its_children invalid_utf8_is_replaced
+        logs_are_private_from_the_start output_can_be_read_while_the_command_runs stop_ends_the_group_and_keeps_the_output
+        the_last_line_may_come_from_a_child""",
+    "test_cli_prompt.FailureResultTest": """
+        a_stopped_command_is_not_reported_as_a_success a_timeout_is_not_hidden_by_a_result_line""",
+    "test_cli_sessions.CliRestartTest": """
+        a_command_that_outlives_a_crash_comes_first a_conversation_goes_on_after_a_restart""",
+    "test_cli_sessions.RefusalTest": """
+        a_target_without_resume_is_as_before the_folder_is_checked_again without_an_id_there_is_nothing_to_go_on_with""",
+    "test_cli_sessions.ShowTest": """
+        a_target_without_resume_shows_its_json show_has_the_words_and_the_log_the_json
+        without_words_it_shows_the_output_once_it_is_over""",
+    "test_cli_sessions.TurnTest": """
+        a_turn_has_nothing_of_the_one_before an_agent_that_goes_on_under_another_id_is_followed
+        it_goes_on_after_a_stop_and_a_failure it_goes_on_after_a_timeout of_several_messages_only_one_wins
+        only_a_first_turn_that_never_began_leaves_no_conversation the_agent_behind_a_wrapper_has_time_too
+        three_turns_with_the_same_rights""",
+    "test_cli_tasks.CancelTest": """
+        without_a_word_the_service_goes_on""",
+    "test_cli_tasks.ListTest": """
+        no_targets sessions targets the_time_is_that_of_this_computer""",
+    "test_cli_tasks.RunTest": """
+        a_folder_that_is_not_allowed no_wait_and_no_start one_target_prints_only_its_conclusion the_folder_we_stand_in_is_gone""",
+    "test_cli_tasks.ShowTest": """
+        a_line_that_is_too_long a_reader_that_leaves a_task_that_goes_on failed_and_unknown""",
+    "test_cli_tasks.WaitTest": """
+        what_nobody_knows what_was_given""",
+    "test_cli_tasks.WordsTest": """
+        a_target_with_an_unusual_name a_text_that_is_an_option a_text_that_is_too_long a_text_without_quotes_starts_nothing help
+        options_may_stand_anywhere the_text_from_standard_input""",
+    "test_details.CliDetailsTest": """
+        a_timeout_keeps_the_exit_code_of_the_process the_time_and_the_exit_code_of_a_command the_time_so_far_while_it_runs""",
+    "test_details.EveryTargetTest": """
+        show_keeps_the_numbers_out_of_the_content""",
+    "test_fanout.FanoutTest": """
+        legacy_run_unchanged_and_summary_opt_in multi_sid_wait_window_timeout_returns_completed_results""",
+    "test_folder.DefaultFolderTest": """
+        a_link_is_followed_before_the_task_starts a_task_runs_in_the_folder_it_names
+        the_session_list_names_the_folder_as_the_project without_a_folder_a_task_runs_in_the_workspace""",
+    "test_folder.ListedFolderTest": """
+        a_listed_folder_and_what_is_below_it_are_allowed paihuos_own_folder_is_always_refused
+        the_chrome_profile_is_always_refused""",
+    "test_http.HttpTest": """
+        a_large_request_with_a_wrong_key_still_sees_its_401 a_readable_key_file_is_tightened
+        a_wrong_key_is_refused_before_the_body_is_there health_needs_no_key_and_everything_else_does""",
+    "test_limits.TimeoutTest": """
+        a_cli_target_can_have_a_shorter_limit a_long_limit_does_not_keep_a_stopped_job an_entry_with_a_bad_timeout_is_skipped""",
+    "test_mcp.McpTest": """
+        a_body_may_come_in_chunks initialize_ping_and_tools_list notifications_and_batches""",
+    "test_mcp_routes.RouteTest": """
+        every_route_has_a_tool without_island""",
+    "test_restart.RestartTest": """
+        a_half_written_result_is_not_a_result_after_a_crash""",
+    "test_sessions.ResultTest": """
+        a_command a_command_that_is_ended lines_written_after_the_end_do_not_change_it""",
+}
+# The checks of a router's own folder with cli: targets alone. The other kinds have no step yet.
+ONLY_CLI = {
+    "EVERY": ("cli:plain",), "HASTY": ("cli:hasty",), "HELD": ("cli:plain",), "IDLE": (), "TALKS": ("cli:plain", "cli:own-id"),
+    "TURNS": (("cli:plain", "fail"), ("cli:plain", "hello")),
+}
+NOT_YET = ("readonly",)  # No command asks for a permission.
 # What the shell of a developer may have, and what would change the tests.
 NOT_FOR_NODE = ("NODE_OPTIONS", "NODE_TEST_CONTEXT", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
 
@@ -79,6 +163,51 @@ def run_file(node, path, env):
     return late + said.decode("utf-8", "replace")
 
 
+# Stands for a server: it writes down that it has started, and needs a moment before it listens.
+STAND_IN = """
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+with open("started", "a") as fh:
+    fh.write("x")
+time.sleep(0.3)
+sys.stderr.write("paihuo listening on http://127.0.0.1:%s\\n" % os.environ["PAIHUO_PORT"])
+sys.stderr.flush()
+signal.pause()
+"""
+
+
+class OutsideTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="paihuo-ts-outside-")
+        self.addCleanup(shutil.rmtree, self.dir)
+        command = {"PAIHUO_TEST_SERVER": shlex.join([sys.executable, "-c", STAND_IN])}
+        patch = mock.patch.dict(os.environ, command)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.server = outside.Server(self.dir, free_port())
+        self.addCleanup(self.server.end)
+
+    def started(self):
+        with open(os.path.join(self.dir, "started"), encoding="utf-8") as fh:
+            return len(fh.read())
+
+    def test_threads_that_ask_at_the_same_time_start_one_server(self):
+        self.assertEqual(set(ServerCase.together(8, self.server.port)), {self.server.wanted})
+        self.assertEqual(self.started(), 1)
+
+    def test_a_thread_that_asks_after_the_test_starts_none(self):
+        self.server.port()
+        self.server.end()
+        self.server.port()
+        self.assertEqual(self.started(), 1)
+        early = outside.Server(self.dir, free_port())
+        early.end()
+        early.port()
+        self.assertIsNone(early.proc)
+
+
+# This class and the next two take a minute or two each. They are three so that they run side by side:
+# tests/side_by_side.py has a time limit for each class.
 class NodeTest(unittest.TestCase):
     def test_the_tests_of_the_typescript_version(self):
         node, version = find_node()
@@ -160,6 +289,40 @@ class NodeTest(unittest.TestCase):
             self.assertTrue(runs_typescript(version), version)
         for version in ((18, 20, 0), (22, 17, 9), (23, 5, 0)):
             self.assertFalse(runs_typescript(version), version)
+
+
+class ReferenceTest(unittest.TestCase):
+    def test_the_tests_of_the_python_version(self):
+        """Those that need nothing but the server, against this one. A skipped one would prove nothing."""
+        node, version = find_node()
+        if node is None:
+            self.skipTest(version)
+        env = {name: value for name, value in os.environ.items() if name not in NOT_FOR_NODE}
+        env["PAIHUO_TEST_SERVER"] = shlex.join([node, os.path.join(TS, "src", "main.ts")])
+
+        def run(case):
+            names = ["tests.%s.test_%s" % (case, name) for name in OUTSIDE[case].split()]
+            command = [sys.executable, "-m", "unittest"] + names
+            options = {"stdin": subprocess.DEVNULL, "capture_output": True, "text": True, "timeout": LIMIT}
+            return len(names), subprocess.run(command, cwd=ROOT, env=env, **options).stderr
+
+        with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+            for case, (count, said) in zip(OUTSIDE, pool.map(run, OUTSIDE)):
+                with self.subTest(case):
+                    self.assertRegex(said, r"Ran %d tests? in \S+\n\nOK\n$" % count)
+
+
+class LifecycleTest(unittest.TestCase):
+    def test_the_lifecycle_checks_with_cli_targets(self):
+        """As tests/conformance/lifecycle --copy ts node ts/src/main.ts, but without ACP agents and plugins."""
+        node, version = find_node()
+        if node is None:
+            self.skipTest(version)
+        items = [item for item in checks.CHECKS if item.name not in NOT_YET]
+        self.assertGreater(len(items), 10)
+        with mock.patch.multiple(checks, **ONLY_CLI), concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+            rows = list(pool.map(lambda item: visit(item, [node, "ts/src/main.ts"], [TS]), items))
+        self.assertEqual([row for row in rows if row["status"] != "ok"], [])
 
 
 class VectorsTest(unittest.TestCase):

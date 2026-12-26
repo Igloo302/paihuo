@@ -8,10 +8,22 @@ import { coreVectors, entryOf, installation, value } from "./core-help.ts";
 
 const root = process.getuid?.() === 0;
 
-test("the words of a field in what an agent has printed", () => {
+test("the words of a field in what an agent has printed", async () => {
   for (const { text, path, words } of coreVectors.fields) {
-    assert.equal(jsonFieldWords(text, path), words, JSON.stringify([text, path]));
+    assert.equal(await jsonFieldWords(text, path), words, JSON.stringify([text, path]));
   }
+});
+
+test("a search through very many lines lets others in between", async () => {
+  let [turns, isOver] = [0, false];
+  const other = (): void => {
+    turns += 1;
+    if (!isOver) setImmediate(other);
+  };
+  setImmediate(other);
+  assert.equal(await jsonFieldWords(`${"{}{}\n".repeat(500_000)}{"a": "x"}`, "a"), "x");
+  isOver = true;
+  assert.ok(turns >= 5, String(turns)); // About 50 on a fast computer, and one without a pause.
 });
 
 test("where a config says that the conclusion is", () => {
@@ -59,13 +71,48 @@ describe("the log of a session", () => {
   });
 
   test("only the end of a very large one is read, from the start of a line", async (t) => {
-    const { folder, log } = installation(t, null, { "cli-x.md": "RESULT: first\nnot RESULT: this\nRESULT: last\n" });
+    const { folder } = installation(t, null, { "cli-x.md": "RESULT: first\nnot RESULT: this\nRESULT: last\n" });
     assert.equal(await new Logs(folder, 28).read("cli-x"), "RESULT: last\n");
-    assert.equal(await new Logs(folder, 5).read("cli-x"), "");
+    assert.equal(await new Logs(folder, 5).read("cli-x"), "RESUL");
     assert.equal(await new Logs(folder, 43).read("cli-x"), "not RESULT: this\nRESULT: last\n");
     assert.equal(await new Logs(folder, 44).read("cli-x"), "RESULT: first\nnot RESULT: this\nRESULT: last\n");
-    fs.writeFileSync(log("cli-x.md"), "one line without an end");
-    assert.equal(await new Logs(folder, 7).read("cli-x"), "an end".padStart(7));
+  });
+
+  test("of a last line that is longer than that, the start is read and not the end", async (t) => {
+    const { folder, log } = installation(t, null);
+    const read = async (text: string, most: number): Promise<string> => {
+      fs.writeFileSync(log("cli-x.md"), text);
+      return new Logs(folder, most).read("cli-x");
+    };
+    for (const end of ["", "\n", "\r\n", "\n \n\t\n"]) {
+      for (const before of ["", "\n", "first\n", "first\r", "first\r\n"]) assert.equal(await read(`${before}one long line${end}`, 7), "one lon", JSON.stringify([before, end]));
+    }
+    assert.equal(await read(`first\n${"派活".repeat(200_000)}\n`, 8), "派活"); // No half character.
+    assert.equal(await read("one long line\nx\n", 7), "x\n"); // It is not the last one.
+    for (const blank of [" \n", "\n"]) assert.equal((await read(blank.repeat(20), 7)).trim(), "");
+  });
+
+  test("of a very large one the start is read too", async (t) => {
+    const { folder, log } = installation(t, null, { "cli-x.md": "first\r\nRESULT: last\n", "cli-x.stderr.log": "one\ntwo\n" });
+    const all = { start: "first\nRESULT: last\n", end: "first\nRESULT: last\n" };
+    assert.deepEqual(await new Logs(folder).readBoth("cli-x"), all);
+    assert.deepEqual(await new Logs(folder, 15).readBoth("cli-x"), { ...all, end: "RESULT: last\n" });
+    assert.deepEqual(await new Logs(folder, 5).readBoth("cli-x", "errors"), { start: "one\ntwo\n", end: "two\n" });
+    assert.deepEqual(await new Logs(folder).readBoth("cli-none"), { start: "", end: "" });
+    fs.writeFileSync(log("cli-x.md"), `${"x".repeat(1_500_000)}\nlast\n`);
+    const { start, end } = await new Logs(folder, 10).readBoth("cli-x");
+    assert.deepEqual([start.length, end], [1_000_000, "last\n"]);
+    assert.equal((await new Logs(folder).readBoth("cli-x")).start.length, 1_500_006); // Of this one it is all.
+  });
+
+  test("makes room for the next one, and a program that still writes to the old one does no harm", async (t) => {
+    const { folder, log } = installation(t, null, { "cli-x.md": "old\n", "cli-x.stderr.log": "old\n" });
+    const [logs, fd] = [new Logs(folder), fs.openSync(log("cli-x.md"), "a")];
+    await logs.clear("cli-x");
+    fs.writeSync(fd, "late\n");
+    fs.closeSync(fd);
+    assert.deepEqual([await logs.has("cli-x"), fs.readdirSync(log(""))], [false, []]);
+    await logs.clear("cli-x"); // Nothing there is fine, too.
   });
 
   test("a sid is put before the ending as it is, as in Python", (t) => {

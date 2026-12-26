@@ -11,20 +11,22 @@ import { countOther, countUnknown, findMainLine } from "./claude-tree.ts";
 import { saidIn } from "./claude-words.ts";
 import { Gaps } from "./gaps.ts";
 import { beginOf, blocksOf, objectIn, objectsIn, stampIn, textIn, wordsOf } from "./json-lines.ts";
-import type { Turns } from "./turns.ts";
+import type { SpokenTurns } from "./spoken-turns.ts";
 
 /** What the program gives to the model next to the words of the user. */
-const ATTACHED: readonly string[] = `agent_listing_delta agent_mention already_read_file async_hook_response auto_mode
-  auto_mode_exit budget_usd command_permissions compact_file_reference compaction_reminder context_efficiency
-  credential_org critical_system_reminder current_session_memory date date_change deferred_tools_delta diagnostics
-  directory dynamic_skill edited_image_file edited_text_file environment file goal_status hook_additional_context
-  hook_blocking_error hook_cancelled hook_error_during_execution hook_non_blocking_error hook_permission_decision
-  hook_stopped_continuation hook_success hook_system_message invoked_skills max_turns_reached mcp_instructions_delta
-  mcp_resource model nested_memory new_directory new_file opened_file_in_ide output_style output_token_usage
-  pdf_reference plan_file_reference plan_mode plan_mode_exit plan_mode_reentry prompt_snapshot relevant_memories
-  remote_session_change selected_lines_in_ide session_context skill_discovery skill_listing structured_output
-  task_reminder task_status team_context teammate_mailbox todo_reminder token_usage ultrathink_effort
-  verify_plan_reminder`.split(/\s+/);
+const ATTACHED: readonly string[] = `agent_listing_delta agent_mention already_read_file async_hook_response
+  auto_mode auto_mode_exit auto_mode_rules budget_usd command_permissions compact_file_reference
+  compaction_reminder context_efficiency credential_org critical_system_reminder current_session_memory date
+  date_change deferred_tools_delta deferred_tools_record diagnostics directory dynamic_skill edited_image_file
+  edited_text_file environment file goal_status hook_additional_context hook_blocking_error hook_cancelled
+  hook_error_during_execution hook_non_blocking_error hook_permission_decision hook_stopped_continuation
+  hook_success hook_system_message inlined_image_paths instructions invoked_skills max_turns_reached
+  mcp_instructions_delta mcp_resource model nested_memory new_directory new_file opened_file_in_ide output_style
+  output_token_usage pdf_reference plan_file_reference plan_mode plan_mode_exit plan_mode_reentry
+  prompt_render_point prompt_snapshot read_truncation_notice relevant_memories remote_session_change
+  selected_lines_in_ide session_context session_cron_carry silent_turn_reminder skill_discovery skill_listing
+  structured_output task_reminder task_status team_context teammate_mailbox thinking_drop todo_reminder
+  token_usage total_tokens_reminder ultra_effort_enter ultrathink_effort verify_plan_reminder`.split(/\s+/);
 /** Who else speaks in the name of the user. */
 const NOT_THE_USER: readonly string[] = ["auto-continuation", "coordinator", "peer", "task-notification"];
 const THE_USER: readonly string[] = ["channel", "human"];
@@ -35,7 +37,7 @@ const ASKING: readonly string[] = ["AskUserQuestion", "ExitPlanMode"];
 /** So begins what comes back if he has refused a call. His reason, if he gives one, is the rest. */
 const REFUSED = "The user doesn't want to ";
 
-export async function readClaudeCode(path: string, turns: Turns, gaps: Gaps): Promise<void> {
+export async function readClaudeCode(path: string, turns: SpokenTurns, gaps: Gaps): Promise<void> {
   const file = await LinesFile.open(path);
   try {
     const start = beginOf(file.size, gaps);
@@ -57,13 +59,13 @@ export async function readClaudeCode(path: string, turns: Turns, gaps: Gaps): Pr
 
 /** Takes the words out of the lines of the main line, one after the other. */
 class Reader {
-  readonly #turns: Turns;
+  readonly #turns: SpokenTurns;
   readonly #gaps: Gaps;
   readonly #waiting: Waiting;
   /** The calls that are questions to the user. */
   readonly #asked = new Set<string>();
 
-  constructor(turns: Turns, gaps: Gaps, waiting: Waiting) {
+  constructor(turns: SpokenTurns, gaps: Gaps, waiting: Waiting) {
     this.#turns = turns;
     this.#gaps = gaps;
     this.#waiting = waiting;
@@ -79,7 +81,12 @@ class Reader {
   }
 
   #user(fields: JsonObject, place: number): void {
-    if (fields.get("isMeta") === true || fields.get("isCompactSummary") === true || !this.#isHis(fields)) return;
+    if (fields.get("isMeta") === true || fields.get("isCompactSummary") === true || !this.#isHis(fields)) {
+      // It may have stood in the queue all the same, such as a message that comes every hour.
+      const text = textIn(objectIn(fields, "message"), "content");
+      if (text !== null) this.#waiting.said(text, place);
+      return;
+    }
     // That the user has stopped it comes that way. If there is more, it is not from him.
     const isTyped = textIn(fields, "rowSource") !== "harness";
     this.#words(this.#contentOf(fields, "user"), stampIn(fields), place, isTyped);

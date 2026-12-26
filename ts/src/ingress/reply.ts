@@ -1,11 +1,15 @@
 /** What goes in and out of a route, whatever carries it. */
 
+import { laterAnswer } from "../core/core.ts";
 import { JsonError, parsePythonJson, writeJson } from "../os/json.ts";
 import type { JsonValue, Writable } from "../os/json.ts";
 import { strictText } from "../os/text.ts";
 
 /** Of a body, in bytes. */
 export const BODY_MAX = 1_000_000;
+/** Codes of JSON-RPC. */
+export const INVALID_REQUEST = -32600;
+export const PARSE_ERROR = -32700;
 
 export interface Request {
   readonly method: string;
@@ -43,7 +47,12 @@ export function refuse(status: number, error: string, headers: Reply["headers"] 
 
 /** For a request that belongs to no message of JSON-RPC, or to none that could be read. */
 export function refuseCall(status: number, code: number, message: string): Reply {
-  return reply(status, { jsonrpc: "2.0", id: null, error: { code, message } });
+  return reply(status, refusedCall(code, message));
+}
+
+/** An answer of JSON-RPC that says what is wrong with a message. */
+export function refusedCall(code: number, message: string, id: JsonValue = null): Writable {
+  return { jsonrpc: "2.0", id, error: { code, message } };
 }
 
 /** The value in a body, or undefined if that is no JSON in UTF-8. */
@@ -59,5 +68,6 @@ export function jsonIn(raw: Buffer): JsonValue | undefined {
 
 /** Until the step comes that brings it. */
 export function notYet(what: string): Reply {
-  return refuse(501, `${what} is not in the TypeScript version of paihuo yet`);
+  const { status, body } = laterAnswer(what);
+  return reply(status, body);
 }

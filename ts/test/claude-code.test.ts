@@ -176,6 +176,27 @@ describe("what the user says without a message of his own", () => {
     assert.deepEqual(cover(await readBack(t, one)), ["partial", "1 entry of an unknown kind is left out (queue-operation/whisper)"]);
   });
 
+  test("one that the program has sent itself does not wait for ever either", async (t) => {
+    const one = short();
+    one.queue("enqueue", { content: "Look for news every hour" }); // Nobody has noted that it left.
+    one.user("Look for news every hour", { isMeta: true });
+    one.says("None.");
+    assert.deepEqual(cover(await readBack(t, one)), FULL);
+  });
+
+  test("one that leaves the queue is known by its words, or if it has just come", async (t) => {
+    const one = short();
+    one.queue("enqueue", { content: "Never mind" });
+    one.queue("enqueue", { content: `<task-notification>${LEAK}</task-notification>` }); // This one stays.
+    one.queue("remove", { content: "Never mind" });
+    assert.deepEqual(cover(await readBack(t, one)), FULL);
+    one.queue("enqueue", { content: "Go on" });
+    one.queue("dequeue");
+    one.user("[A note of the program] Go on", { isMeta: true }); // In other words than in the queue.
+    one.says("Yes.");
+    assert.deepEqual(cover(await readBack(t, one)), FULL);
+  });
+
   test("one that was said after it has waited is there, whatever the queue says", async (t) => {
     const one = short();
     one.user("Yes");

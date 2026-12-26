@@ -69,6 +69,11 @@ export function describeError(error: unknown, name = pathOf(error)): string {
   return `[Errno ${number}] ${systemWords(error)}${name === null ? "" : `: ${pythonRepr(name)}`}`;
 }
 
+/** An error that nobody has expected, for stderr: what it is and where it comes from. */
+export function traceOf(error: unknown): string {
+  return String(error instanceof Error ? error.stack : error);
+}
+
 /** The number of an error in this system, or null. Node has it below 0. */
 function numberOf(error: unknown): number | null {
   const number = error instanceof Object && "errno" in error ? error.errno : null;

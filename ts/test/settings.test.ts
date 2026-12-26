@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { StartError } from "../src/os/errors.ts";
-import { readSettings } from "../src/settings.ts";
+import { agentEnvironment, readSettings } from "../src/settings.ts";
 import { VERSION } from "../src/version.ts";
-import { folder } from "./help.ts";
+import { PYTHON, folder } from "./help.ts";
 import { httpVectors } from "./http-help.ts";
 
 /** What a variable stands for, or the words with which paihuo refuses to start. */
@@ -58,4 +59,20 @@ test("of several mistakes the first is the one that Python names", () => {
 test("there is one version", () => {
   const own = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8")) as { version: string };
   assert.deepEqual([VERSION, own.version], [httpVectors.version, httpVectors.version]);
+});
+
+test("agents get a locale if there is none, or none that this system knows, as from Python", () => {
+  const cases: Record<string, string>[] = [
+    ...[{}, { LANG: "C" }, { LC_ALL: "C" }, { LC_ALL: "", LANG: "" }, { LC_CTYPE: "C", LANG: "en_US.UTF-8" }],
+    ...[{ LANG: "en_US.UTF-8" }, { LC_ALL: "POSIX" }, { LANG: "POSIX" }, { LC_CTYPE: "", LANG: "C" }],
+    // Whoever comes to Linux from a Mac by ssh brings the third one along.
+    ...[{ LANG: "xx_YY.UTF-8" }, { LC_CTYPE: "xx", LANG: "en_US.UTF-8" }, { LC_CTYPE: "UTF-8" }, { LC_ALL: "xx" }],
+    ...[{ LANG: "en_US.ISO8859-1" }, { LANG: "en_US.utf8" }, { LANG: "C.UTF-8" }],
+  ];
+  const script = "import json, os; print(json.dumps({k: v for k, v in os.environ.items() if k in ('LC_ALL', 'LC_CTYPE', 'LANG')}))";
+  const { PATH, LD_LIBRARY_PATH } = process.env; // The Python of a CI may need the second one.
+  for (const env of cases) {
+    const done = spawnSync(PYTHON, ["-c", script], { encoding: "utf8", env: { PATH, LD_LIBRARY_PATH, ...env } });
+    assert.deepEqual(agentEnvironment(env), JSON.parse(done.stdout), JSON.stringify(env));
+  }
 });

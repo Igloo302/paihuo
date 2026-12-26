@@ -1,171 +1,97 @@
 /**
- * Puts a conversation together: who has said what, and what happened between the words.
+ * The turns that run here, of one kind of agent: so many at a time, and one for each session.
  *
- * A turn is one message. What is not said, such as a tool call and its result, goes into the
- * `parts` of the turn that it belongs to, in the order in which it happened. There is also what the
- * user has answered to a question of the assistant: the program keeps it as the result of a tool.
+ * A turn has its place from the moment somebody asks for it. It gives the place back as soon as its
+ * end is in the Store: who is told that it is over must find room for the next one.
  */
 
-import type { Gaps } from "./gaps.ts";
+import { within } from "../os/clock.ts";
+import type { Clock } from "../os/clock.ts";
+import type { Agent } from "../os/process.ts";
+import { refusal } from "./answer.ts";
+import type { Answer } from "./answer.ts";
 
-/** Of all turns, in bytes. The whole file has at most 50 MB. */
-const TURNS_MAX = 49_900_000;
-/** Stands in `parts` for the words of the turn itself. */
-const WORDS = '{"type":"text"}';
-/** What a turn needs next to its words and its parts, at most, in bytes. */
-const AROUND = 100;
+/** So long somebody who stops a turn waits for what comes before and after the end of its agent. */
+export const STOP_MS = 3000;
 
-export type Role = "user" | "assistant";
-/**
- * Something that nobody has said: "thinking", "tool_call", "tool_result", "interrupted", "error", or
- * the kind of a file that somebody has sent, such as "image".
- */
-export interface Part {
-  readonly type: string;
-  readonly [field: string]: string | true | undefined;
-}
-
-interface Turn {
-  readonly role: Role;
-  at: string | null;
-  /** As it stands in JSON, without its quotes. */
-  text: string;
-  /** Each one as JSON. Those before `from` had to go. */
-  readonly parts: string[];
-  from: number;
-  /** Of which message of the program its last words were. */
-  message: string | null;
-}
+export type Taken =
+  | { readonly turn: Turn; readonly refusal: null }
+  | { readonly turn: null; readonly refusal: Answer };
 
 export class Turns {
-  readonly #gaps: Gaps;
+  readonly #kind: string;
   readonly #most: number;
-  readonly #turns: Turn[] = [];
-  /** The turn that others can still go to. */
-  #current: Turn | null = null;
-  #size = 0;
-  /** All turns before this one have no parts any more, because there was no room. */
-  #bare = 0;
-  /** And those before this one are gone. */
-  #first = 0;
+  readonly #clock: Clock;
+  readonly #live = new Map<string, Turn>();
+  #isStopping = false;
 
-  constructor(gaps: Gaps, most = TURNS_MAX) {
-    this.#gaps = gaps;
+  constructor(kind: string, most: number, clock: Clock) {
+    this.#kind = kind;
     this.#most = most;
+    this.#clock = clock;
   }
 
-  /** How many there are. */
-  get count(): number {
-    return this.#turns.length - this.#first;
+  get(sid: string): Turn | undefined {
+    return this.#live.get(sid);
   }
 
-  /**
-   * Words of a message. If they follow other words of the same one, they belong to the same turn:
-   * a program may keep a sentence in several pieces.
-   */
-  say(role: Role, text: string, at: string | null = null, message: string | null = null): void {
-    const now = this.#current;
-    const isFollowed = now !== null && now.role === role && now.text !== "";
-    const isSame = isFollowed && message !== null && now.message === message && now.parts.at(-1) === WORDS;
-    // What the assistant has done before its first words belongs to them.
-    const isFirst = now !== null && now.role === role && now.text === "";
-    const turn = isSame || isFirst ? now : this.#begin(role, at);
-    const words = JSON.stringify(text.toWellFormed()).slice(1, -1);
-    if (turn.text === "") turn.parts.push(WORDS);
-    turn.text += words;
-    turn.at ??= at;
-    turn.message = message;
-    this.#grow(Buffer.byteLength(words));
+  /** A place for the next turn of a session, or why there is none. */
+  take(sid: string): Taken {
+    const no = (status: number, error: string): Taken => ({ turn: null, refusal: refusal(status, error) });
+    if (this.#live.has(sid)) return no(409, `${this.#kind} turn in progress`);
+    if (this.#isStopping) return no(503, "paihuo is stopping");
+    if (this.#live.size >= this.#most) return no(429, `${this.#kind} concurrency limit`);
+    const turn = new Turn(sid, this.#clock);
+    this.#live.set(sid, turn);
+    return { turn, refusal: null };
   }
 
-  /** For the turn that is there. Without one, it belongs to nothing. */
-  add(part: Part): void {
-    if (this.#current === null) return;
-    const { type, ...fields } = part;
-    const named = Object.entries(fields).filter(([, value]) => value !== undefined);
-    const whole = named.map(([name, value]) => [name, typeof value === "string" ? value.toWellFormed() : value]);
-    const text = JSON.stringify({ type, ...Object.fromEntries(whole) });
-    this.#current.parts.push(text);
-    this.#grow(Buffer.byteLength(text) + 1);
+  /** The next one may begin now. Call it together with the change that ends this turn. */
+  free(turn: Turn): void {
+    if (this.#live.get(turn.sid) === turn) this.#live.delete(turn.sid);
   }
 
-  /** The same for one of the two; if it is not their turn, a new one without words begins. */
-  addTo(role: Role, part: Part, at: string | null): void {
-    if (this.#current?.role !== role) this.#begin(role, at);
-    this.add(part);
-  }
-
-  /** The place at which the next turn begins, for cutBack(). Nothing goes to those before it. */
-  mark(): number {
-    this.#current = null;
-    return this.#turns.length;
-  }
-
-  /** Forgets what came after a mark. */
-  cutBack(mark: number): void {
-    const gone = this.#turns.splice(Math.max(mark, this.#first));
-    this.#size -= gone.reduce((sum, turn) => sum + sizeOf(turn), 0);
-    this.#bare = Math.min(this.#bare, this.#turns.length);
-    this.#current = null;
-  }
-
-  /** Each turn as JSON on one line, without spaces. */
-  written(): string[] {
-    return this.#turns.slice(this.#first).map(({ role, at, text, parts, from }) => {
-      const left = parts.slice(from);
-      const isMissing = text !== "" && !left.includes(WORDS);
-      const all = isMissing ? [WORDS, ...left] : left;
-      const more = all.length === 0 || (all.length === 1 && all[0] === WORDS) ? "" : `,"parts":[${all.join(",")}]`;
-      return `{"role":"${role}"${at === null ? "" : `,"at":${JSON.stringify(at)}`},"text":"${text}"${more}}`;
-    });
-  }
-
-  #begin(role: Role, at: string | null): Turn {
-    const turn: Turn = { role, at, text: "", parts: [], from: 0, message: null };
-    this.#turns.push(turn);
-    this.#current = turn;
-    this.#grow(AROUND);
-    return turn;
-  }
-
-  /** If there is no room, what is oldest goes: first all that was not said, and then the words. */
-  #grow(bytes: number): void {
-    this.#size += bytes;
-    while (this.#size > this.#most && (this.#dropPart() || this.#dropTurn()));
-  }
-
-  /** False if there is none left. */
-  #dropPart(): boolean {
-    for (; this.#bare < this.#turns.length; this.#bare += 1) {
-      const turn = this.#turns[this.#bare];
-      while (turn !== undefined && turn.from < turn.parts.length) {
-        const part = turn.parts[turn.from] ?? "";
-        turn.from += 1;
-        if (part === WORDS) continue;
-        turn.parts[turn.from - 1] = "";
-        this.#size -= Buffer.byteLength(part) + 1;
-        this.#gaps.count("parts");
-        return true;
-      }
-      if (turn === this.#current) return false; // It may get more.
-    }
-    return false;
-  }
-
-  #dropTurn(): boolean {
-    const turn = this.#turns[this.#first];
-    if (turn === undefined) return false;
-    this.#size -= sizeOf(turn);
-    this.#turns[this.#first] = { ...turn, text: "", parts: [], from: 0 };
-    this.#first += 1;
-    this.#bare = Math.max(this.#bare, this.#first);
-    if (turn === this.#current) this.#current = null;
-    this.#gaps.count("turns");
-    return true;
+  /** Ends all of them side by side, and gives nobody a place any more. */
+  async endAll(reason: string): Promise<void> {
+    this.#isStopping = true;
+    await Promise.all([...this.#live.values()].map((turn) => turn.stop(reason)));
   }
 }
 
-function sizeOf({ text, parts, from }: Turn): number {
-  const left = parts.slice(from).filter((part) => part !== WORDS);
-  return AROUND + Buffer.byteLength(text) + left.reduce((sum, part) => sum + Buffer.byteLength(part) + 1, 0);
+export class Turn {
+  readonly sid: string;
+  readonly #clock: Clock;
+  readonly #begun = Promise.withResolvers<void>();
+  readonly #over = Promise.withResolvers<void>();
+  #agent: Agent | null = null;
+  #stopped: string | null = null;
+
+  constructor(sid: string, clock: Clock) {
+    this.sid = sid;
+    this.#clock = clock;
+  }
+
+  /** Why somebody has stopped it: "" if that was asked for. Null if nobody has. */
+  get stopped(): string | null {
+    return this.#stopped;
+  }
+
+  /** Its agent runs now. Whoever starts one has to look at `stopped` just before that. */
+  begin(agent: Agent): void {
+    this.#agent = agent;
+    this.#begun.resolve();
+  }
+
+  /** All about it is over: its end is on the disk, or the disk does not take it, or it was never recorded. */
+  finish(): void {
+    this.#over.resolve();
+  }
+
+  /** Ends its agent, and waits until its end is recorded. If it has no agent yet, it gets none. */
+  async stop(reason: string): Promise<void> {
+    this.#stopped = reason;
+    await within(this.#clock, STOP_MS, Promise.race([this.#begun.promise, this.#over.promise]));
+    await this.#agent?.end();
+    await within(this.#clock, STOP_MS, this.#over.promise);
+  }
 }
