@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { connect, createServer } from "node:net";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { folder, until } from "./help.ts";
 import { ask, freePort, run, served } from "./http-help.ts";
 import type { Start } from "./http-help.ts";
+import { ClaudeCode, Codex, ID, claudePath, codexPath } from "./transcript-help.ts";
 
 const root = process.getuid?.() === 0;
 const AT = "2020-01-01T00:00:00Z";
@@ -183,6 +184,31 @@ test("a question for millions of lines does not take all the memory", async (t) 
   // Half of what Node takes by itself on a small computer. Python would need more.
   const server = await served(t, { folder: place, env: { NODE_OPTIONS: "--max-old-space-size=512" } });
   assert.equal((await server.ask("GET", "/show?sid=cli-1&limit=99999999")).status, 200);
+});
+
+test("a conversation of the user becomes a file, and stderr does not tell which one", async (t) => {
+  const [place, home] = [folder(t), folder(t)];
+  const target = { name: "x", cmd: "claude", extract: "last-line" };
+  fs.writeFileSync(join(place, "cli-targets.json"), JSON.stringify([target, { ...target, name: "y", cmd: "codex" }]));
+  const [claude, codex] = [new ClaudeCode(), new Codex()];
+  claude.user("Hello from one");
+  codex.turn("Hello from the other", "Hello yourself.");
+  for (const [path, one] of [[claudePath(), claude], [codexPath(), codex]] as const) {
+    const file = join(home, path.slice(1)); // Not in the usual folders.
+    fs.mkdirSync(dirname(file), { recursive: true });
+    fs.writeFileSync(file, one.text());
+  }
+  const env = { CLAUDE_CONFIG_DIR: join(home, "claude"), CODEX_HOME: join(home, "codex") };
+  const server = await served(t, { folder: place, env });
+  for (const [name, text] of [["x", "Hello from one"], ["y", "Hello from the other"]]) {
+    const { status, body } = await server.ask("POST", "/transcript", JSON.stringify({ target: `cli:${name}`, native_id: ID }));
+    assert.equal(status, 200, body);
+    assert.equal(body.includes("Hello"), false);
+    const { path } = JSON.parse(body) as { path: string };
+    const { turns } = JSON.parse(fs.readFileSync(path, "utf8")) as { turns: { text: string }[] };
+    assert.deepEqual([dirname(path), turns[0]?.text], [join(place, "handoffs"), text]);
+  }
+  assert.deepEqual([server.said().includes(ID), server.said().includes("Hello")], [false, false]);
 });
 
 test("paihuo goes on when nobody reads what it says", async (t) => {

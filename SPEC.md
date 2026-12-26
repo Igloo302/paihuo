@@ -188,6 +188,62 @@ With `extract=result` the response has `found` *(boolean)* and `result` *(string
 
 Response includes `duration_sec`, `process_exit_code` and optional `attention`. If a plugin has handed back files in the latest turn, `files` lists their absolute paths on the machine of the session (the reference keeps them in `logs/files/<sid>/`). It is in the JSON object in `stdout`, or next to `result` with `extract=result`.
 
+### 2.5 `transcript`
+
+**New in the TypeScript version** ([ts/](ts/README.md)). `paihuo.py` answers `404`, there is no MCP tool yet, and a router without it conforms.
+
+`POST /transcript` writes the original text of **one** conversation into a file and tells where it is. It is no `GET` because it writes, and because the address of a request may end up in a log: there the id of a conversation has no place.
+
+Request body (JSON), one of the two:
+
+- `sid` *(string)*: A session of this router, also an archived one.
+- `target` and `native_id` *(strings)*: A conversation by its id in the program that keeps it, also one that this router has not started. Only for `cli:` targets whose command is Claude Code or Codex.
+
+Response:
+
+- `path` *(string)*: The file, on the machine of the router. `bytes` *(integer)* is its size, `id` *(string)* its name without the ending, and `target` the target.
+- `coverage` *(string)* and `reason` *(string | null)*: `full` MUST mean that every message of the user and of the assistant is there, whole, and only then `reason` is `null`. `partial` means that something is missing, and `latest-turn` that there is only what the router itself has of the latest turn.
+- `turn_count` *(integer)* and `fingerprint` *(string)*: How many turns there are, and their SHA-256, see below.
+- `reused` *(boolean)*: Whether it is the file of an earlier request. As long as the size and the time of the source stay the same, the source is not read again. If they have changed, but not what the file would say, the earlier file counts, too.
+
+Rules:
+
+- The answer MUST NOT hold the text.
+- Only the conversation that was named is opened, and only for reading. No agent gets a message, and no model is called.
+- An answer may take some seconds. Then only others that want a transcript have to wait.
+
+**The file** is `handoffs/<id>.raw.json`, open to its owner only. Each turn is on a line of its own.
+
+```json
+{
+  "id": "ho_...",
+  "source": {"target": "cli:claude", "kind": "cli", "sid": null, "native_id": "...", "url": null, "node": null, "path": "..."},
+  "coverage": "full",
+  "reason": null,
+  "extracted_at": "2026-12-26T07:00:00Z",
+  "fingerprint": "...",
+  "turn_count": 2,
+  "turns": [
+    {"role":"user","at":"2026-12-26T06:58:12Z","text":"..."},
+    {"role":"assistant","at":"2026-12-26T06:58:20Z","text":"...","parts":[{"type":"tool_call","call_id":"...","name":"Read","input":"{...}"},{"type":"tool_result","call_id":"...","text":"..."},{"type":"text"}]}
+  ],
+  "files": []
+}
+```
+
+- `turns`: One for each message, oldest first. `role` is `user` or `assistant`, and `text` what the message says. `at` is missing if nobody knows the time. `text` is `""` if the assistant has done something without a word, or if the user has sent only a picture.
+- `parts`: What else belongs to a turn, in its order. An item with the `type` `text` and nothing else stands for the `text` of the turn. The others are `thinking` (`text`), `tool_call` (`name`, `input` as text, `call_id`), `tool_result` (`text`, `call_id`, and `is_error` if it failed), `interrupted` by the user, `error` in the place of an answer, and `image`, `document` or `audio` for a file that is not in here.
+- `with_user: true` in such an item: Not all that the two say to each other is a message. A question or a plan that the assistant puts to the user is a `tool_call`, and his answer, or his reason for refusing a call, is the `tool_result`. Both have this mark if the router knows the tool. Whoever reads only `text` misses them.
+- `fingerprint`: SHA-256 of `turns` as JSON in UTF-8 without spaces and without `\u` escapes for what is not ASCII. The same turns have the same one.
+- `files`: What a plugin has handed back in the latest turn, as for `/show`.
+- `source.path`: What was read.
+- A file has at most 50 MB. Then the oldest `parts` are left out first, and after them the oldest turns.
+- What stands next to a conversation MUST NOT be in it: accounts, requests, costs, system prompts, and the settings of the user.
+
+**Clean-up:** If a conversation has changed, there is a new file. The last three of it stay, and all with the coverage `latest-turn`: the log of an earlier turn is gone. A file that somebody has changed is written anew when it is asked for again. The files go together with their session (`PAIHUO_KEEP_DAYS`); one without a session goes when nobody has asked for it for the same time. `/archive` leaves them.
+
+**Errors:** `400` for a field of another type, neither or both of the two, an unknown `cli:` target, a target that cannot be asked by `native_id`, and a `native_id` that is no UUID. `404` for a `sid` or a conversation that is not there, `409` for a short `sid` that fits several. `502` for a conversation that is there and cannot be read, with the reason. If a session is asked for by its `sid` and the program does not have its conversation, or it cannot be read, that is no error: then the answer is `latest-turn`. `501` for other machines, Vibe Island and other targets that the router cannot read yet.
+
 ---
 
 ## 3. Conclusion-Only Contract (`RESULT:`)
@@ -303,7 +359,7 @@ What does not show in an answer, but has to be so before another implementation 
 | `413` | Body too large, on `/mcp` and `/a2a/` |
 | `429` | Concurrency limit reached. `error` MUST contain `concurrency limit`: over MCP, nothing else tells. By default `4` live ACP and plugin sessions together, `4` CLI turns, `4` A2A turns, `1` for each bridge of Section 6.1, and `16` batches that are not over. An idle ACP session counts until `/stop` or its idle limit (Section 6), unless its last turn failed, it can be reopened, or it was started in a batch or over A2A |
 | `500` | Unexpected error in the router |
-| `502` | Start or reopening failed, Vibe Island failed during a wait (Section 2.3), or peer unreachable/invalid response |
+| `502` | Start or reopening failed, Vibe Island failed during a wait (Section 2.3), peer unreachable/invalid response, or a conversation that cannot be read (Section 2.5) |
 | `503` | The router is stopping, or a bridge has a fault (Section 6.1) |
 | `504` | Upstream timeout (Island 60s or peer node 90s; `/wait` on a peer, shortly after its own timeout) |
 

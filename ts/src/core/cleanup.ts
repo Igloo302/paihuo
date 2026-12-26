@@ -4,6 +4,8 @@
  * First all of them are marked, then their logs go, and then their entries. If paihuo dies in
  * between, the entry is still there and the next pass removes it; the other way round nothing would
  * find the logs. A session on a node has no log here, and only the node knows its state.
+ *
+ * The conversations in handoffs/ go with their session. Those without one go after the same time.
  */
 
 import type { Clock } from "../os/clock.ts";
@@ -12,6 +14,7 @@ import { isTruthy } from "../os/json.ts";
 import type { Queue } from "../os/queue.ts";
 import { isLocalSid } from "../os/text.ts";
 import type { Entry } from "./frozen.ts";
+import type { Handoffs } from "./handoffs.ts";
 import type { Logs } from "./logs.ts";
 import { begunSeconds, inboundTurns, isKind, isOnNode, kindOf } from "./session.ts";
 import type { Store } from "./store.ts";
@@ -26,6 +29,7 @@ const GOES_ON = ["a2a", "cli", "grokbot", "gemini"];
 export interface CleanUpParts {
   readonly store: Store;
   readonly logs: Logs;
+  readonly handoffs: Handoffs;
   /** In which everything that needs a session for itself waits for its turn. */
   readonly queue: Queue;
   readonly clock: Clock;
@@ -64,7 +68,7 @@ export class CleanUp {
   }
 
   async pass(): Promise<void> {
-    const { store, queue, clock, keepDays } = this.#parts;
+    const { store, handoffs, queue, clock, keepDays } = this.#parts;
     const oldest = clock.date() / 1000 - keepDays * DAY_SEC;
     const old = store.entries().filter(([sid, entry]) => this.#mayGo(sid, entry, oldest)).map(([sid]) => sid);
     const said = new Set<string>(); // A full disk says the same of each session.
@@ -81,6 +85,8 @@ export class CleanUp {
       store.remove(gone);
       await store.saved().catch((error: unknown) => said.add(`cannot forget old sessions: ${describeError(error, null)}`));
     }
+    const left = await handoffs.cleanUp(oldest, gone, (sid) => store.get(sid) !== undefined);
+    left.forEach((problem) => said.add(problem));
     for (const line of said) this.#parts.say(line);
   }
 

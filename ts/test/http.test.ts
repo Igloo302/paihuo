@@ -73,7 +73,7 @@ test("without the key there is /health, and nothing else", async (t) => {
   assert.equal(status, 200);
   assert.equal(text, writeJson({ status: "ok", version: httpVectors.version, targets, island: "missing" }));
   const gets = "targets wait show sessions pending usage earlier find tasks inbox mcp mcp/ none".split(" ");
-  const posts = "start send stop archive resume restart mcp mcp/ none a2a/acp:mock/ a2a/none health".split(" ");
+  const posts = "start send stop archive resume restart transcript mcp mcp/ none a2a/acp:mock/ a2a/none health".split(" ");
   const others = [["DELETE", "mcp"], ["DELETE", "x"], ["PUT", "x"], ["PATCH", "mcp"]];
   const asked = [...gets.map((name) => ["GET", name]), ...posts.map((name) => ["POST", name]), ...others];
   const unauthorized = { status: 401, headers: { "WWW-Authenticate": "Bearer" }, text: '{"error": "unauthorized"}' };
@@ -123,6 +123,20 @@ describe("routes", () => {
       ["show", near[2], [{ sid: "b", limit: null, offset: 2, extract: "result" }]],
       ["archive", near[3], ["\ufffdx"]],
     ]);
+  });
+
+  test("a conversation is asked for with all fields, whatever they are", async (t) => {
+    const seen: unknown[] = [];
+    const answer = { status: 200, body: { id: "ho_x", reused: false } };
+    const core = { transcript: async (_: Caller, fields: unknown) => (seen.push(fields), answer) } as unknown as Core;
+    const asked = request("POST", "/transcript", { body: '{"sid": 5, "more": [1]}' });
+    const { status, text } = await routes(core, new Key(KEY))(asked);
+    assert.deepEqual([status, text], [200, '{"id": "ho_x", "reused": false}']);
+    assert.deepEqual(seen, [new Map<string, unknown>([["sid", 5], ["more", [1]]])]);
+    const ask = await served(t);
+    assert.deepEqual(await refusal(ask("POST", "/transcript", { body: "[]" })), [400, "invalid json"]);
+    assert.deepEqual(await refusal(ask("POST", "/transcript", { body: "" })), [400, "sid, or target and native_id, required"]);
+    assert.deepEqual(await refusal(ask("GET", "/transcript")), [404, "not found"]); // It writes a file.
   });
 
   test("tell the Core all that was asked", async () => {

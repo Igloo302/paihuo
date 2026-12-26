@@ -15,6 +15,7 @@ nodes.json
 plugins.json
 /plugins/
 logs/
+handoffs/
 workspace/
 chrome-profile/
 doubao-profile/

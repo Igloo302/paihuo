@@ -37,7 +37,7 @@ export async function showAnswer(
 }
 
 /** The log, or the words in it: an agent that can go on may write JSON, which nobody wants to read. */
-function shownText(entry: Entry, log: string, isRunning: boolean): string {
+export function shownText(entry: Entry, log: string, isRunning: boolean): string {
   const extract = extractOf(entry.get("extract"));
   if (!entry.has("session") || extract?.kind !== "json-field") return log;
   return jsonFieldWords(log, extract.path) || (isRunning ? "" : log);
@@ -56,7 +56,7 @@ export async function conclusionAnswer(sid: string, entry: Entry, logs: Logs, is
 }
 
 /** The files that the agent has handed back. */
-function filesOf(entry: Entry): readonly string[] {
+export function filesOf(entry: Entry): readonly string[] {
   const files = entry.get("files");
   return isJsonList(files) ? files.filter((path): path is string => typeof path === "string" && path !== "") : [];
 }

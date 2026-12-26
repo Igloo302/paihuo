@@ -5,6 +5,7 @@ import type { TestContext } from "node:test";
 
 import { archive } from "../src/core/archive.ts";
 import { CleanUp } from "../src/core/cleanup.ts";
+import { Handoffs } from "../src/core/handoffs.ts";
 import { Logs } from "../src/core/logs.ts";
 import { Store } from "../src/core/store.ts";
 import { Targets } from "../src/core/targets.ts";
@@ -36,7 +37,8 @@ async function withOld(
   const store = await Store.open(place.registry, { clock: place.clock, say: place.say, disk });
   await store.saved();
   const queue = new Queue();
-  const parts = { store, logs: logsOf(place.folder), queue, clock: place.clock, say: place.say };
+  const handoffs = new Handoffs(place.folder);
+  const parts = { store, logs: logsOf(place.folder), handoffs, queue, clock: place.clock, say: place.say };
   return { ...place, store, queue, parts, cleanUp: new CleanUp({ ...parts, keepDays: KEEP }) };
 }
 
@@ -75,7 +77,7 @@ describe("sessions without activity for some days", () => {
     const place = installation(t, registry, texts, files);
     const store = await Store.open(place.registry, { clock: place.clock, say: place.say });
     const parts = { store, logs: new Logs(place.folder), queue: new Queue(), clock: place.clock, say: place.say };
-    await new CleanUp({ ...parts, keepDays }).pass();
+    await new CleanUp({ ...parts, handoffs: new Handoffs(place.folder), keepDays }).pass();
     assert.equal(place.readRegistry(), after);
     assert.deepEqual(Object.keys(files).filter((name) => fs.existsSync(place.log(name))), left);
     assert.deepEqual([fs.readdirSync(place.log("files")), fs.readdirSync(place.log("images"))], [[], []]);
@@ -234,7 +236,8 @@ describe("trouble during a pass", () => {
         const canGoOn = entry.has("session") || sid.startsWith("cli");
         if (canGoOn && !fs.existsSync(log(`${sid}.md`))) assert.equal(entry.get("removed"), true, `step ${last}: ${sid}`);
       }
-      await new CleanUp({ store, logs: new Logs(folder), queue: new Queue(), clock, say, keepDays: KEEP }).pass();
+      const parts = { store, logs: new Logs(folder), handoffs: new Handoffs(folder), queue: new Queue(), clock, say };
+      await new CleanUp({ ...parts, keepDays: KEEP }).pass();
       assert.deepEqual([store.sids(), fs.readdirSync(log(""))], [["cli-4"], ["cli-4.md"]], `step ${last}`);
     }
   });
