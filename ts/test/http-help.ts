@@ -1,0 +1,187 @@
+/** What the tests of ingress/ need: its vectors, raw requests, and a server in a process of its own. */
+
+import { spawn } from "node:child_process";
+import { copyFileSync, readFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+
+import { PYTHON, until } from "./help.ts";
+
+interface Setting<T> {
+  readonly value: string | null;
+  readonly found: T | null;
+  /** With what words paihuo.py refuses to start. */
+  readonly said: string | null;
+}
+
+export interface HttpVectors {
+  readonly version: string;
+  readonly limits: {
+    readonly PORT: number;
+    readonly BODY_MAX: number;
+    readonly A2A_DROP_MAX: number;
+    readonly SOCKET_TIMEOUT_SEC: number;
+    readonly DROP_BODY_SEC: number;
+    readonly A2A_LAST_ANSWER_SEC: number;
+  };
+  readonly mcp_versions: readonly string[];
+  readonly too_large_for_a2a: string;
+  readonly targets: readonly {
+    readonly target: string;
+    readonly path: string;
+    readonly fields: readonly (readonly [string, readonly string[]])[];
+  }[];
+  readonly keys: readonly { readonly key: string; readonly header: string | null; readonly opens: boolean }[];
+  readonly pages: readonly { readonly origin: string | null; readonly host: string | null; readonly good: boolean }[];
+  readonly ports: readonly Setting<number>[];
+  readonly keep_days: readonly Setting<number>[];
+  readonly folders: readonly Setting<readonly string[]>[];
+  readonly numbers: readonly {
+    readonly raw: string;
+    readonly earlier: string | null;
+    readonly inbox: string | null;
+    readonly find: string | null;
+  }[];
+  readonly a2a: {
+    readonly acp: unknown;
+    readonly cli: unknown;
+    readonly paths: readonly { readonly path: string; readonly card: boolean; readonly call: boolean }[];
+  };
+}
+
+export const HTTP_VECTORS_FILE = join(import.meta.dirname, "http_vectors.json");
+export const httpVectors = JSON.parse(readFileSync(HTTP_VECTORS_FILE, "utf8")) as HttpVectors;
+
+/** An answer as it came, taken apart. */
+export interface Raw {
+  readonly status: number;
+  /** By their names in lower case. */
+  readonly headers: ReadonlyMap<string, string>;
+  readonly body: string;
+  /** Everything, with the head. */
+  readonly all: string;
+}
+
+export interface Way {
+  /** Whether the client says that nothing more comes. It still waits for the answer. */
+  readonly half?: boolean;
+  /** Milliseconds after which it gives up. */
+  readonly ms?: number;
+}
+
+/** Sends bytes to a port on this machine, and reads until the other side closes. */
+export function ask(port: number, bytes: string | Buffer, { half = false, ms = 20_000 }: Way = {}): Promise<Raw> {
+  return new Promise((resolve, reject) => {
+    const pieces: Buffer[] = [];
+    const socket = connect({ port, host: "127.0.0.1", allowHalfOpen: true });
+    const late = setTimeout(() => socket.destroy(new Error(`no end of the answer: ${Buffer.concat(pieces)}`)), ms);
+    let broken: Error | null = null;
+    socket.on("data", (piece) => pieces.push(piece));
+    socket.on("end", () => socket.end());
+    socket.on("error", (error) => (broken = error));
+    socket.on("close", () => {
+      clearTimeout(late);
+      const answer = takenApart(Buffer.concat(pieces).toString("utf8"));
+      if (broken !== null && answer.status === 0) reject(broken);
+      else resolve(answer);
+    });
+    socket.write(typeof bytes === "string" ? Buffer.from(bytes, "latin1") : bytes);
+    if (half) socket.end();
+  });
+}
+
+/** Status 0 if it is no answer. */
+export function takenApart(all: string): Raw {
+  const end = all.indexOf("\r\n\r\n");
+  const [first = "", ...lines] = all.slice(0, Math.max(0, end)).split("\r\n");
+  const headers = lines.map((line): [string, string] => {
+    const colon = line.indexOf(":");
+    return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
+  });
+  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(first)?.[1] ?? 0);
+  return { status, headers: new Map(headers), body: all.slice(end + 4), all };
+}
+
+export async function freePort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+export interface Program {
+  readonly pid: number;
+  /** Everything on stdout and stderr so far. */
+  said(): string;
+  /** Nobody reads that any more. */
+  deafen(): void;
+  kill(signal: NodeJS.Signals): void;
+  /** The exit code, or the name of the signal that has ended it. */
+  readonly over: Promise<number | string | null>;
+}
+
+const MAIN = join(import.meta.dirname, "../src/main.ts");
+export const ROOT = join(import.meta.dirname, "../..");
+const LISTENS = /^paihuo listening on http:\/\/127\.0\.0\.1:(\d+)$/m;
+
+export interface Start {
+  readonly folder: string;
+  readonly env?: Readonly<Record<string, string>>;
+  /** What comes after the name of the program; by default nothing, and `folder` is where it runs. */
+  readonly args?: readonly string[];
+  /** paihuo.py in the place of the new version. It looks for its files next to itself. */
+  readonly old?: boolean;
+}
+
+/** Starts paihuo in a process of its own, for a user who has nothing. The test ends it. */
+export function run(t: TestContext, { folder, env = {}, args = [], old = false }: Start): Program {
+  if (old) copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
+  const command = old ? [PYTHON, join(folder, "paihuo.py")] : [process.execPath, MAIN];
+  // Nothing of the user's own paihuo. The bridges would look for apps and browsers, and some
+  // versions of Node say on stderr that they can run TypeScript.
+  const none = { HOME: "/nonexistent/home", PAIHUO_EXPERIMENTAL: "0", NODE_NO_WARNINGS: "1" };
+  const all = { PATH: process.env["PATH"] ?? "", ...none, ...env };
+  const [name = "", ...words] = [...command, ...args];
+  const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
+  let said = "";
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding("utf8").on("data", (piece: string) => (said += piece));
+  }
+  const over = new Promise<number | string | null>((resolve, reject) => {
+    child.on("close", (code, signal) => resolve(code ?? signal));
+    child.on("error", reject);
+  });
+  t.after(async () => {
+    child.kill("SIGKILL");
+    await over;
+  });
+  const deafen = (): void => [child.stdout, child.stderr].forEach((stream) => stream.destroy());
+  return { pid: child.pid ?? 0, said: () => said, deafen, kill: (signal) => void child.kill(signal), over };
+}
+
+export interface Server extends Program {
+  readonly port: number;
+  readonly key: string;
+  /** A request with the key, unless `head` has another one. */
+  ask(method: string, target: string, body?: string, head?: string): Promise<Raw>;
+}
+
+/** The same, and waits until it listens. */
+export async function served(t: TestContext, start: Start): Promise<Server> {
+  const port = await freePort();
+  const program = run(t, { ...start, env: { PAIHUO_PORT: String(port), ...start.env } });
+  let code: number | string | null = null;
+  void program.over.then((end) => (code = end));
+  await until("the server listens", () => LISTENS.test(program.said()) || code !== null, 30_000);
+  if (code !== null) throw new Error(`it has ended with ${String(code)}: ${program.said()}`);
+  const key = readFileSync(join(start.folder, "api-key.txt"), "utf8").trim();
+  const asked: Server["ask"] = (method, target, body = "", head = `Authorization: Bearer ${key}\r\n`) => {
+    const bytes = Buffer.from(body).toString("latin1");
+    const length = `Content-Length: ${bytes.length}\r\n`;
+    return ask(port, `${method} ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n${head}${length}\r\n${bytes}`);
+  };
+  return { ...program, port, key, ask: asked };
+}

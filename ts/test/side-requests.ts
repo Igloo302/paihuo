@@ -1,0 +1,203 @@
+/** The questions that both versions are asked, as bytes: our own, and all that somebody may get wrong. */
+
+import { httpVectors } from "./http-help.ts";
+
+export interface Question {
+  readonly name: string;
+  readonly bytes: string;
+  /** Afterwards the client closes its half, and waits. */
+  readonly half?: boolean;
+}
+
+const LINE = "HTTP/1.1\r\n";
+const UNKNOWN = ["acp-", "acp-abcdef", "cli-none", "box/x", "none-of-ours", "x".repeat(5000)];
+const SID = '{"sid": "cli-none"}';
+const LISTS = ["/health", "/targets", "/sessions", "/pending"];
+/** Also without the key. */
+const PATHS = `/usage /tasks /tasks?pending=1 /earlier /earlier?limit=0 /inbox?limit=x /find /find?q=x&timeout=0 /find?q=%20
+  /find?q=x /none / /show /show?sid=%20 /show?sid=x&limit=-1 /show?sid=x&offset=x /show?sid=x&extract=all
+  /a2a/acp:none/ /.well-known/agent-card.json /mcp /mcp/`.split(/\s+/);
+/** For the routes that need a sid, for an unknown one, and for /mcp. */
+const BODIES = [
+  "", "{", "[]", "5", "null", '"x"', "{}", '{"sid": ""}', '{"sid": 5}', '{"sid": null}', SID, '{"sid": "acp-abcdef"}',
+  '{"sid": "none-of-ours"}', '{"sid": "\\ud83d"}', "\ufeff{}", '{"n": NaN}', "[".repeat(100_000),
+  `{"n": ${"9".repeat(4001)}}`,
+];
+
+/** All of them, in an order that both servers have to keep: some change something. */
+export function questions(key: string, sids: readonly string[]): Question[] {
+  const auth = `Authorization: Bearer ${key}\r\n`;
+  const lists = LISTS.map((path) => get(path, auth));
+  const shows = [...sids, ...UNKNOWN].flatMap((sid) => {
+    const path = `/show?sid=${encodeURIComponent(sid.toWellFormed())}`;
+    const pages = ["", "&limit=2&offset=1", "&limit=0", "&extract=result"].map((more) => get(path + more, auth));
+    return [...pages, post("/resume", JSON.stringify({ sid }), auth)];
+  });
+  const archives = [
+    ...sids.map((sid) => post("/archive", JSON.stringify({ sid }), auth)),
+    ...sids.slice(0, 5).map((sid) => post("/archive", JSON.stringify({ sid, more: 1 }), auth)),
+  ];
+  return [...lists, ...shows, ...odd(auth), ...heads(auth), ...bodies(auth), ...methods(auth), ...archives, ...lists];
+}
+
+function get(target: string, head: string): Question {
+  return { name: `GET ${target}`, bytes: `GET ${target} ${LINE}${head}\r\n` };
+}
+
+function post(target: string, body: string, head: string): Question {
+  const bytes = Buffer.from(body).toString("latin1");
+  const all = `POST ${target} ${LINE}${head}Content-Length: ${bytes.length}\r\n\r\n${bytes}`;
+  return { name: `POST ${target} ${body.slice(0, 60)}`, bytes: all };
+}
+
+function named(cases: Readonly<Record<string, string>>): Question[] {
+  return Object.entries(cases).map(([name, bytes]) => ({ name, bytes, half: true }));
+}
+
+/** Good HTTP with odd words in it. */
+function odd(auth: string): Question[] {
+  const keys = httpVectors.keys.map(({ header }) => header).filter((header) => header !== null);
+  const pages = httpVectors.pages.map(({ origin, host }) => {
+    return get("/mcp", auth + (origin === null ? "" : `Origin: ${origin}\r\n`) + (host === null ? "" : `Host: ${host}\r\n`));
+  });
+  const posts = ["/archive", "/resume", "/restart", "/none", "/mcp"].flatMap((path) => {
+    // A message to /mcp would get an answer in Python, and later here too.
+    const fitting = BODIES.filter((body) => path !== "/mcp" || !body.startsWith("{"));
+    return [...fitting.map((body) => post(path, body, auth)), post(path, "{}", "")];
+  });
+  return [
+    ...httpVectors.targets.map(({ target }) => get(target, auth)),
+    ...keys.map((header) => get("/pending", `Authorization: ${header}\r\n`)),
+    ...PATHS.flatMap((path) => [get(path, auth), get(path, "")]),
+    ...["/targets", "/sessions", "/show?sid=box/cli-1"].map((path) => get(path, `${auth}X-Paihuo-Hop: 1\r\n`)),
+    ...pages,
+    ...posts,
+  ];
+}
+
+/** First lines and headers that no program of today would write. */
+function heads(auth: string): Question[] {
+  const head = LINE + auth;
+  const many = (count: number): string => "A: b\r\n".repeat(count);
+  return named({
+    "no headers": `GET /health ${LINE}\r\n`,
+    "HTTP/1.0": "GET /health HTTP/1.0\r\n\r\n",
+    "HTTP/0.9": "GET /health\r\n\r\n",
+    "HTTP/1.2": "GET /health HTTP/1.2\r\n\r\n",
+    "HTTP/2.0": "GET /health HTTP/2.0\r\n\r\n",
+    "HTTP/3.0": "GET /health HTTP/3.0\r\n\r\n",
+    "HTTP/x": "GET /health HTTP/x\r\n\r\n",
+    "http/1.1": "GET /health http/1.1\r\n\r\n",
+    RTSP: `GET /sessions RTSP/1.0\r\n${auth}\r\n`,
+    "the start of HTTP/2": "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+    "the start of TLS": "\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03\r\n\r\n",
+    nonsense: "nonsense\r\n\r\n",
+    "three words, none of them HTTP": "a b c\r\n\r\n",
+    "only an end of a line": "\r\n\r\n",
+    "an end of a line first": "\r\nGET /health HTTP/1.1\r\n\r\n",
+    "line feeds only": "GET /health HTTP/1.1\n\n",
+    "more spaces": "GET  /health  HTTP/1.1\r\n\r\n",
+    tabs: "GET\t/health\tHTTP/1.1\r\n\r\n",
+    "a space in the path": `GET /he alth ${LINE}\r\n`,
+    "a path without a slash": `GET health ${head}\r\n`,
+    "a path that is a query": `GET ?x ${head}\r\n`,
+    "a control character in the path": `GET /he\x01alth ${head}\r\n`,
+    "a path that is not ASCII": `GET /\xe6\xb4\xbe ${head}\r\n`,
+    "a query that is not ASCII": `GET /show?sid=\xe6\xb4\xbe ${head}\r\n`,
+    "a control character in the query": `GET /show?sid=\x7f ${head}\r\n`,
+    "another scheme": `GET foo://x/health ${head}\r\n`,
+    "another scheme and a semicolon": `GET foo://x/health;y ${head}\r\n`,
+    "a scheme without a host": `GET x:/health ${head}\r\n`,
+    "a host that nobody can read": `GET http://[/health ${head}\r\n`,
+    "a very long path": `GET /${"x".repeat(65_600)} ${head}\r\n`,
+    "a long path": `GET /${"x".repeat(65_000)} ${head}\r\n`,
+    "the longest header": `GET /pending ${head}A: ${"x".repeat(65_531)}\r\n\r\n`,
+    "a header that is one byte too long": `GET /pending ${head}A: ${"x".repeat(65_532)}\r\n\r\n`,
+    "a header with a long name and a long value": `GET /pending ${head}${"a".repeat(60_000)}: ${"x".repeat(60_000)}\r\n\r\n`,
+    "a header that is far too long": `GET /pending ${head}A: ${"x".repeat(300_000)}\r\n\r\n`,
+    "99 headers": `GET /pending ${head}${many(98)}\r\n`,
+    "100 headers": `GET /pending ${head}${many(99)}\r\n`,
+    "a header without a colon": `GET /pending ${LINE}nonsense\r\n${auth}\r\n`,
+    "a header without a name": `GET /pending ${LINE}: x\r\n${auth}\r\n`,
+    "a space before the colon": `GET /pending ${LINE}${auth.replace(":", " :")}\r\n`,
+    "a header on two lines": `GET /pending ${LINE}${auth.replace("Bearer ", "Bearer\r\n ")}\r\n`,
+    "a zero byte in a header": `GET /pending ${head}A: \0\r\n\r\n`,
+    "a header that is not ASCII": `GET /pending ${head}A: \xe6\r\n\r\n`,
+    "a header in capitals": `GET /pending ${LINE}${auth.replace("Authorization", "AUTHORIZATION")}\r\n`,
+    "two keys, the first one right": `GET /pending ${head}Authorization: Bearer x\r\n\r\n`,
+    "two keys, the first one wrong": `GET /pending ${LINE}Authorization: Bearer x\r\n${auth}\r\n`,
+    "a space after an origin": `GET /mcp ${head}Origin: http://localhost \r\n\r\n`,
+    "two origins": `GET /mcp ${head}Origin: http://localhost\r\nOrigin: http://evil.example\r\n\r\n`,
+    "keep-alive": `GET /health ${LINE}Connection: keep-alive\r\n\r\nGET /health ${LINE}\r\n`,
+    "an upgrade": `GET /health ${LINE}Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n`,
+    "a request that is cut off in its first line": "GET /health HT",
+    "one that is cut off after it": `GET /health ${LINE}`,
+    "one that is cut off in its headers": `GET /health ${LINE}Host: x\r\n`,
+  });
+}
+
+/** Lengths and chunks that are not right, and sizes at the limit. */
+function bodies(auth: string): Question[] {
+  const [head, bare] = [`POST /archive ${LINE}${auth}`, `POST /archive ${LINE}`];
+  const chunked = `${head}Transfer-Encoding: chunked\r\n`;
+  const size = SID.length.toString(16);
+  const good = `${size}\r\n${SID}\r\n0\r\n\r\n`;
+  const [large, larger] = [1_000_000, 1_000_001];
+  const tooLarge = `Content-Length: ${larger}\r\n\r\n${SID.padEnd(larger)}`;
+  const twoChunks = `0a;x=y\r\n${SID.slice(0, 10)}\r\n${(SID.length - 10).toString(16).toUpperCase()}\r\n${SID.slice(10)}\r\n`;
+  return named({
+    "a body for GET": `GET /health ${LINE}Content-Length: 5\r\n\r\nhello`,
+    "a body that nobody has announced": `${head}\r\n${SID}`,
+    "a length of 0": `${head}Content-Length: 0\r\n\r\n${SID}`,
+    "a space after a length": `${head}Content-Length: ${SID.length} \r\n\r\n${SID}`,
+    "a length that is no number": `${head}Content-Length: x\r\n\r\n`,
+    "a length below 0": `${head}Content-Length: -1\r\n\r\n`,
+    "a length with a sign": `${head}Content-Length: +${SID.length}\r\n\r\n${SID}`,
+    "two lengths": `${head}Content-Length: ${SID.length}\r\nContent-Length: ${SID.length}\r\n\r\n${SID}`,
+    "a length that is too short": `${head}Content-Length: 5\r\n\r\n${SID}`,
+    "a length that is too long": `${head}Content-Length: 50\r\n\r\n${SID}`,
+    "a length that is too long for a wrong key": `${bare}Content-Length: 50\r\n\r\n${SID}`,
+    "the largest body": `${head}Content-Length: ${large}\r\n\r\n${SID.padEnd(large)}`,
+    "a body that is too large": `${head}${tooLarge}`,
+    "one that is cut off": `${head}Content-Length: 2000000\r\n\r\n${SID}`,
+    "one for /mcp that is cut off": `POST /mcp ${LINE}${auth}Content-Length: 2000000\r\n\r\n${SID}`,
+    "one for /mcp": `POST /mcp ${LINE}${auth}${tooLarge}`,
+    "one for /a2a": `POST /a2a/acp:ok/ ${LINE}${auth}${tooLarge}`,
+    "one for a target that is not there": `POST /a2a/acp:none/ ${LINE}${auth}${tooLarge}`,
+    "one with a wrong key": `${bare}${tooLarge}`,
+    chunks: `${chunked}\r\n${good}`,
+    "chunks with more in them": `${chunked}\r\n${twoChunks}0;z\r\nA: b\r\n\r\n`,
+    "chunks in capitals, after gzip": `${chunked.replace("chunked", "gzip, CHUNKED")}\r\n${good}`,
+    "chunks over HTTP/1.0": `${chunked.replace("HTTP/1.1", "HTTP/1.0")}\r\n${good}`,
+    "chunks and a length": `${chunked}Content-Length: 5\r\n\r\n${good}`,
+    "chunks, said twice": `${chunked}Transfer-Encoding: chunked\r\n\r\n${good}`,
+    "chunks after identity": `${head}Transfer-Encoding: identity\r\nTransfer-Encoding: chunked\r\n\r\n${good}`,
+    "chunks before gzip": `${chunked.replace("chunked", "chunked, gzip")}\r\n${good}`,
+    "a coding that ends like chunks": `${chunked.replace("chunked", "xchunked")}\r\n${good}`,
+    "identity and a length": `${head}Transfer-Encoding: identity\r\nContent-Length: ${SID.length}\r\n\r\n${SID}`,
+    "chunks without the last empty line": `${chunked}\r\n${good.slice(0, -2)}`,
+    "a chunk with a text in quotes": `${chunked}\r\n${size};a="q"\r\n${SID}\r\n0\r\n\r\n`,
+    "a chunk with quotes alone": `${chunked}\r\n${size};"q"\r\n${SID}\r\n0\r\n\r\n`,
+    "a chunk with a very long extension": `${chunked}\r\n${size};a=${"x".repeat(5000)}\r\n${SID}\r\n0\r\n\r\n`,
+    "a chunk with a bad size": `${chunked}\r\nxx\r\n${SID}\r\n0\r\n\r\n`,
+    "a chunk that is longer than it says": `${chunked}\r\n5\r\n${SID}\r\n0\r\n\r\n`,
+    "a chunk with a space after its size": `${chunked}\r\n${size} \r\n${SID}\r\n0\r\n\r\n`,
+    "chunks with line feeds only": `${chunked}\r\n${size}\n${SID}\n0\n\n`,
+    "chunks without an end": `${chunked}\r\n${size}\r\n${SID}\r\n`,
+    "too large in chunks": `${chunked}\r\n${larger.toString(16)}\r\n${SID.padEnd(larger)}\r\n0\r\n\r\n`,
+    "another coding": `${head}Transfer-Encoding: gzip\r\n\r\n${SID}`,
+    "a zero byte in a sid": `${head}Content-Length: 19\r\n\r\n{"sid": "x\\u0000y"}`,
+    "something to expect": `${head}Expect: tea\r\nContent-Length: ${SID.length}\r\n\r\n${SID}`,
+  });
+}
+
+function methods(auth: string): Question[] {
+  const odd = ["HEAD", "OPTIONS", "TRACE", "CONNECT", "TEA", "get", "PROPFIND"];
+  const known = ["PUT", "PATCH", "DELETE"].flatMap((method) =>
+    ["/health", "/mcp", "/mcp/", "/start", "/none"].flatMap((path) => [
+      { name: `${method} ${path}`, bytes: `${method} ${path} ${LINE}${auth}\r\n` },
+      { name: `${method} ${path} without a key`, bytes: `${method} ${path} ${LINE}\r\n` },
+    ]),
+  );
+  return [...odd.map((method) => ({ name: method, bytes: `${method} /health ${LINE}\r\n` })), ...known];
+}

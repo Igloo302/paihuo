@@ -1,8 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { Float, JsonError, asNumber, isJsonObject, parseJson, writeJson } from "../src/os/json.ts";
+import {
+  Float,
+  JsonError,
+  asNumber,
+  isJsonObject,
+  isTruthy,
+  parseJson,
+  parsePythonJson,
+  pythonStr,
+  writeJson,
+} from "../src/os/json.ts";
 import type { JsonValue } from "../src/os/json.ts";
+import { coreVectors } from "./core-help.ts";
 import { joined, like, vectors } from "./help.ts";
 
 /** The text again, or null if it is refused. */
@@ -109,4 +120,21 @@ test("large texts", () => {
   assert.throws(() => parseJson("9".repeat(2e7)), JsonError);
   assert.throws(() => parseJson(`"${"x".repeat(2e7)}`), JsonError);
   assert.ok(performance.now() - began < 20_000);
+});
+
+test("a value as a text and as a condition, as Python has them", () => {
+  for (const { json, str, true: isTrue } of coreVectors.strs) {
+    assert.equal(pythonStr(parseJson(json)), str, json);
+    assert.equal(isTruthy(parseJson(json)), isTrue, json);
+  }
+  assert.deepEqual([undefined, new Float(0), new Float(-0), 0n].map(isTruthy), [false, false, false, false]);
+});
+
+test("numbers that only Python writes count as nothing where they may come", () => {
+  const text = '{"a": NaN, "b": [Infinity, -Infinity], "c": 1e999, "d": -1e999, "e": 1.5, "f": -1}';
+  assert.equal(writeJson(parsePythonJson(text)), '{"a": null, "b": [null, null], "c": null, "d": null, "e": 1.5, "f": -1}');
+  assert.throws(() => parseJson(text), JsonError);
+  for (const bad of ["Nan", "-NaN", "NaN1", "Infinit", "- Infinity", "+Infinity", "[NaN"]) {
+    assert.throws(() => parsePythonJson(bad), JsonError, bad);
+  }
 });

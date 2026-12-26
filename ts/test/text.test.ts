@@ -41,8 +41,25 @@ describe("bytes of a log", () => {
   });
 });
 
+test("without the white space at the end only", () => {
+  for (const vector of vectors.texts) {
+    const given = `${joined(vector.parts).slice(0, 5000)}`;
+    assert.equal(text.strip(text.stripEnd(given)), text.strip(given), vector.name);
+    assert.equal(text.stripEnd(`x${given}`), `x${given}`.slice(0, text.stripEnd(`x${given}`).length));
+  }
+  const lines = ["\n\n", "\n x\n \n\n", "x", "x\u2028"].map((given) => text.stripEnd(given, "\n"));
+  assert.deepEqual(lines, ["", "\n x\n ", "x", "x\u2028"]);
+  assert.deepEqual([" a \u3000\x1c\n", " \t", "", "a\ufeff"].map((given) => text.stripEnd(given)), [" a", "", "", "a\ufeff"]);
+});
+
 test("the sids of this paihuo", () => {
   for (const { sid, local } of vectors.sids) assert.equal(text.isLocalSid(sid), local, JSON.stringify(sid));
+});
+
+test("a number is written in digits, and in no others than these ten", () => {
+  const good = ["0", "007", "9".repeat(4000)];
+  const bad = ["", " 1", "1 ", "1\n", "+1", "-1", "1.0", "1e3", "\u0663", "\u00b2", "9".repeat(4001)];
+  assert.deepEqual([...good, ...bad].filter(text.isDigits), good);
 });
 
 test("a long text does not take long", () => {
@@ -50,6 +67,7 @@ test("a long text does not take long", () => {
   const began = performance.now();
   for (const given of [" ".repeat(3e6) + "x" + " ".repeat(3e6), "\n".repeat(3e6), "\u2028 x".repeat(1e6)]) {
     text.strip(given);
+    text.stripEnd(`${given}x`, given[0]);
     text.oneLine(given);
     text.resultOf(given);
     text.firstCharacters(given, 6000);

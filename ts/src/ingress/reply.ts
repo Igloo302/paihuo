@@ -1,0 +1,63 @@
+/** What goes in and out of a route, whatever carries it. */
+
+import { JsonError, parsePythonJson, writeJson } from "../os/json.ts";
+import type { JsonValue, Writable } from "../os/json.ts";
+import { strictText } from "../os/text.ts";
+
+/** Of a body, in bytes. */
+export const BODY_MAX = 1_000_000;
+
+export interface Request {
+  readonly method: string;
+  /** What it asks for, as it came. For its parts see splitTarget(). */
+  readonly target: string;
+  /** Aborted as soon as nobody waits for the answer any more. */
+  readonly gone: AbortSignal;
+  /** The first header with this name. Null if there is none. */
+  header(name: string): string | null;
+  /**
+   * The whole body, to be asked for once; null if it is too large, or was announced so. Of one
+   * that is cut off it is what has come, and nothing if it came in chunks: then there is no telling
+   * what is missing. An error if the client takes too long; let it through.
+   */
+  body(): Promise<Buffer | null>;
+}
+
+export interface Reply {
+  readonly status: number;
+  /** Next to those that every answer has. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** JSON as text, or null for an answer without a body. */
+  readonly text: string | null;
+}
+
+export type Handler = (request: Request) => Promise<Reply>;
+
+export function reply(status: number, body: Writable, headers: Reply["headers"] = {}): Reply {
+  return { status, headers, text: writeJson(body) };
+}
+
+export function refuse(status: number, error: string, headers: Reply["headers"] = {}): Reply {
+  return reply(status, { error }, headers);
+}
+
+/** For a request that belongs to no message of JSON-RPC, or to none that could be read. */
+export function refuseCall(status: number, code: number, message: string): Reply {
+  return reply(status, { jsonrpc: "2.0", id: null, error: { code, message } });
+}
+
+/** The value in a body, or undefined if that is no JSON in UTF-8. */
+export function jsonIn(raw: Buffer): JsonValue | undefined {
+  const text = strictText(raw);
+  try {
+    return text === null ? undefined : parsePythonJson(text);
+  } catch (error) {
+    if (error instanceof JsonError) return undefined;
+    throw error;
+  }
+}
+
+/** Until the step comes that brings it. */
+export function notYet(what: string): Reply {
+  return refuse(501, `${what} is not in the TypeScript version of paihuo yet`);
+}

@@ -22,7 +22,8 @@ export const LOG_MAX = 2_000_000;
 const LOG_FULL = "\n[truncated at 2MB]\n";
 const TAIL_MAX = 262_144;
 const PIECE = 262_144;
-const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_TRUNC, O_WRONLY } = constants;
+const LINE_ENDS = [0x0a, 0x0d];
+const { O_APPEND, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY } = constants;
 
 /** What is in the place of a file is a folder, a pipe or a device. */
 export class NotAFileError extends Error {
@@ -185,6 +186,34 @@ export class LimitedLog {
       closeSync(fd);
     }
   }
+}
+
+/**
+ * Gives a text file, which may be new, a last line, in the place of the line ends that are there.
+ * Not with replaceFile(): after a crash its copy could stay, with all that an agent has said, and
+ * nothing would ever delete it.
+ */
+export async function addLastLine(path: string, line: string): Promise<void> {
+  const file = await open(path, O_RDWR | O_CREAT | O_NONBLOCK, OWNER_ONLY);
+  try {
+    const found = await file.stat();
+    if (!found.isFile()) throw new NotAFileError(path);
+    const end = await textEnd(file, found.size);
+    const { bytesWritten } = await file.write(`${end === 0 ? "" : "\n"}${line}\n`, end);
+    await file.truncate(end + bytesWritten);
+  } finally {
+    await file.close();
+  }
+}
+
+/** Where the line ends at the end of a file begin. */
+async function textEnd(file: FileHandle, size: number): Promise<number> {
+  for (let end = size; end > 0; end = Math.max(0, end - PIECE)) {
+    const start = Math.max(0, end - PIECE);
+    const last = (await bytesFrom(file, start, end - start)).findLastIndex((byte) => !LINE_ENDS.includes(byte));
+    if (last >= 0) return start + last + 1;
+  }
+  return 0;
 }
 
 export interface Piece {

@@ -18,7 +18,7 @@ from tests.test_installer import _isolated_env
 
 TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
-VECTORS = os.path.join(TESTS, "vectors")
+VECTORS = ("vectors", "core_vectors", "http_vectors")  # Each is a script that prints what is in the file next to it.
 LIMIT = 240  # Seconds for one file. The slowest takes half a minute.
 TEST_LIMIT = 100  # For one test. The slowest takes five seconds.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
@@ -90,7 +90,7 @@ class NodeTest(unittest.TestCase):
         env["PYTHON"] = sys.executable
 
         files = sorted(glob.glob(os.path.join(glob.escape(TESTS), "*.test.ts")))
-        self.assertGreaterEqual(len(files), 10)
+        self.assertGreaterEqual(len(files), 20)
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             for path, said in zip(files, pool.map(lambda path: run_file(node, path, env), files)):
                 with self.subTest(os.path.basename(path)):
@@ -165,18 +165,21 @@ class NodeTest(unittest.TestCase):
 class VectorsTest(unittest.TestCase):
     def test_the_vectors_are_those_of_this_paihuo(self):
         """Else the two versions would go different ways, and nobody would notice."""
-        script = VECTORS + ".py"
-        done = subprocess.run([sys.executable, script], capture_output=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
-        with open(VECTORS + ".json", "rb") as fh:
-            same = fh.read() == done.stdout
-        # Not assertEqual(): that would print two times 100 KB.
-        self.assertTrue(
-            same,
-            "paihuo.py gives other results than ts/test/vectors.json has. Write it again with "
-            "`python3 ts/test/vectors.py > ts/test/vectors.json` and run the tests in ts/: "
-            "the TypeScript version may need the same change.",
-        )
+        for name in VECTORS:
+            with self.subTest(name):
+                path = os.path.join(TESTS, name)
+                script = [sys.executable, path + ".py"]
+                done = subprocess.run(script, capture_output=True, timeout=120)
+                self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+                with open(path + ".json", "rb") as fh:
+                    same = fh.read() == done.stdout
+                # Not assertEqual(): that would print two times 200 KB.
+                self.assertTrue(
+                    same,
+                    "paihuo.py gives other results than ts/test/%s.json has. Write it again with "
+                    "`python3 ts/test/%s.py > ts/test/%s.json` and run the tests in ts/: "
+                    "the TypeScript version may need the same change." % (name, name, name),
+                )
 
 
 class InstallerTest(unittest.TestCase):

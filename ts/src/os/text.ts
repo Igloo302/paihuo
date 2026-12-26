@@ -13,6 +13,7 @@ const LINE_END = /\r\n|[\n-\r\x1c-\x1e\x85\u2028\u2029]/;
 // Not \s: that has U+FEFF, and lacks U+0085 and U+001C to U+001F.
 const SPACES = /[\t-\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/;
 const LOCAL_SID = /^(?:acp|cli|a2a|grokbot|gemini|doubao)-[0-9a-z-]+$/;
+const DIGITS = /^[0-9]{1,4000}$/;
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function isSpace(char: string | undefined): boolean {
@@ -28,10 +29,15 @@ export function splitLines(text: string): string[] {
 /** Without the white space around it. Not trim(), and no pattern: one may take minutes. */
 export function strip(text: string): string {
   let start = 0;
+  while (start < text.length && isSpace(text[start])) start += 1;
+  return stripEnd(text.slice(start));
+}
+
+/** Without the white space at its end, or without one character that is there again and again. */
+export function stripEnd(text: string, char?: string): string {
   let end = text.length;
-  while (start < end && isSpace(text[start])) start += 1;
-  while (end > start && isSpace(text[end - 1])) end -= 1;
-  return text.slice(start, end);
+  while (end > 0 && (char === undefined ? isSpace(text[end - 1]) : text[end - 1] === char)) end -= 1;
+  return text.slice(0, end);
 }
 
 /** The words of a text with one space between them, whatever was there before. */
@@ -99,6 +105,14 @@ export function strictText(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a text is a whole number, 0 or larger. Number() takes "", " 1" and "1e3" too. Of a very
+ * long one it makes Infinity, which is as good as the number itself wherever there is a limit.
+ */
+export function isDigits(text: string): boolean {
+  return DIGITS.test(text);
 }
 
 /** Whether a sid looks like one that paihuo made. It becomes the name of a file. */

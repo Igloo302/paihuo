@@ -1,0 +1,72 @@
+/**
+ * Starts paihuo in a folder: `node main.ts [folder]`, by default the one it is called in.
+ *
+ * What it says on stderr has the words of the Python version, because the `paihuo` command looks
+ * for them in stderr.log to explain a start that has failed.
+ */
+
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+
+import { Core } from "./core/core.ts";
+import { Key, readOrCreateKey, withoutKey } from "./ingress/admit.ts";
+import { routes } from "./ingress/http.ts";
+import { HOST, listen } from "./ingress/listen.ts";
+import { StartError, UnsupportedSystemError, describeError, errorCode } from "./os/errors.ts";
+import { LockError, lockFolder } from "./os/lock.ts";
+import { readSettings } from "./settings.ts";
+
+const USAGE = "usage: node main.ts [folder]";
+const WRONG_USAGE = 2;
+const SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
+
+/** Never fails: nobody may read stderr any more, or its disk may be full. paihuo goes on. */
+function say(line: string): void {
+  try {
+    process.stderr.write(`${line}\n`);
+  } catch {
+    // There is nobody left to tell.
+  }
+}
+
+async function start(folder: string): Promise<void> {
+  const { port, keepDays } = readSettings(process.env, homedir());
+  await lockFolder(folder); // Until the end of the process. Nothing is changed before.
+  const key = await readOrCreateKey(folder, say);
+  const hide = withoutKey(key);
+  const sayWithoutKey = (line: string): void => say(hide(line));
+  const core = await Core.prepare({ folder, keepDays, say: sayWithoutKey });
+  const server = await listen(port, routes(core, new Key(key)), sayWithoutKey);
+  const end = async (): Promise<void> => {
+    core.giveUp();
+    await server.end();
+    await core.end();
+    process.exit(0);
+  };
+  let ending: Promise<void> | null = null;
+  for (const signal of SIGNALS) process.on(signal, () => (ending ??= end()));
+  await core.begin();
+  if (ending === null) say(`paihuo listening on http://${HOST}:${server.port}`);
+}
+
+/** Why it does not start. Of a mistake of ours it says where. */
+function reasonOf(error: unknown): string {
+  const isKnown = [StartError, LockError, UnsupportedSystemError].some((kind) => error instanceof kind);
+  if (isKnown && error instanceof Error) return error.message;
+  const isOurs = error instanceof Error && errorCode(error) === "";
+  return `paihuo cannot start: ${isOurs ? error.stack : describeError(error)}`;
+}
+
+process.stderr.on("error", () => undefined);
+const [folder = ".", ...others] = process.argv.slice(2);
+if (others.length > 0 || folder === "" || folder.startsWith("-")) {
+  // A mistake in typing must not start a server, and so make a new folder of paihuo.
+  say(USAGE);
+  process.exit(WRONG_USAGE);
+}
+try {
+  await start(resolve(folder));
+} catch (error) {
+  say(reasonOf(error));
+  process.exit(1);
+}
