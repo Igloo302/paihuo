@@ -146,7 +146,19 @@ def runs_typescript(version):
     return (22, 18) <= version < (23,) or version >= (23, 6)
 
 
-def find_node(oldest=sys.version_info < (3, 10)):
+OLD_PYTHON = sys.version_info < (3, 10)
+SHARED = "the other job for macOS runs them: all of them would take longer than a job may"
+
+
+def runs_here(with_old_python, platform=sys.platform, in_ci=bool(os.environ.get("CI")), old_python=OLD_PYTHON):
+    """Whether this job runs a long class. The Macs of GitHub are slow, so its two jobs there share them.
+
+    Everywhere else, also in both jobs for Linux, all of them run.
+    """
+    return platform != "darwin" or not in_ci or with_old_python == old_python
+
+
+def find_node(oldest=OLD_PYTHON):
     """(path, version) of a Node that can run the tests, or (None, why there is none).
 
     The runners of GitHub have several, and not always a new one on the PATH. The
@@ -195,6 +207,16 @@ sys.stderr.write("paihuo listening on http://127.0.0.1:%s\\n" % os.environ["PAIH
 sys.stderr.flush()
 signal.pause()
 """
+
+
+class ShareTest(unittest.TestCase):
+    def test_each_long_class_runs_in_one_job_for_macos_and_everywhere_else(self):
+        for kind in (True, False):
+            jobs = [runs_here(kind, "darwin", True, old) for old in (True, False)]
+            self.assertEqual(sorted(jobs), [False, True])
+            for old in (True, False):
+                self.assertTrue(runs_here(kind, "linux", True, old))
+                self.assertTrue(runs_here(kind, "darwin", False, old))
 
 
 class OutsideTest(unittest.TestCase):
@@ -249,11 +271,13 @@ class NodeCase(unittest.TestCase):
 
 # This class and the next four take a minute or two each. They are five so that they run side by side:
 # tests/side_by_side.py has a time limit for each class.
+@unittest.skipUnless(runs_here(with_old_python=True), SHARED)
 class BothNodeTest(NodeCase):
     def test_the_tests_with_both_versions(self):
         self.assertEqual(self.run_files(lambda name: name in WITH_BOTH), len(WITH_BOTH))
 
 
+@unittest.skipUnless(runs_here(with_old_python=True), SHARED)
 class ServerNodeTest(NodeCase):
     def test_the_tests_with_whole_servers(self):
         self.assertEqual(self.run_files(lambda name: name in WITH_SERVERS), len(WITH_SERVERS))
@@ -329,6 +353,7 @@ class NodeTest(NodeCase):
             self.assertFalse(runs_typescript(version), version)
 
 
+@unittest.skipUnless(runs_here(with_old_python=False), SHARED)
 class ReferenceTest(unittest.TestCase):
     def test_the_tests_of_the_python_version(self):
         """Those that need nothing but the server, against this one. A skipped one would prove nothing."""
@@ -350,6 +375,7 @@ class ReferenceTest(unittest.TestCase):
                     self.assertRegex(said, r"Ran %d tests? in \S+\n\nOK\n$" % count)
 
 
+@unittest.skipUnless(runs_here(with_old_python=False), SHARED)
 class LifecycleTest(unittest.TestCase):
     def test_the_lifecycle_checks(self):
         """As tests/conformance/lifecycle --copy ts node ts/src/main.ts."""
