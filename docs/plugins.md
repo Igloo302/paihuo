@@ -70,6 +70,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 
 - 一条消息占一行，UTF-8，以换行结尾，中间不能有换行。写完立即 flush，否则 paihuo 收不到。
 - stdout 只放消息。不是 JSON 对象的行会被跳过。给人看的内容写到 stderr。
+- 直接使用已经打开的 stdin、stdout 和 stderr，不要按路径打开 `/dev/stdin`、`/dev/stdout` 或 `/dev/stderr`：它们可能是 socket，这样在 Linux 上打不开。shell 脚本里写 `>&2`，不要写 `> /dev/stderr`。
 - 带 `id` 的是请求，必须回答，回答里的 `id` 照抄。不带 `id` 的是通知，不要回答。
 
 下面是和示例的一次完整会话，任务是 `{"target": "echo:plain", "model": "big", "text": "Hello"}`。`→` 是 paihuo 发给插件的，`←` 是插件发给 paihuo 的。
@@ -309,6 +310,7 @@ The rules:
 
 - One message is one line of UTF-8 that ends with a newline and has none inside. Flush after every message, or paihuo does not get it.
 - Only messages go to stdout. A line that is not a JSON object is skipped. Write what is meant for people to stderr.
+- Use stdin, stdout and stderr as they are open already. Do not open `/dev/stdin`, `/dev/stdout` or `/dev/stderr` by path: they may be sockets, and then that fails on Linux. In a shell script, write `>&2` and not `> /dev/stderr`.
 - A message with an `id` is a request. It must be answered, with the same `id`. One without an `id` is a notification: do not answer it.
 
 Here is a complete session with the example, for the task `{"target": "echo:plain", "model": "big", "text": "Hello"}`. `→` goes from paihuo to the plugin, `←` from the plugin to paihuo.
