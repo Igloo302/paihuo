@@ -73,6 +73,8 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | 实验性 | `gemini:web` | 本机 Chrome CDP (`9222`) | 操作 Gemini 网页版，最多 1 路并发（含 `gemini_web_images.py`） |
 | 实验性 | `doubao:desktop` | 本机回环 CDP (`9334`) | 连接豆包工作/桌面端，单轮一问一答 |
 
+示例配置里的 CLI 有 `cli:claude`、`cli:codex`、`cli:codebuddy`、`cli:dsh`、`cli:grok` 和 `cli:opencode`。其中 `cli:codebuddy`（腾讯 CodeBuddy Code，npm 包 `@tencent-ai/codebuddy-code`）照官方手册写成，只读，还没有用真实的程序试过，见 [README.md](README.md) 的「CodeBuddy Code」。
+
 `/targets` 每条记录都带 `"tier": "standard"` 或 `"tier": "experimental"`。可以用 `PAIHUO_EXPERIMENTAL` 控制实验性目标（默认开启；设为 `0`/`off` 全部关闭，或填子集如 `gemini`）。
 
 对外只有一个网址的服务，例如飞书 Aily、Dify、Coze、n8n、Make，或公司自己写的机器人，用插件 [`examples/webhook`](examples/webhook/README.md) 派活给它们，目标写成 `webhook:<名字>`。
