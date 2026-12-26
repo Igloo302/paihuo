@@ -12,6 +12,7 @@ import * as tls from "node:tls";
 import { CONNECT_MS, HttpError, NODE_NEEDS, ask, oncePerName } from "../src/os/http-client.ts";
 import type { Question } from "../src/os/http-client.ts";
 import { PYTHON, folder, helper, until, vectors } from "./help.ts";
+import { freePort } from "./http-help.ts";
 
 const ROOT = join(import.meta.dirname, "../..");
 const HALF = "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\nab";
@@ -292,15 +293,6 @@ try:
 except mod.RemoteError as exc:
     print("%s: %s" % (exc.how, exc))
 `;
-
-  /** A port on which nobody listens. */
-  async function freePort(): Promise<number> {
-    const server = net.createServer();
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    await new Promise((resolve) => server.close(resolve));
-    return port;
-  }
 
   test("in the same cases and with the same words as paihuo.py", async (t) => {
     const place = folder(t);

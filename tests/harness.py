@@ -4,6 +4,7 @@ import http.client
 import importlib.util
 import json
 import os
+import random
 import shutil
 import socket
 import sys
@@ -140,9 +141,14 @@ def load_module(path):
 
 
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """The system gives none of these to a connection in the meantime."""
+    while True:
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", random.SystemRandom().randrange(20000, 32000)))
+            except OSError:
+                continue
+            return sock.getsockname()[1]
 
 
 def is_running(pid):

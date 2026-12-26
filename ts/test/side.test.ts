@@ -82,9 +82,19 @@ function pageStatus({ status, headers, body, all }: Raw): number | null {
   return found === null ? null : Number(found[1]);
 }
 
+/** Whether a server that has broken a connection still runs, and what it has said last. */
+async function stateOf({ over, said }: Server): Promise<string> {
+  const runs = new Promise<string>((resolve) => setTimeout(() => resolve("still runs"), 500));
+  const state = await Promise.race([over.then((end) => `has ended with ${end}`), runs]);
+  return `${state}: ${said().slice(-600)}`;
+}
+
 /** What is wrong with the answers to one question; null if nothing is. */
 async function compare(python: Server, here: Server, { name, bytes, half = false }: Question): Promise<string | null> {
-  const [theirs, ours] = await Promise.all([ask(python.port, bytes, { half }), ask(here.port, bytes, { half })]);
+  const answer = (server: Server): Promise<Raw | Error> => ask(server.port, bytes, { half }).catch((error: Error) => error);
+  const [theirs, ours] = await Promise.all([answer(python), answer(here)]);
+  if (theirs instanceof Error) return `${name}: ${theirs.message} from Python, which ${await stateOf(python)}`;
+  if (ours instanceof Error) return `${name}: ${ours.message} from here, which ${await stateOf(here)}`;
   const known = DIFFERENT[name];
   const status = pageStatus(theirs) ?? theirs.status;
   if (known !== undefined && (known[2] !== NO_HTTP || status !== ours.status)) {

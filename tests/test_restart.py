@@ -191,7 +191,11 @@ class RestartTest(unittest.TestCase):
         proc = self.boot()
         # Neither of them ends by itself when paihuo goes away.
         sids = [self.start("acp:deaf"), self.start("cli:sleep")]
+        deadline = time.monotonic() + 15
         agents = self.children(proc.pid)
+        while len(agents) < 2 and time.monotonic() < deadline:  # /start answers before they run.
+            time.sleep(0.05)
+            agents = self.children(proc.pid)
         self.assertEqual(len(agents), 2)
         self.assertEqual(self.end(proc, signum), 0)
         for pid in agents:

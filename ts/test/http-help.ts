@@ -1,9 +1,9 @@
 /** What the tests of ingress/ need: its vectors, raw requests, and a server in a process of its own. */
 
 import { spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { copyFileSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -135,12 +135,18 @@ export function takenApart(all: string): Raw {
   return { status, headers: new Map(headers), body: all.slice(end + 4), all };
 }
 
+/** A port on which nobody listens. The system gives none of these to a connection in the meantime. */
 export async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  await new Promise((resolve) => server.close(resolve));
-  return port;
+  for (;;) {
+    const port = randomInt(20_000, 32_000);
+    const server = createServer();
+    const isFree = await new Promise<boolean>((resolve) => {
+      server.on("error", () => resolve(false)).listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (!isFree) continue;
+    await new Promise((resolve) => server.close(resolve));
+    return port;
+  }
 }
 
 export interface Program {
