@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { StartError } from "../src/os/errors.ts";
+import { readSettings } from "../src/settings.ts";
+import { VERSION } from "../src/version.ts";
+import { folder } from "./help.ts";
+import { httpVectors } from "./http-help.ts";
+
+/** What a variable stands for, or the words with which paihuo refuses to start. */
+function read(name: string, value: string | null, what: "port" | "keepDays" | "folders", home = "/nonexistent") {
+  try {
+    return { found: readSettings(value === null ? {} : { [name]: value }, home)[what], said: null };
+  } catch (error) {
+    if (!(error instanceof StartError)) throw error;
+    return { found: null, said: error.message };
+  }
+}
+
+test("the port and the days are those of the Python version, and so is every refusal", () => {
+  for (const { value, found, said } of httpVectors.ports) {
+    assert.deepEqual(read("PAIHUO_PORT", value, "port"), { found, said });
+  }
+  for (const { value, found, said } of httpVectors.keep_days) {
+    assert.deepEqual(read("PAIHUO_KEEP_DAYS", value, "keepDays"), { found, said });
+  }
+});
+
+test("folders in which tasks may run", (t) => {
+  const home = folder(t);
+  for (const name of ["work", "wo rk"]) mkdirSync(join(home, name));
+  symlinkSync("work", join(home, "link"));
+  writeFileSync(join(home, "file"), "");
+  for (const { value, found, said } of httpVectors.folders) {
+    const result = read("PAIHUO_FOLDERS", value?.replaceAll("{home}", home) ?? null, "folders", home);
+    const here = (text: string): string => text.replaceAll("{home}", home);
+    assert.deepEqual(result, { found: found?.map(here) ?? null, said: said === null ? null : here(said) }, String(value));
+  }
+});
+
+test("of several mistakes the first is the one that Python names", () => {
+  const env = { PAIHUO_PORT: "x", PAIHUO_KEEP_DAYS: "y", PAIHUO_FOLDERS: "z" };
+  assert.throws(() => readSettings(env, "/"), { message: /^PAIHUO_KEEP_DAYS / });
+  assert.throws(() => readSettings({ ...env, PAIHUO_KEEP_DAYS: "1" }, "/"), { message: /^PAIHUO_PORT / });
+  assert.throws(() => readSettings({ PAIHUO_FOLDERS: "z" }, "/"), { message: /^PAIHUO_FOLDERS / });
+});
+
+test("there is one version", () => {
+  const own = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8")) as { version: string };
+  assert.deepEqual([VERSION, own.version], [httpVectors.version, httpVectors.version]);
+});

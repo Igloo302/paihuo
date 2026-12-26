@@ -1,0 +1,31 @@
+/**
+ * The border between what is done and how a request gets in.
+ *
+ * HTTP, MCP and A2A make a Caller of what they know about who asks, call the same methods of the
+ * Core, and put its Answer into their own form. So they cannot drift apart.
+ */
+
+import type { Writable } from "../os/json.ts";
+
+/** Who asks. Nobody behind this border ever sees what it was made from. */
+export interface Caller {
+  /** Another paihuo asks. It gets only what is on this machine, and nothing is passed on. */
+  readonly hop: boolean;
+  /** An agent in the cloud must not get everything, only its own inbox or one file. */
+  readonly may: "all" | { readonly inbox: string } | { readonly artifact: string };
+  /** The name that a proxy we trust has given, if there is one. */
+  readonly name?: string;
+  /** Aborted as soon as nobody waits for the answer any more. */
+  readonly gone: AbortSignal;
+}
+
+/** The status is one of SPEC.md, section 7, also where the answer does not go out over HTTP. */
+export interface Answer {
+  readonly status: number;
+  readonly body: Body;
+}
+export type Body = { readonly [name: string]: Writable | undefined };
+
+export function refusal(status: number, error: string): Answer {
+  return { status, body: { error } };
+}

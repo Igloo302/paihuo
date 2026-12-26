@@ -289,6 +289,38 @@ test("nothing is written into a pipe, and it does not keep us waiting", async (t
   assert.equal(writes(), refused);
 });
 
+describe("a last line", () => {
+  test("takes the place of the line ends that are there", async (t) => {
+    const path = join(folder(t), "log");
+    for (const [before, after] of [
+      [null, "end\n"],
+      ["", "end\n"],
+      ["\n\r\n", "end\n"],
+      ["one", "one\nend\n"],
+      ["one\r\ntwo\r\n\r\n", "one\r\ntwo\nend\n"],
+      [" \n", " \nend\n"],
+      [`\u6d3e${"\n".repeat(600_000)}`, "\u6d3e\nend\n"], // More than is read at once.
+      ["\n".repeat(600_000), "end\n"],
+      [`${"x\n".repeat(400_000)}y`, `${"x\n".repeat(400_000)}y\nend\n`],
+    ] as const) {
+      fs.rmSync(path, { force: true });
+      if (before !== null) fs.writeFileSync(path, before);
+      await files.addLastLine(path, "end");
+      assert.ok(fs.readFileSync(path, "utf8") === after, JSON.stringify(before?.slice(0, 20)));
+    }
+    fs.rmSync(path);
+    await files.addLastLine(path, "\u6d3e");
+    assert.deepEqual([fs.readFileSync(path, "utf8"), fs.statSync(path).mode & 0o777], ["\u6d3e\n", 0o600]);
+  });
+
+  test("goes into no pipe and no folder", async (t) => {
+    const place = folder(t);
+    spawnSync("mkfifo", [join(place, "pipe")]);
+    await assert.rejects(files.addLastLine(join(place, "pipe"), "end"), { name: "NotAFileError" });
+    await assert.rejects(files.addLastLine(place, "end"), { code: "EISDIR" });
+  });
+});
+
 describe("reading", () => {
   test("with a limit, and never half a character", async (t) => {
     const path = join(folder(t), "x.md");

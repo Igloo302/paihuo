@@ -79,6 +79,11 @@ function pathOf(error: unknown): string | null {
   return error instanceof Object && "path" in error && typeof error.path === "string" ? error.path : null;
 }
 
+/** Why paihuo does not start, in one line for the one who has started it. */
+export class StartError extends Error {
+  override readonly name = "StartError";
+}
+
 /** The Mac and Linux part of paihuo does not even begin elsewhere. */
 export class UnsupportedSystemError extends Error {
   override readonly name = "UnsupportedSystemError";

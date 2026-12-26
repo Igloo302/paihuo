@@ -847,7 +847,10 @@ class ConformanceCase(PluginCase):
         for number, (name, rule) in enumerate(rules):
             with self.subTest(check=name, number=number):
                 proxy.rule = rule
-                code, states, came = self.report(*options, url=proxy.url)
+                for _ in range(3):
+                    code, states, came = self.report(*options, url=proxy.url)
+                    if states.get(name) != "skip":
+                        break  # Else the server was busy, which says nothing about the check.
                 failed = {key: came[key] for key in states if states[key] == "FAIL"}
                 self.assertEqual((code, list(failed)), (1, [name]), failed)
 

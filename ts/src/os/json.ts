@@ -7,11 +7,15 @@
  * a bigint, and what is no integer is a Float.
  */
 
+import { pythonRepr } from "./text.ts";
+
 /** Of one number, as in paihuo.py: a longer one is an attack or a mistake. */
 const DIGITS_MAX = 4000;
 const DEPTH_MAX = 500;
 const NUMBER = /^-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/;
 const WORDS = { t: ["true", true], f: ["false", false], n: ["null", null] } as const;
+/** Python writes and reads them, but they are no JSON. */
+const PYTHON_WORDS = ["NaN", "Infinity", "-Infinity"];
 
 /**
  * A number that was written with a point or an exponent. paihuo.py refuses it where it needs an
@@ -45,25 +49,57 @@ export function isJsonObject(value: JsonValue | undefined): value is JsonObject 
   return value instanceof Map;
 }
 
+export function isJsonList(value: JsonValue | undefined): value is readonly JsonValue[] {
+  return Array.isArray(value);
+}
+
 /** Any number as one of JavaScript, a long integer rounded. Null for everything else. */
 export function asNumber(value: JsonValue | undefined): number | null {
   if (value instanceof Float) return value.value;
   return typeof value === "number" || typeof value === "bigint" ? Number(value) : null;
 }
 
+/** What `if value:` asks in Python: 0 and what is empty are false. */
+export function isTruthy(value: JsonValue | undefined): boolean {
+  if (value instanceof Map) return value.size > 0;
+  if (isJsonList(value)) return value.length > 0;
+  return Boolean(value instanceof Float ? value.value : value);
+}
+
+/** What str(value) is in Python. A field that should be a text may be anything in an odd entry. */
+export function pythonStr(value: JsonValue): string {
+  if (typeof value === "string") return value;
+  if (value === null) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  const within = (item: JsonValue): string => (typeof item === "string" ? pythonRepr(item) : pythonStr(item));
+  if (isJsonList(value)) return `[${value.map(within).join(", ")}]`;
+  if (value instanceof Map) return `{${[...value].map(([key, item]) => `${within(key)}: ${within(item)}`).join(", ")}}`;
+  return writeJson(value);
+}
+
 /** The value in a text. JsonError if there is none, or if other programs could not read it. */
 export function parseJson(text: string, depthMax = DEPTH_MAX): JsonValue {
-  return new Parser(text, depthMax).whole();
+  return new Parser(text, depthMax, false).whole();
+}
+
+/**
+ * The same for a text that a Python program may have written. NaN, and a number that is too large,
+ * become null: nothing else than Python could read them in an answer.
+ */
+export function parsePythonJson(text: string): JsonValue {
+  return new Parser(text, DEPTH_MAX, true).whole();
 }
 
 class Parser {
   readonly #text: string;
   readonly #depthMax: number;
+  readonly #ofPython: boolean;
   #at = 0;
 
-  constructor(text: string, depthMax: number) {
+  constructor(text: string, depthMax: number, ofPython: boolean) {
     this.#text = text;
     this.#depthMax = depthMax;
+    this.#ofPython = ofPython;
   }
 
   whole(): JsonValue {
@@ -151,8 +187,13 @@ class Parser {
     }
   }
 
-  #number(): number | bigint | Float {
+  #number(): number | bigint | Float | null {
     const start = this.#at;
+    const word = this.#ofPython && PYTHON_WORDS.find((one) => this.#text.startsWith(one, start));
+    if (word) {
+      this.#at += word.length;
+      return null;
+    }
     let end = start;
     while ("+-.0123456789Ee".includes(this.#text[end] || " ")) end += 1;
     const digits = this.#text.slice(start, end);
@@ -161,8 +202,10 @@ class Parser {
     const isInteger = match[1] === undefined && match[2] === undefined;
     if (isInteger && digits.length > DIGITS_MAX) throw this.#error("a number is too long");
     const number = Number(digits);
-    if (!isInteger && !Number.isFinite(number)) throw this.#error("a number is too large");
+    const isTooLarge = !isInteger && !Number.isFinite(number);
+    if (isTooLarge && !this.#ofPython) throw this.#error("a number is too large");
     this.#at = end;
+    if (isTooLarge) return null;
     if (!isInteger) return new Float(number);
     if (!Number.isSafeInteger(number)) return BigInt(digits);
     return number === 0 ? 0 : number; // Python has no -0 among its integers.
