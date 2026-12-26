@@ -29,7 +29,8 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from tests.conformance import client, command
+from tests.conformance import client, command  # First: this gives the checks their order.
+from tests.conformance.batches import is_summary
 from tests.conformance.client import CHECKS, TEXT
 from tests.conformance.lifecycle import checks as lifecycle
 from tests.conformance.lifecycle import router
@@ -996,6 +997,20 @@ class PaihuoTest(ConformanceCase):
             {name for name in NEED_TARGET if states[name] == "ok"},
             {"start-fields", "start-folder", "a2a-card", "a2a-errors"},
         )
+
+
+class SummaryTest(ConformanceCase):
+    def test_a_name_with_the_right_number_is_not_the_line_that_counts_the_rest(self):
+        """A server may have named its sessions so that the number of the rest is in them."""
+        names = ["cli:%s-%s" % ("x".join(map(str, range(1, 33))), "n" * 200) for _ in range(32)]
+        rows = [
+            {"id": "t%d" % number, "target": name, "status": "failed", "result": "FAIL no " + name}
+            for number, name in enumerate(names, 1)
+        ]
+        text = self.mod.format_fanin_summary(rows, self.mod.build_fanin_counts(rows))
+        self.assertIn(" more branches", text.rpartition("\n")[2])
+        self.assertTrue(is_summary(text, rows))
+        self.assertFalse(is_summary(text.rpartition("\n")[0], rows))
 
 
 class OtherServerTest(ConformanceCase):
