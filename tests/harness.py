@@ -20,7 +20,7 @@ os.environ.pop("PAIHUO_EXPERIMENTAL", None)  # Default experimental policy.
 os.environ.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
 os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
 os.environ.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
-for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "DOUBAO_PROFILE"):
+for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "GEMINI_BRING_TO_FRONT", "GEMINI_IDLE_CLOSE_BROWSER_SEC", "DOUBAO_PROFILE"):
     os.environ.pop(name, None)
 # The stub servers look up their host name, which takes half a minute on some Macs.
 socket.getfqdn = lambda name="": name
@@ -76,10 +76,6 @@ MODES = (
 
 def write_state_dir(path):
     shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py"):
-        src = os.path.join(ROOT, bridge)
-        if os.path.exists(src):
-            shutil.copy(src, path)
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(path, "examples"))
     targets = [
         {
@@ -132,8 +128,6 @@ def load_module(path):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    if module.gemini_web is not None:
-        module.gemini_web.DEVTOOLS_ACTIVE_PORT_PATHS = ()  # Not of the real Chrome.
     return module
 
 

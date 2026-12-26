@@ -12,8 +12,6 @@ import hashlib
 import hmac
 import http.client
 import io
-import importlib.util
-import inspect
 import ipaddress
 import json
 import math
@@ -103,6 +101,17 @@ ISO_TIME = re.compile(
     r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?"
 )
 LOCAL_SID = re.compile(r"(?:acp|cli|a2a|grokbot|gemini|doubao)-[0-9a-z-]+")
+# Targets that were a part of paihuo and are plugins now, to be found in experimental/.
+MOVED = ("grokbot", "gemini", "doubao")
+MOVED_HINT = (
+    "{target} is a plugin now, and it is not installed here: copy experimental/{name} "
+    "of the paihuo repository to plugins/{name} and list it in plugins.json, see "
+    "https://github.com/Igloo302/paihuo/tree/main/experimental"
+)
+MOVED_SESSION = (
+    "this session is from before its target became a plugin: it can be read, but "
+    "does not go on. Start a new one"
+)
 CLEANUP_EVERY_SEC = 60 * 60
 DAY_SEC = 24 * 60 * 60
 KEEP_DAYS_MAX = 999999999
@@ -149,104 +158,54 @@ FAIL_STOPPED = "FAIL stopped"
 
 ADAPTER_TIER_STANDARD = "standard"
 ADAPTER_TIER_EXPERIMENTAL = "experimental"
+# Only a plugin can be experimental: it says so in its manifest.
 ADAPTER_TIERS = (ADAPTER_TIER_STANDARD, ADAPTER_TIER_EXPERIMENTAL)
 
-# Declarative adapter stability registry:
-# - standard: CLI / ACP / A2A / plugins / Vibe Island bridge (protocol or CLI driven)
-# - experimental: loopback CDP debug port / web login-state bridges
-STANDARD_ADAPTERS = {
-    "island": {"tier": ADAPTER_TIER_STANDARD, "transport": "island-cli"},
-    "acp": {"tier": ADAPTER_TIER_STANDARD, "transport": "acp-stdio"},
-    "cli": {"tier": ADAPTER_TIER_STANDARD, "transport": "cli-argv"},
-    "a2a": {"tier": ADAPTER_TIER_STANDARD, "transport": "a2a-http"},
-    "plugin": {"tier": ADAPTER_TIER_STANDARD, "transport": "plugin-acp"},
-}
-
-EXPERIMENTAL_ADAPTERS = (
-    {
-        "kind": "grokbot",
-        "target": "grokbot:desktop",
-        "module": "grokbot_desktop",
-        "label": "Grok Bot desktop (experimental)",
-        "tier": ADAPTER_TIER_EXPERIMENTAL,
-        "transport": "cdp-debug-port",
-    },
-    {
-        "kind": "gemini",
-        "target": "gemini:web",
-        "module": "gemini_web",
-        "label": "Gemini Web via Chrome CDP (experimental)",
-        "tier": ADAPTER_TIER_EXPERIMENTAL,
-        "transport": "cdp-web-session",
-    },
-    {
-        "kind": "doubao",
-        "target": "doubao:desktop",
-        "module": "doubao_desktop",
-        "label": "Doubao Work desktop (experimental, unmaintained)",
-        "tier": ADAPTER_TIER_EXPERIMENTAL,
-        "transport": "cdp-debug-port",
-    },
-)
-EXPERIMENTAL_BY_KIND = {spec["kind"]: spec for spec in EXPERIMENTAL_ADAPTERS}
-EXPERIMENTAL_BY_TARGET = {spec["target"]: spec for spec in EXPERIMENTAL_ADAPTERS}
 EXPERIMENTAL_DISABLED_VALUES = ("0", "false", "no", "off", "none")
 EXPERIMENTAL_ENABLED_VALUES = ("1", "true", "yes", "on", "all")
-EXPERIMENTAL_PROBE_TIMEOUT_SEC = 1.0  # Well below paihuo_cli.py's 2.0s /targets timeout.
-EXPERIMENTAL_LOAD_ERRORS = {}  # kind -> "load failed: <reason>"
-EXPERIMENTAL_PROBES_LOCK = threading.Lock()
-EXPERIMENTAL_PROBES = {}  # kind -> in-flight probe state dict
-EXPERIMENTAL_FAULT_LOGGED = {}  # kind -> last logged fault string
 _EXPERIMENTAL_ENV_WARNED = None
-_UNSET = object()
-
-
-def adapter_tier(kind):
-    return (
-        ADAPTER_TIER_EXPERIMENTAL
-        if kind in EXPERIMENTAL_BY_KIND
-        else ADAPTER_TIER_STANDARD
-    )
+EXPERIMENTAL_OFF = "disabled by PAIHUO_EXPERIMENTAL"
 
 
 def target_tier_for_id(target_id):
+    """The tier of a row from a node that sends none: it is older than the tiers."""
     if not isinstance(target_id, str):
         return ADAPTER_TIER_STANDARD
     prefix, sep, _rest = target_id.partition(":")
-    if sep and prefix in EXPERIMENTAL_BY_KIND:
+    if sep and prefix in MOVED:
         return ADAPTER_TIER_EXPERIMENTAL
     return ADAPTER_TIER_STANDARD
 
 
-def experimental_enabled(kind=None):
-    """Whether experimental adapters (or a specific one) are enabled by env."""
+def experimental_env():
+    """PAIHUO_EXPERIMENTAL: True for all, or the names that it switches on."""
+    raw = (os.environ.get("PAIHUO_EXPERIMENTAL") or "").strip().lower()
+    if raw in EXPERIMENTAL_DISABLED_VALUES:
+        return set()
+    names = {name.strip() for name in raw.split(",")} - {""}
+    return True if raw in EXPERIMENTAL_ENABLED_VALUES or not names else names
+
+
+def experimental_enabled(kind):
+    """Whether an experimental plugin is switched on."""
+    enabled = experimental_env()
+    return enabled is True or kind in enabled
+
+
+def warn_of_unknown_experimental(plugins):
+    """Tell stderr, once, which names in PAIHUO_EXPERIMENTAL mean nothing here."""
     global _EXPERIMENTAL_ENV_WARNED
-    raw = os.environ.get("PAIHUO_EXPERIMENTAL")
-    if raw is None or not raw.strip():
-        return True
-    normalized = raw.strip().lower()
-    if normalized in EXPERIMENTAL_ENABLED_VALUES:
-        return True
-    if normalized in EXPERIMENTAL_DISABLED_VALUES:
-        return False
-    tokens = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
-    if not tokens:
-        return True
-    allowed = {tok for tok in tokens if tok in EXPERIMENTAL_BY_KIND}
-    unknown = [tok for tok in tokens if tok not in EXPERIMENTAL_BY_KIND]
-    if unknown and _EXPERIMENTAL_ENV_WARNED != normalized:
-        _EXPERIMENTAL_ENV_WARNED = normalized
+    enabled = experimental_env()
+    if enabled is True:
+        return
+    unknown = sorted(enabled.difference(MOVED, plugins))
+    if unknown and _EXPERIMENTAL_ENV_WARNED != unknown:
+        _EXPERIMENTAL_ENV_WARNED = unknown
         sys.stderr.write(
-            "PAIHUO_EXPERIMENTAL ignored unknown target(s): %s\n"
-            % ", ".join(unknown)
+            "PAIHUO_EXPERIMENTAL ignored unknown target(s): %s\n" % ", ".join(unknown)
         )
-    if kind is None:
-        return bool(allowed)
-    return kind in allowed
 
 
-def _format_bridge_error(exc):
-    return clip(" ".join(str(exc).split()) or type(exc).__name__)
 SESSION_STAYS = "the conversation stays: send continues it"
 RUNS_ON = (
     "the command still runs since before paihuo restarted; it cannot be stopped here"
@@ -1041,8 +1000,7 @@ def find_acp_target(name):
     return None
 
 
-def target_rows(kind, items):
-    tier = adapter_tier(kind)
+def target_rows(kind, items, tier=ADAPTER_TIER_STANDARD):
     return [
         {
             "id": kind + ":" + item["name"],
@@ -1056,23 +1014,20 @@ def target_rows(kind, items):
     ]
 
 
-def merge_local_targets_stdout(stdout, plugins, experimental_rows=None):
+def merge_local_targets_stdout(stdout, plugins):
     data = json.loads(stdout)
     if not isinstance(data, dict):
         raise ValueError("unexpected targets payload")
     targets = data.get("targets")
     if not isinstance(targets, list):
         raise ValueError("targets is not a list")
-    if experimental_rows is None:
-        experimental_rows, _faults = collect_experimental_targets()
-    data["targets"] = (
-        targets
-        + target_rows("acp", load_acp_targets())
+    own = (
+        target_rows("acp", load_acp_targets())
         + target_rows("cli", load_cli_targets())
         + target_rows("a2a", load_a2a_targets())
         + plugin_target_rows(plugins)
-        + experimental_rows
     )
+    data["targets"] = targets + sorted(own, key=lambda row: ADAPTER_TIERS.index(row["tier"]))
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -1103,31 +1058,12 @@ def is_cli_entry(entry):
     return isinstance(target, str) and target.startswith("cli:")
 
 
-def is_grokbot_entry(entry):
-    if not isinstance(entry, dict):
-        return False
-    if entry.get("kind") == "grokbot":
-        return True
-    target = entry.get("target")
-    return isinstance(target, str) and target.startswith("grokbot:")
+def is_moved_entry(entry):
+    """A session of a target from before it was a plugin.
 
-
-def is_gemini_entry(entry):
-    if not isinstance(entry, dict):
-        return False
-    if entry.get("kind") == "gemini":
-        return True
-    target = entry.get("target")
-    return isinstance(target, str) and target.startswith("gemini:")
-
-
-def is_doubao_entry(entry):
-    if not isinstance(entry, dict):
-        return False
-    if entry.get("kind") == "doubao":
-        return True
-    target = entry.get("target")
-    return isinstance(target, str) and target.startswith("doubao:")
+    By the kind only: a session with the plugin has the same target, and is ACP.
+    """
+    return isinstance(entry, dict) and entry.get("kind") in MOVED
 
 
 def is_a2a_entry(entry):
@@ -1146,9 +1082,7 @@ def is_local_entry(entry):
         is_acp_entry(entry)
         or is_cli_entry(entry)
         or is_a2a_entry(entry)
-        or is_grokbot_entry(entry)
-        or is_gemini_entry(entry)
-        or is_doubao_entry(entry)
+        or is_moved_entry(entry)
     )
 
 
@@ -1171,18 +1105,6 @@ def resolve_cli_sid(sid):
     return _resolve_sid(sid, is_cli_entry)
 
 
-def resolve_grokbot_sid(sid):
-    return _resolve_sid(sid, is_grokbot_entry)
-
-
-def resolve_gemini_sid(sid):
-    return _resolve_sid(sid, is_gemini_entry)
-
-
-def resolve_doubao_sid(sid):
-    return _resolve_sid(sid, is_doubao_entry)
-
-
 def resolve_a2a_sid(sid):
     return _resolve_sid(sid, is_a2a_entry)
 
@@ -1202,15 +1124,6 @@ def local_sid_error(sid):
     return 404, {"error": "sid not found"}
 
 
-def bridge_job_state(job):
-    return {
-        "activity": job["activity"],
-        "result": None,
-        "duration_sec": time_spent(job["began"], job["duration"]),
-        "process_exit_code": None,
-    }
-
-
 def live_state(sid):
     """What a session with a live process or turn is doing, or None without one."""
     with ACP_LIVE_LOCK:
@@ -1220,19 +1133,7 @@ def live_state(sid):
         return client.state()
     with CLI_LIVE_LOCK:
         job = CLI_LIVE.get(sid)
-        if job is not None:
-            return cli_job_state(job)
-    with GROKBOT_LIVE_LOCK:
-        job = GROKBOT_LIVE.get(sid)
-        if job is not None:
-            return bridge_job_state(job)
-    with GEMINI_LIVE_LOCK:
-        job = GEMINI_LIVE.get(sid)
-        if job is not None:
-            return bridge_job_state(job)
-    with DOUBAO_LIVE_LOCK:
-        job = DOUBAO_LIVE.get(sid)
-        return bridge_job_state(job) if job is not None else None
+        return cli_job_state(job) if job is not None else None
 
 
 def live_done_event(sid):
@@ -1244,17 +1145,9 @@ def live_done_event(sid):
     remote = live_remote(sid)
     if remote is not None:
         return remote.done
-    for lock, table in (
-        (CLI_LIVE_LOCK, CLI_LIVE),
-        (GROKBOT_LIVE_LOCK, GROKBOT_LIVE),
-        (GEMINI_LIVE_LOCK, GEMINI_LIVE),
-        (DOUBAO_LIVE_LOCK, DOUBAO_LIVE),
-    ):
-        with lock:
-            job = table.get(sid)
-        if job is not None:
-            return job.get("done")
-    return None
+    with CLI_LIVE_LOCK:
+        job = CLI_LIVE.get(sid)
+    return job["done"] if job is not None else None
 
 
 def local_kind(entry):
@@ -1262,12 +1155,8 @@ def local_kind(entry):
         return "cli"
     if is_a2a_entry(entry):
         return "a2a"
-    if is_grokbot_entry(entry):
-        return "grokbot"
-    if is_gemini_entry(entry):
-        return "gemini"
-    if is_doubao_entry(entry):
-        return "doubao"
+    if is_moved_entry(entry):
+        return entry["kind"]
     return "acp"
 
 
@@ -1614,6 +1503,7 @@ class AcpClient(object):
         self.stderr_fh = None
         self.stderr_tail = b""
         self.files = []  # What a plugin has handed back in this turn.
+        self.told = {}  # The options that came with the /send of this turn.
 
     def start_process(self):
         ensure_logs_dir()
@@ -2016,8 +1906,12 @@ class AcpClient(object):
                 "process_exit_code": None if running else self.exit_code,
             }
 
-    def begin_turn(self):
+    def begin_turn(self, options=None):
         """Claim the session for one turn, or return 0 if it is not idle.
+
+        `options` are the model and the effort of a /send. What the plugin takes of
+        them goes to it with the prompt, and into the entry: session/resume has to
+        tell the last ones.
 
         Runs in the request thread, so /wait and /show called right after /send
         already see the new turn. Returns its number if the session comes from
@@ -2041,6 +1935,8 @@ class AcpClient(object):
             self.tool_since_text = False
             self.open_tools.clear()
             self.files = []
+            wanted = self.target.get("accepts_on_send", ())
+            self.told = {k: v for k, v in (options or {}).items() if k in wanted}
         try:
             record_ends()  # The end of the last turn needs the log it left.
             if self.yields:
@@ -2057,6 +1953,7 @@ class AcpClient(object):
                     duration_sec=None,
                     process_exit_code=None,
                     files=[],
+                    **self.told,
                 ),
             )
         except OSError:
@@ -2186,6 +2083,12 @@ class AcpClient(object):
         self.last_rx = time.monotonic()
         start = time.monotonic()
         limit = self.target["timeout"]
+        params = {
+            "sessionId": self.acp_session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }
+        if self.told:
+            params["_meta"] = {"paihuo": self.told}
         with self.lock:
             # After a /stop the log may already be that of another process.
             self.deaf = self.deaf and self.closed
@@ -2195,10 +2098,7 @@ class AcpClient(object):
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "method": "session/prompt",
-                    "params": {
-                        "sessionId": self.acp_session_id,
-                        "prompt": [{"type": "text", "text": text}],
-                    },
+                    "params": params,
                 },
                 min(ACP_WRITE_SEC, limit),
             )
@@ -2358,7 +2258,8 @@ def admit_live_acp(client):
 
     A session whose last turn failed, or a finished one from A2A, can still be
     used, but not at the cost of new work: the one idle for longest makes room.
-    One that can be opened again comes first, because it loses nothing.
+    One that can be opened again comes first, because it loses nothing. An idle
+    one that is ending already has its place only for a moment more.
     Returns None, or the refusal.
     """
     with ACP_LIVE_LOCK:
@@ -2366,17 +2267,21 @@ def admit_live_acp(client):
             return no_slot("acp")
         if client.sid in ACP_LIVE:  # Another /send has been faster.
             return 409, {"error": "acp turn in progress"}
-        retired = None
+        retired = ending = None
         full = full_acp_limit(client.target)
         if full:
             by_age = sorted(full[1], key=lambda c: (not c.ways, c.last_active))
             retired = next((c for c in by_age if c.close_for_new_work()), None)
-            if retired is None:
+            idle = (c for c in by_age if c.closed and c.activity != "processing")
+            ending = retired or next(idle, None)
+            if ending is None:
                 return no_slot(full[0])
             # It stays in ACP_LIVE until it has ended, so nobody opens it before.
-            retired.leaving = True
+            ending.leaving = True
         ACP_LIVE[client.sid] = client
-    if retired is not None:
+    if ending is not retired:
+        ending.gone.wait(ACP_LEAVE_SEC)
+    elif retired is not None:
         try:
             retired.retire()
         except OSError as exc:  # It has ended; the new one must not suffer.
@@ -2431,23 +2336,12 @@ def reap_acp_idle():
             client.retire()
 
 
-def reap_gemini_idle():
-    if gemini_web is None or not callable(getattr(gemini_web, "reap_idle", None)):
-        return
-    with GEMINI_LIVE_LOCK:
-        busy = bool(GEMINI_LIVE)
-    if busy:
-        return
-    gemini_web.reap_idle(busy=False)
-
-
 def acp_reaper_loop(keep_days):
     cleaned = time.monotonic()
     while True:
         time.sleep(REAP_EVERY_SEC)
         try:
             reap_acp_idle()
-            reap_gemini_idle()
             record_ends()
             if keep_days and time.monotonic() - cleaned >= CLEANUP_EVERY_SEC:
                 cleaned = time.monotonic()
@@ -2568,7 +2462,7 @@ def remove_logs(sid, entry):
         except OSError as exc:
             gone = False
             sys.stderr.write("cannot remove old log: %s\n" % exc)
-    # images: what gemini:web has downloaded.
+    # images: what gemini:web has downloaded before it was a plugin.
     for folder in (files_folder(sid), os.path.join(LOGS_DIR, "images", sid)):
         if os.path.islink(folder) or os.path.islink(os.path.dirname(folder)):
             continue  # The user keeps them elsewhere, and there they stay.
@@ -2634,7 +2528,7 @@ def remove_old_sessions(keep_days):
         if is_over(sid, entry) and last_activity(sid, entry) < oldest
     }
     # These still take messages, and so does an ACP session that can be opened again.
-    kinds = ("a2a", "cli", "grokbot", "gemini")
+    kinds = ("a2a", "cli")
     idle = {
         sid
         for sid, entry in old.items()
@@ -2666,17 +2560,8 @@ def stop_all(reason):
         clients = list(ACP_LIVE.values())
     with CLI_LIVE_LOCK:
         jobs = list(CLI_LIVE)
-    with GROKBOT_LIVE_LOCK:
-        grok_jobs = list(GROKBOT_LIVE)
-    with GEMINI_LIVE_LOCK:
-        gemini_jobs = list(GEMINI_LIVE)
-    with DOUBAO_LIVE_LOCK:
-        doubao_jobs = list(DOUBAO_LIVE)
     calls = [(client.stop, (reason,)) for client in clients]
     calls += [(stop_cli_job, (sid, reason)) for sid in jobs]
-    calls += [(stop_grokbot_job, (sid, reason)) for sid in grok_jobs]
-    calls += [(stop_gemini_job, (sid, reason)) for sid in gemini_jobs]
-    calls += [(stop_doubao_job, (sid, reason)) for sid in doubao_jobs]
     with REMOTE_LOCK:
         calls += [(turn.stop, (reason,)) for turn in REMOTE_LIVE.values()]
     threads = [
@@ -2747,11 +2632,12 @@ def in_folder_roots(path):
 def exposes_paihuo(path):
     """True inside BASE_DIR, except in the workspace, and in every folder above it.
 
-    The same goes for the Chrome profile of gemini:web and the profile of
-    doubao:desktop, if they are elsewhere.
+    The same goes for the profiles of the plugins gemini and doubao, if they are
+    elsewhere: somebody is signed in there, also when the plugin is not installed.
     """
     for env_name in ("GEMINI_CHROME_PROFILE", "DOUBAO_PROFILE"):
         profile = os.environ.get(env_name)
+        profile = profile and os.path.join(BASE_DIR, profile)  # As the plugins do.
         if profile and (
             names_below(profile, path) is not None
             or names_below(path, os.path.realpath(profile)) is not None
@@ -2788,8 +2674,8 @@ def folder_problem(path):
     if exposes_paihuo(path):
         return 403, (
             "folder is not allowed: paihuo starts nothing in its own folder, "
-            "except in workspace/, in a bridge profile (gemini:web or "
-            "doubao:desktop), or in a folder above one of them"
+            "except in workspace/, in a browser profile (GEMINI_CHROME_PROFILE "
+            "or DOUBAO_PROFILE), or in a folder above one of them"
         )
     # realpath() keeps a link it may not read, but the system still follows it.
     if not os.path.isdir(path) or has_link(path):
@@ -2938,10 +2824,12 @@ def local_show_stdout(sid, limit, offset):
     return fit_show_json(data)
 
 
-def acp_target_of(entry):
+def acp_target_of(entry, options=None):
     """(target of a session as the config has it now, None), or (None, refusal).
 
     Not as it was at the start: rights that were taken away since stay away.
+    `options` are those of the /send that opens it again: a plugin that refuses the
+    last model would else never hear of another one.
     """
     kind, _colon, name = str(entry.get("target")).partition(":")
     gone = 410, {"error": "acp target is gone"}
@@ -2958,9 +2846,10 @@ def acp_target_of(entry):
         return None, gone
     if not plugin["multi_turn"]:
         return None, (400, {"error": "acp session cannot send"})
-    options = [key for key in ("model", "effort") if key in plugin["accepts"]]
-    options = {key: entry[key] for key in options if entry.get(key)}
-    return plugin_target(plugin, name, options), None
+    changed = {k: v for k, v in (options or {}).items() if k in plugin["accepts_on_send"]}
+    last = {key: entry.get(key) for key in ("model", "effort") if key in plugin["accepts"]}
+    told = {key: value for key, value in dict(last, **changed).items() if value}
+    return plugin_target(plugin, name, told), None
 
 
 def acp_runs_on(sid, entry):
@@ -2979,7 +2868,7 @@ def acp_runs_on(sid, entry):
     return False
 
 
-def reopen_acp(sid, entry, old):
+def reopen_acp(sid, entry, old, options=None):
     """Open a session that has ended again, and begin its next turn.
 
     `old` is the process it had, if that is not gone yet. Returns (client, number
@@ -2988,7 +2877,7 @@ def reopen_acp(sid, entry, old):
     deadline = time.monotonic() + ACP_INIT_TIMEOUT_SEC + ACP_REOPEN_SEC
     if not entry or not entry.get("session") or entry.get("archived"):
         return None, 0, (410, {"error": "acp session expired"})
-    target, refusal = acp_target_of(entry)
+    target, refusal = acp_target_of(entry, options)
     if not refusal:
         cwd, refusal = last_folder(entry)
     if not refusal and (old and not old.leave() or acp_runs_on(sid, entry)):
@@ -3015,7 +2904,7 @@ def reopen_acp(sid, entry, old):
             if entry is None or entry.get("removed"):  # The clean-up was faster.
                 refusal = 404, {"error": "sid not found"}
             else:
-                number = client.begin_turn()
+                number = client.begin_turn(options)
                 refusal = None if number else reopen_refusal(client)
     finally:
         if not number:
@@ -3056,7 +2945,7 @@ def reopen_refusal(client, exc=None):
     return agent_failed("acp reopen failed", client.describe(exc))
 
 
-def acp_next_turn(sid, text):
+def acp_next_turn(sid, text, options=None):
     """Returns (status, payload, number of the turn), or None if it is not ACP."""
     client, real = get_live_acp(sid)
     entry = registry_session(real) if real else None
@@ -3069,20 +2958,22 @@ def acp_next_turn(sid, text):
     number = 0
     ended = client is None or (isinstance(entry, dict) and entry.get("expired"))
     if not ended and client.proc is not None and client.proc.poll() is None:
-        number = client.begin_turn()
+        number = client.begin_turn(options)
         if not number and not client.closed:
             return 409, {"error": "acp turn in progress"}, 0
     if not number:
-        client, number, refusal = reopen_acp(real, entry, client)
+        client, number, refusal = reopen_acp(real, entry, client, options)
         if refusal:
             return refusal + (0,)
+    payload = {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+    unused = [key for key in options or () if key not in client.told]
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
-    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}, number
+    return 200, name_ignored(payload, options, unused), number
 
 
-def acp_send(sid, text):
-    turn = acp_next_turn(sid, text)
+def acp_send(sid, text, options):
+    turn = acp_next_turn(sid, text, options)
     return turn and turn[:2]
 
 
@@ -3121,24 +3012,8 @@ def archive_local(sid):
     if client is not None:
         client.stop()
     ended = stop_cli_job(real)
-    stop_grokbot_job(real)
-    stop_gemini_job(real)
-    stop_doubao_job(real)
     remote_stop(real)
     entry = update_registry_session(real, {"archived": True, "expired": True})
-    if (
-        entry
-        and entry.get("kind") == "gemini"
-        and gemini_web is not None
-        and callable(getattr(gemini_web, "close_tab", None))
-        and (entry.get("target_id") or entry.get("tab_url"))
-    ):
-        try:
-            gemini_web.close_tab(
-                target_id=entry.get("target_id"), tab_url=entry.get("tab_url")
-            )
-        except Exception:
-            pass
     payload = {"exit_code": 0, "stdout": "", "stderr": ""}
     if acp_runs_on(real, entry) or (not ended and cli_runs_on(real, entry)):
         payload["note"] = RUNS_ON
@@ -3157,64 +3032,6 @@ CLI_SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:-]{0,199}")
 CLI_RULE = re.compile(r"(--[\w-]+=)?([\w*:-]+[, ]+)*\w+\(")
 CLI_LIVE = {}
 CLI_LIVE_LOCK = threading.Lock()
-
-
-def _load_bridge_module(name, kind=None):
-    """The module, or None: a bridge that does not load must not stop the rest."""
-    if kind is None:
-        for spec in EXPERIMENTAL_ADAPTERS:
-            if spec["module"] == name:
-                kind = spec["kind"]
-                break
-    if kind is not None:
-        EXPERIMENTAL_LOAD_ERRORS.pop(kind, None)
-        if not experimental_enabled(kind):
-            return None
-    try:
-        path = os.path.join(BASE_DIR, name + ".py")
-        if not os.path.lexists(path):
-            return None
-        if not os.path.isfile(path):
-            raise OSError("%s.py is not a regular file" % name)
-        mod_name = "paihuo_bridge_%s_%s" % (name, uuid.uuid4().hex)
-        spec = importlib.util.spec_from_file_location(mod_name, path)
-        if spec is None or spec.loader is None:
-            raise ImportError("cannot load module spec for %s.py" % name)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.child_env = child_env
-        return module
-    except (Exception, SystemExit) as exc:
-        reason = _format_bridge_error(exc)
-        if kind is not None:
-            EXPERIMENTAL_LOAD_ERRORS[kind] = "load failed: " + reason
-        sys.stderr.write("%s.py is not used: %s\n" % (name, reason))
-        return None
-
-
-grokbot_desktop = _load_bridge_module("grokbot_desktop", "grokbot")
-gemini_web = _load_bridge_module("gemini_web", "gemini")
-doubao_desktop = _load_bridge_module("doubao_desktop", "doubao")
-
-GROKBOT_TARGET = EXPERIMENTAL_BY_KIND["grokbot"]["target"]
-GROKBOT_TURN_HARD_SEC = 600
-GROKBOT_MAX_CONCURRENT = 1
-GROKBOT_LIVE = {}
-GROKBOT_LIVE_LOCK = threading.Lock()
-
-GEMINI_TARGET = EXPERIMENTAL_BY_KIND["gemini"]["target"]
-GEMINI_TURN_HARD_SEC = 600
-GEMINI_MAX_CONCURRENT = 1
-GEMINI_LIVE = {}
-GEMINI_LIVE_LOCK = threading.Lock()
-
-DOUBAO_TARGET = EXPERIMENTAL_BY_KIND["doubao"]["target"]
-DOUBAO_TURN_HARD_SEC = 600
-DOUBAO_MAX_CONCURRENT = 1
-DOUBAO_LIVE = {}
-DOUBAO_LIVE_LOCK = threading.Lock()
-
-BRIDGE_STOP_WAIT_SEC = 5
 
 
 def resolve_cli_exec_path(value):
@@ -3749,9 +3566,7 @@ def cli_next_turn(sid, text):
             # First: if the disk is full, the old log has to stay.
             update_registry_session(real, {"session": session})
             fields = {"extract": target["extract"], "preview": text[:80]}
-            entry, refusal = begin_bridge_turn(
-                real, "cli", CLI_LIVE, CLI_LIVE_LOCK, **fields
-            )
+            entry, refusal = begin_cli_turn(real, **fields)
     finally:
         if entry is None:
             with CLI_LIVE_LOCK:
@@ -3843,262 +3658,15 @@ def add_report_suffix(text):
 
 
 def name_ignored(payload, body, keys=("model", "effort")):
-    """Say which /start options the target does not use."""
+    """Say which options of /start or /send the target does not use."""
     ignored = [key for key in keys if body.get(key)]
     if "sid" in payload and ignored:
         return dict(payload, ignored=ignored)
     return payload
 
 
-def _new_bridge_job():
-    return {
-        "activity": "processing",
-        "began": time.monotonic(),
-        "duration": None,
-        "stopped": False,
-        "reason": "",
-        "stop_event": threading.Event(),
-        "done": threading.Event(),
-    }
-
-
-def write_bridge_log(sid, text):
-    ensure_logs_dir()
-    path = acp_log_path(sid)
-    tmp = path + ".tmp"
-    with open_private(tmp, os.O_TRUNC) as fh:
-        fh.write(clean_text(text or ""))
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-
-
-def _experimental_module(kind):
-    spec = EXPERIMENTAL_BY_KIND.get(kind)
-    return globals().get(spec["module"]) if spec else None
-
-
-def _log_experimental_fault(kind, message):
-    with EXPERIMENTAL_PROBES_LOCK:
-        if EXPERIMENTAL_FAULT_LOGGED.get(kind) == message:
-            return
-        EXPERIMENTAL_FAULT_LOGGED[kind] = message
-    sys.stderr.write("experimental adapter %s isolated: %s\n" % (kind, message))
-
-
-def _clear_experimental_fault(kind):
-    with EXPERIMENTAL_PROBES_LOCK:
-        EXPERIMENTAL_FAULT_LOGGED.pop(kind, None)
-
-
-def _start_or_get_probe(kind, probe_fn):
-    with EXPERIMENTAL_PROBES_LOCK:
-        state = EXPERIMENTAL_PROBES.get(kind)
-        if state is not None and not state["done"].is_set() and state["probe_fn"] is probe_fn:
-            return state, state["timed_out"]
-        state = {
-            "probe_fn": probe_fn,
-            "done": threading.Event(),
-            "missing": None,
-            "error": None,
-            "timed_out": False,
-        }
-        EXPERIMENTAL_PROBES[kind] = state
-
-    def run_probe():
-        try:
-            res = probe_fn()
-            if res is None or res == "":
-                state["missing"] = ""
-            elif isinstance(res, str):
-                state["missing"] = res
-            else:
-                state["error"] = "missing() returned %s" % type(res).__name__
-        except BaseException as exc:
-            state["error"] = _format_bridge_error(exc)
-        finally:
-            with EXPERIMENTAL_PROBES_LOCK:
-                if EXPERIMENTAL_PROBES.get(kind) is state:
-                    EXPERIMENTAL_PROBES.pop(kind, None)
-            state["done"].set()
-
-    thread = threading.Thread(
-        target=run_probe, name="paihuo-probe-%s" % kind, daemon=True
-    )
-    try:
-        thread.start()
-    except Exception as exc:
-        state["error"] = _format_bridge_error(exc)
-        with EXPERIMENTAL_PROBES_LOCK:
-            if EXPERIMENTAL_PROBES.get(kind) is state:
-                EXPERIMENTAL_PROBES.pop(kind, None)
-        state["done"].set()
-        raise
-    return state, False
-
-
-def _prepare_probe(kind, module):
-    if not experimental_enabled(kind):
-        return "disabled", "disabled by PAIHUO_EXPERIMENTAL", None
-    if module is None:
-        load_err = EXPERIMENTAL_LOAD_ERRORS.get(kind)
-        if load_err:
-            return "fault", load_err, None
-        return "absent", "", None
-    try:
-        probe_fn = getattr(module, "missing", None)
-    except (Exception, SystemExit) as exc:
-        detail = "probe failed: " + _format_bridge_error(exc)
-        _log_experimental_fault(kind, detail)
-        return "fault", detail, None
-    if not callable(probe_fn):
-        detail = "probe failed: missing() is not callable"
-        _log_experimental_fault(kind, detail)
-        return "fault", detail, None
-    return None, None, _start_or_get_probe(kind, probe_fn)
-
-
-def _finish_probe(kind, state, already_timed_out, deadline):
-    timeout_msg = "probe timed out after %.1fs" % EXPERIMENTAL_PROBE_TIMEOUT_SEC
-    if already_timed_out:
-        _log_experimental_fault(kind, timeout_msg)
-        return "fault", timeout_msg
-    remaining = max(0.0, deadline - time.monotonic())
-    if not state["done"].wait(remaining):
-        with EXPERIMENTAL_PROBES_LOCK:
-            if not state["done"].is_set():
-                state["timed_out"] = True
-                _timed_out = True
-            else:
-                _timed_out = False
-        if _timed_out:
-            _log_experimental_fault(kind, timeout_msg)
-            return "fault", timeout_msg
-    if state["error"] is not None:
-        detail = "probe failed: " + state["error"]
-        _log_experimental_fault(kind, detail)
-        return "fault", detail
-    _clear_experimental_fault(kind)
-    if state["missing"]:
-        return "missing", state["missing"]
-    return "ok", ""
-
-
-def probe_experimental_statuses():
-    """Probe all experimental adapters in parallel within one shared deadline."""
-    deadline = time.monotonic() + EXPERIMENTAL_PROBE_TIMEOUT_SEC
-    statuses = {}
-    pending = []
-    for spec in EXPERIMENTAL_ADAPTERS:
-        kind = spec["kind"]
-        try:
-            status, detail, handle = _prepare_probe(kind, _experimental_module(kind))
-        except (Exception, SystemExit) as exc:
-            detail = "probe failed: " + _format_bridge_error(exc)
-            _log_experimental_fault(kind, detail)
-            statuses[kind] = ("fault", detail)
-            continue
-        if handle is None:
-            statuses[kind] = (status, detail)
-        else:
-            pending.append((kind, handle))
-    for kind, (state, already_timed_out) in pending:
-        try:
-            statuses[kind] = _finish_probe(kind, state, already_timed_out, deadline)
-        except (Exception, SystemExit) as exc:
-            detail = "probe failed: " + _format_bridge_error(exc)
-            _log_experimental_fault(kind, detail)
-            statuses[kind] = ("fault", detail)
-    return statuses
-
-
-def probe_experimental_target(kind, module=_UNSET):
-    """Safely probe one experimental adapter; never raises."""
-    if module is _UNSET:
-        module = _experimental_module(kind)
-    deadline = time.monotonic() + EXPERIMENTAL_PROBE_TIMEOUT_SEC
-    try:
-        status, detail, handle = _prepare_probe(kind, module)
-        if handle is None:
-            return status, detail
-        state, already_timed_out = handle
-        return _finish_probe(kind, state, already_timed_out, deadline)
-    except (Exception, SystemExit) as exc:
-        detail = "probe failed: " + _format_bridge_error(exc)
-        _log_experimental_fault(kind, detail)
-        return "fault", detail
-
-
-def _experimental_row(spec):
-    row = {
-        "id": spec["target"],
-        "label": spec["label"],
-        "agent": spec["kind"],
-        "agentKey": spec["kind"],
-        "folder": None,
-        "tier": spec["tier"],
-    }
-    if spec["kind"] == "gemini" and gemini_web is not None:
-        models = getattr(gemini_web, "GEMINI_MODELS", None)
-        efforts = getattr(gemini_web, "GEMINI_EFFORTS", None)
-        if models:
-            row["models"] = [dict(item) for item in models]
-        if efforts:
-            row["efforts"] = [dict(item) for item in efforts]
-    return row
-
-
-def collect_experimental_targets():
-    """Return (available_rows, fault_map) for experimental adapters; never raises."""
-    statuses = probe_experimental_statuses()
-    rows = []
-    faults = {}
-    for spec in EXPERIMENTAL_ADAPTERS:
-        kind = spec["kind"]
-        status, detail = statuses.get(kind, ("absent", ""))
-        if status == "ok":
-            rows.append(_experimental_row(spec))
-        elif status == "fault":
-            faults[kind] = detail
-    return rows, faults
-
-
-def experimental_target_rows(kind):
-    spec = EXPERIMENTAL_BY_KIND.get(kind)
-    if spec is None:
-        return []
-    status, _detail = probe_experimental_target(kind)
-    return [_experimental_row(spec)] if status == "ok" else []
-
-
-def bridge_problem(module, kind):
-    """The refusal if a bridge cannot be used on this computer, or None."""
-    status, detail = probe_experimental_target(kind, module=module)
-    if status == "ok":
-        return None
-    if status == "disabled":
-        return 400, {"error": "unknown %s target: %s" % (kind, detail)}
-    if status == "absent":
-        return 400, {"error": "unknown %s target" % kind}
-    if status == "missing":
-        return 400, {"error": "unknown %s target: %s" % (kind, detail)}
-    return 503, {"error": "%s bridge unavailable: %s" % (kind, detail)}
-
-
-def grokbot_target_rows():
-    return experimental_target_rows("grokbot")
-
-
-def gemini_target_rows():
-    return experimental_target_rows("gemini")
-
-
-def doubao_target_rows():
-    return experimental_target_rows("doubao")
-
-
-def begin_bridge_turn(sid, kind, live, lock, **more):
-    """Record the next turn of a session, which has its job in `live` already.
+def begin_cli_turn(sid, **more):
+    """Record the next turn of a session, which has its job in CLI_LIVE already.
 
     `more` are further fields of its entry. Returns (the entry, None), or
     (None, refusal) without the job.
@@ -4109,7 +3677,7 @@ def begin_bridge_turn(sid, kind, live, lock, **more):
         if not entry or entry.get("removed"):  # The clean-up has come before it.
             return None, (404, {"error": "sid not found"})
         if entry.get("archived"):
-            return None, (410, {"error": kind + " session expired"})
+            return None, (410, {"error": "cli session expired"})
         ensure_logs_dir()
         if entry.get("inbound"):
             keep_a2a_log(sid)
@@ -4126,7 +3694,6 @@ def begin_bridge_turn(sid, kind, live, lock, **more):
             "settled": False,
             "duration_sec": None,
             "process_exit_code": None,
-            "files": [],
             **more,
         }
         return change_entry(data, sid, fields), None
@@ -4136,600 +3703,9 @@ def begin_bridge_turn(sid, kind, live, lock, **more):
         entry, refusal = with_registry(mutate)
     finally:
         if entry is None:
-            with lock:
-                live.pop(sid)["done"].set()
+            with CLI_LIVE_LOCK:
+                CLI_LIVE.pop(sid)["done"].set()
     return entry, refusal
-
-
-def _bridge_outcome(stopped, reason, result, timeout_sec, extra_fields, prompt):
-    status = result.get("status") if isinstance(result, dict) else ""
-    text = (result.get("text") or "") if isinstance(result, dict) else ""
-    conclusion = result.get("result") if isinstance(result, dict) else None
-    fields = {"preview": clean_text(prompt or "")[:80]}
-    fields.update(extra_fields)
-    if stopped or status == "stopped":
-        fields.update(
-            {
-                "activity": "failed" if reason else "done",
-                "result": "FAIL " + reason if reason else FAIL_STOPPED,
-            }
-        )
-    elif status == "needs_input":
-        fields.update(
-            {
-                "activity": "waiting_for_input",
-                "result": clean_text(conclusion)
-                if conclusion is not None
-                else "FAIL needs_input",
-            }
-        )
-    elif status == "timeout":
-        fields.update(
-            {
-                "activity": "failed",
-                "result": clean_text(conclusion)
-                if conclusion
-                else ("FAIL timeout after %ss" % timeout_sec),
-            }
-        )
-    elif conclusion is not None:
-        fields.update({"activity": "done", "result": clean_text(conclusion)})
-    elif text.strip():
-        fields.update({"activity": "done", "result": None})
-    else:
-        fields.update({"activity": "failed", "result": CLI_NO_EXTRACT})
-    return text, fields
-
-
-def run_grokbot_job(sid, prompt, bot_query):
-    with GROKBOT_LIVE_LOCK:
-        job = GROKBOT_LIVE[sid]
-    began = job["began"]
-    result = None
-    error = None
-
-    def on_started(info):
-        if not isinstance(info, dict):
-            return
-        bid = info.get("bot_id") or ""
-        if bid:
-            try:
-                update_registry_session(
-                    sid, {"bot": info.get("bot") or "", "bot_id": bid}
-                )
-            except OSError:
-                pass
-
-    try:
-        try:
-            result = grokbot_desktop.run_turn(
-                prompt,
-                bot_query=bot_query,
-                timeout=GROKBOT_TURN_HARD_SEC,
-                on_started=on_started,
-                stop_event=job["stop_event"],
-            )
-        except (Exception, SystemExit) as exc:
-            error = exc
-        job["duration"] = time_spent(began)
-        with GROKBOT_LIVE_LOCK:
-            stopped = job["stopped"]
-            reason = job["reason"]
-        if error is not None:
-            text = ""
-            if stopped:
-                fields = {
-                    "activity": "failed" if reason else "done",
-                    "result": "FAIL " + reason if reason else FAIL_STOPPED,
-                }
-            else:
-                fields = {
-                    "activity": "failed",
-                    "result": "FAIL " + _format_bridge_error(error),
-                }
-        else:
-            extra_fields = {}
-            if isinstance(result, dict):
-                if result.get("bot"):
-                    extra_fields["bot"] = result["bot"]
-                if result.get("bot_id"):
-                    extra_fields["bot_id"] = result["bot_id"]
-            text, fields = _bridge_outcome(
-                stopped, reason, result, GROKBOT_TURN_HARD_SEC, extra_fields, prompt
-            )
-        try:
-            write_bridge_log(sid, text)
-        except OSError as exc:
-            fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
-        fields["duration_sec"] = job["duration"]
-        fields["process_exit_code"] = None
-        update_registry_session(sid, dict(fields, expired=True, settled=True))
-    except OSError as exc:
-        sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
-    except (Exception, SystemExit) as exc:
-        msg = _format_bridge_error(exc)
-        sys.stderr.write("grokbot job %s crashed: %s\n" % (sid, msg))
-        try:
-            update_registry_session(
-                sid,
-                {
-                    "activity": "failed",
-                    "result": "FAIL " + msg,
-                    "duration_sec": job["duration"] if job["duration"] is not None else time_spent(began),
-                    "process_exit_code": None,
-                    "expired": True,
-                    "settled": True,
-                },
-            )
-        except OSError:
-            pass
-    finally:
-        if job["duration"] is None:
-            job["duration"] = time_spent(began)
-        with GROKBOT_LIVE_LOCK:
-            GROKBOT_LIVE.pop(sid, None)
-        job["done"].set()
-
-
-def start_grokbot_session(text, run, bot_query):
-    problem = bridge_problem(grokbot_desktop, "grokbot")
-    if problem:
-        return problem
-    sid = "grokbot-" + str(uuid.uuid4())
-    job = _new_bridge_job()
-    with GROKBOT_LIVE_LOCK:
-        if STOPPING.is_set() or len(GROKBOT_LIVE) >= GROKBOT_MAX_CONCURRENT:
-            return no_slot("grokbot")
-        GROKBOT_LIVE[sid] = job
-    extra = {
-        "kind": "grokbot",
-        "activity": "processing",
-        "result": "",
-        "preview": text[:80],
-        "expired": False,
-        "bot": bot_query or "",
-    }
-    try:
-        record_dispatch(sid, GROKBOT_TARGET, run, extra=extra)
-    except Exception:
-        with GROKBOT_LIVE_LOCK:
-            GROKBOT_LIVE.pop(sid, None)
-        raise
-    worker = threading.Thread(
-        target=run_grokbot_job, args=(sid, text, bot_query), daemon=True
-    )
-    worker.start()
-    payload = {
-        "exit_code": 0,
-        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
-        "stderr": "",
-        "sid": sid,
-    }
-    if run:
-        payload["run"] = run
-    return 200, payload
-
-
-def grokbot_send(sid, text):
-    real = resolve_grokbot_sid(sid)
-    if real is None:
-        return None
-    if not experimental_enabled("grokbot"):
-        return 400, {"error": "unknown grokbot target: disabled by PAIHUO_EXPERIMENTAL"}
-    try:
-        run_fn = getattr(grokbot_desktop, "run_turn", None) if grokbot_desktop is not None else None
-    except (Exception, SystemExit):
-        run_fn = None
-    if not callable(run_fn):
-        return 503, {"error": "grokbot bridge unavailable"}
-    job = _new_bridge_job()
-    with GROKBOT_LIVE_LOCK:
-        if real in GROKBOT_LIVE:
-            return 409, {"error": "grokbot turn in progress"}
-        if STOPPING.is_set() or len(GROKBOT_LIVE) >= GROKBOT_MAX_CONCURRENT:
-            return no_slot("grokbot")
-        GROKBOT_LIVE[real] = job
-    entry, refusal = begin_bridge_turn(
-        real, "grokbot", GROKBOT_LIVE, GROKBOT_LIVE_LOCK
-    )
-    if refusal:
-        return refusal
-    bot_query = entry.get("bot_id") or entry.get("bot")
-    worker = threading.Thread(
-        target=run_grokbot_job, args=(real, text, bot_query), daemon=True
-    )
-    worker.start()
-    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
-
-
-def stop_grokbot_job(sid, reason=""):
-    """End a running Grok Bot turn and wait until its outcome is recorded."""
-    with GROKBOT_LIVE_LOCK:
-        job = GROKBOT_LIVE.get(sid)
-        if job is None:
-            return False
-        job["reason"] = reason
-        job["stopped"] = True
-        job["stop_event"].set()  # The turn itself asks the bot to stop.
-    job["done"].wait(BRIDGE_STOP_WAIT_SEC)
-    return True
-
-
-def grokbot_stop(sid):
-    real = resolve_grokbot_sid(sid)
-    if real is None:
-        return None
-    if not stop_grokbot_job(real):
-        settle_entry(real)
-    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
-
-
-def gemini_image_dir(sid):
-    custom = (os.environ.get("GEMINI_IMAGES_DIR") or "").strip()
-    if custom:
-        return os.path.abspath(os.path.expanduser(custom))
-    return os.path.join(LOGS_DIR, "images", sid)
-
-
-def _gemini_run_turn_accepts(fn, name):
-    try:
-        params = inspect.signature(fn).parameters
-    except (TypeError, ValueError):
-        return False
-    return name in params or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-    )
-
-
-def _gemini_run_turn_accepts_image_dir(fn):
-    return _gemini_run_turn_accepts(fn, "image_dir")
-
-
-def run_gemini_job(
-    sid, prompt, target_id=None, tab_url=None, create_new=True, model=None, effort=None
-):
-    with GEMINI_LIVE_LOCK:
-        job = GEMINI_LIVE[sid]
-    began = job["began"]
-    result = None
-    error = None
-
-    def on_started(info):
-        if not isinstance(info, dict):
-            return
-        tid = info.get("target_id") or ""
-        if tid:
-            fields = {"target_id": tid}
-            if info.get("url"):
-                fields["tab_url"] = info["url"]
-            try:
-                update_registry_session(sid, fields)
-            except OSError:
-                pass
-
-    try:
-        try:
-            turn_kwargs = {
-                "target_id": target_id,
-                "tab_url": tab_url,
-                "create_new": create_new,
-                "timeout": GEMINI_TURN_HARD_SEC,
-                "on_started": on_started,
-                "stop_event": job["stop_event"],
-            }
-            if _gemini_run_turn_accepts_image_dir(gemini_web.run_turn):
-                turn_kwargs["image_dir"] = gemini_image_dir(sid)
-            if model and _gemini_run_turn_accepts(gemini_web.run_turn, "model"):
-                turn_kwargs["model"] = model
-            if effort and _gemini_run_turn_accepts(gemini_web.run_turn, "effort"):
-                turn_kwargs["effort"] = effort
-            result = gemini_web.run_turn(prompt, **turn_kwargs)
-        except (Exception, SystemExit) as exc:
-            error = exc
-        job["duration"] = time_spent(began)
-        with GEMINI_LIVE_LOCK:
-            stopped = job["stopped"]
-            reason = job["reason"]
-        if error is not None:
-            text = ""
-            if stopped:
-                fields = {
-                    "activity": "failed" if reason else "done",
-                    "result": "FAIL " + reason if reason else FAIL_STOPPED,
-                    "files": [],
-                }
-            else:
-                fields = {
-                    "activity": "failed",
-                    "result": "FAIL " + _format_bridge_error(error),
-                    "files": [],
-                }
-        else:
-            extra_fields = {}
-            if isinstance(result, dict):
-                if result.get("target_id"):
-                    extra_fields["target_id"] = result["target_id"]
-                if result.get("url"):
-                    extra_fields["tab_url"] = result["url"]
-                if result.get("selected_model"):
-                    extra_fields["model"] = result["selected_model"]
-                if result.get("selected_effort"):
-                    extra_fields["effort"] = result["selected_effort"]
-                raw_files_in = result.get("files")
-                raw_files = (
-                    [p for p in raw_files_in if isinstance(p, str) and p]
-                    if isinstance(raw_files_in, list)
-                    else []
-                )
-                extra_fields["files"] = [] if stopped else raw_files
-            text, fields = _bridge_outcome(
-                stopped, reason, result, GEMINI_TURN_HARD_SEC, extra_fields, prompt
-            )
-        try:
-            write_bridge_log(sid, text)
-        except OSError as exc:
-            fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
-        fields["duration_sec"] = job["duration"]
-        fields["process_exit_code"] = None
-        update_registry_session(sid, dict(fields, expired=True, settled=True))
-    except OSError as exc:
-        sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
-    except (Exception, SystemExit) as exc:
-        msg = _format_bridge_error(exc)
-        sys.stderr.write("gemini job %s crashed: %s\n" % (sid, msg))
-        try:
-            update_registry_session(
-                sid,
-                {
-                    "activity": "failed",
-                    "result": "FAIL " + msg,
-                    "files": [],
-                    "duration_sec": job["duration"] if job["duration"] is not None else time_spent(began),
-                    "process_exit_code": None,
-                    "expired": True,
-                    "settled": True,
-                },
-            )
-        except OSError:
-            pass
-    finally:
-        if job["duration"] is None:
-            job["duration"] = time_spent(began)
-        with GEMINI_LIVE_LOCK:
-            GEMINI_LIVE.pop(sid, None)
-        job["done"].set()
-
-
-def start_gemini_session(text, run, model=None, effort=None):
-    problem = bridge_problem(gemini_web, "gemini")
-    if problem:
-        return problem
-    sid = "gemini-" + str(uuid.uuid4())
-    job = _new_bridge_job()
-    with GEMINI_LIVE_LOCK:
-        if STOPPING.is_set() or len(GEMINI_LIVE) >= GEMINI_MAX_CONCURRENT:
-            return no_slot("gemini")
-        GEMINI_LIVE[sid] = job
-    extra = {
-        "kind": "gemini",
-        "activity": "processing",
-        "result": "",
-        "preview": text[:80],
-        "expired": False,
-    }
-    if model:
-        extra["model"] = model
-    if effort:
-        extra["effort"] = effort
-    try:
-        record_dispatch(sid, GEMINI_TARGET, run, extra=extra)
-    except Exception:
-        with GEMINI_LIVE_LOCK:
-            GEMINI_LIVE.pop(sid, None)
-        raise
-    worker = threading.Thread(
-        target=run_gemini_job,
-        args=(sid, text, None, None, True, model, effort),
-        daemon=True,
-    )
-    worker.start()
-    payload = {
-        "exit_code": 0,
-        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
-        "stderr": "",
-        "sid": sid,
-    }
-    if run:
-        payload["run"] = run
-    return 200, payload
-
-
-def gemini_send(sid, text, model=None, effort=None):
-    real = resolve_gemini_sid(sid)
-    if real is None:
-        return None
-    if not experimental_enabled("gemini"):
-        return 400, {"error": "unknown gemini target: disabled by PAIHUO_EXPERIMENTAL"}
-    try:
-        run_fn = getattr(gemini_web, "run_turn", None) if gemini_web is not None else None
-    except (Exception, SystemExit):
-        run_fn = None
-    if not callable(run_fn):
-        return 503, {"error": "gemini bridge unavailable"}
-    job = _new_bridge_job()
-    with GEMINI_LIVE_LOCK:
-        if real in GEMINI_LIVE:
-            return 409, {"error": "gemini turn in progress"}
-        if STOPPING.is_set() or len(GEMINI_LIVE) >= GEMINI_MAX_CONCURRENT:
-            return no_slot("gemini")
-        GEMINI_LIVE[real] = job
-    entry, refusal = begin_bridge_turn(real, "gemini", GEMINI_LIVE, GEMINI_LIVE_LOCK)
-    if refusal:
-        return refusal
-    target_id, tab_url = entry.get("target_id"), entry.get("tab_url")
-    worker = threading.Thread(
-        target=run_gemini_job,
-        args=(real, text, target_id, tab_url, False, model, effort),
-        daemon=True,
-    )
-    worker.start()
-    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
-
-
-def stop_gemini_job(sid, reason=""):
-    """End a running Gemini Web turn and wait until its outcome is recorded."""
-    with GEMINI_LIVE_LOCK:
-        job = GEMINI_LIVE.get(sid)
-        if job is None:
-            return False
-        job["reason"] = reason
-        job["stopped"] = True
-        job["stop_event"].set()  # The turn itself presses the stop button.
-    job["done"].wait(BRIDGE_STOP_WAIT_SEC)
-    return True
-
-
-def gemini_stop(sid):
-    real = resolve_gemini_sid(sid)
-    if real is None:
-        return None
-    if not stop_gemini_job(real):
-        settle_entry(real)
-    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
-
-
-def run_doubao_job(sid, prompt):
-    with DOUBAO_LIVE_LOCK:
-        job = DOUBAO_LIVE[sid]
-    began = job["began"]
-    result = None
-    error = None
-    try:
-        try:
-            result = doubao_desktop.run_turn(
-                prompt,
-                timeout=DOUBAO_TURN_HARD_SEC,
-                stop_event=job["stop_event"],
-            )
-        except (Exception, SystemExit) as exc:
-            error = exc
-        job["duration"] = time_spent(began)
-        with DOUBAO_LIVE_LOCK:
-            stopped = job["stopped"]
-            reason = job["reason"]
-        if error is not None:
-            text = ""
-            if stopped:
-                fields = {
-                    "activity": "failed" if reason else "done",
-                    "result": "FAIL " + reason if reason else FAIL_STOPPED,
-                }
-            else:
-                fields = {
-                    "activity": "failed",
-                    "result": "FAIL " + _format_bridge_error(error),
-                }
-        else:
-            text, fields = _bridge_outcome(
-                stopped, reason, result, DOUBAO_TURN_HARD_SEC, {}, prompt
-            )
-        try:
-            write_bridge_log(sid, text)
-        except OSError as exc:
-            fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
-        fields["duration_sec"] = job["duration"]
-        fields["process_exit_code"] = None
-        update_registry_session(sid, dict(fields, expired=True, settled=True))
-    except OSError as exc:
-        sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
-    except (Exception, SystemExit) as exc:
-        msg = _format_bridge_error(exc)
-        sys.stderr.write("doubao job %s crashed: %s\n" % (sid, msg))
-        try:
-            update_registry_session(
-                sid,
-                {
-                    "activity": "failed",
-                    "result": "FAIL " + msg,
-                    "duration_sec": job["duration"] if job["duration"] is not None else time_spent(began),
-                    "process_exit_code": None,
-                    "expired": True,
-                    "settled": True,
-                },
-            )
-        except OSError:
-            pass
-    finally:
-        if job["duration"] is None:
-            job["duration"] = time_spent(began)
-        with DOUBAO_LIVE_LOCK:
-            DOUBAO_LIVE.pop(sid, None)
-        job["done"].set()
-
-
-def start_doubao_session(text, run):
-    problem = bridge_problem(doubao_desktop, "doubao")
-    if problem:
-        return problem
-    sid = "doubao-" + str(uuid.uuid4())
-    job = _new_bridge_job()
-    with DOUBAO_LIVE_LOCK:
-        if STOPPING.is_set() or len(DOUBAO_LIVE) >= DOUBAO_MAX_CONCURRENT:
-            return no_slot("doubao")
-        DOUBAO_LIVE[sid] = job
-    extra = {
-        "kind": "doubao",
-        "activity": "processing",
-        "result": "",
-        "preview": text[:80],
-        "expired": False,
-    }
-    try:
-        record_dispatch(sid, DOUBAO_TARGET, run, extra=extra)
-    except Exception:
-        with DOUBAO_LIVE_LOCK:
-            DOUBAO_LIVE.pop(sid, None)
-        raise
-    worker = threading.Thread(target=run_doubao_job, args=(sid, text), daemon=True)
-    worker.start()
-    payload = {
-        "exit_code": 0,
-        "stdout": json.dumps({"sid": sid}, ensure_ascii=False),
-        "stderr": "",
-        "sid": sid,
-    }
-    if run:
-        payload["run"] = run
-    return 200, payload
-
-
-def doubao_send(sid, _text):
-    real = resolve_doubao_sid(sid)
-    if real is None:
-        return None
-    return 400, {"error": "doubao session cannot send"}
-
-
-def stop_doubao_job(sid, reason=""):
-    """End a running Doubao Work turn and wait until its outcome is recorded."""
-    with DOUBAO_LIVE_LOCK:
-        job = DOUBAO_LIVE.get(sid)
-        if job is None:
-            return False
-        job["reason"] = reason
-        job["stopped"] = True
-        job["stop_event"].set()
-    job["done"].wait(BRIDGE_STOP_WAIT_SEC)
-    return True
-
-
-def doubao_stop(sid):
-    real = resolve_doubao_sid(sid)
-    if real is None:
-        return None
-    if not stop_doubao_job(real):
-        settle_entry(real)
-    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
 
 
 MCP_SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -4757,10 +3733,10 @@ MCP_TOOLS = [
         "name": "targets",
         "description": (
             "List available paihuo execution targets grouped by stability tier "
-            "(each row has tier: 'standard' for Vibe Island, ACP, CLI, A2A, and plugins; "
-            "'experimental' for optional loopback CDP bridges such as grokbot:desktop, "
-            "gemini:web, and doubao:desktop), with supported models and reasoning efforts. "
-            "Experimental adapter faults are isolated and reported inline under 'experimental'."
+            "(each row has tier: 'standard' for Vibe Island, ACP, CLI, A2A, and most plugins; "
+            "'experimental' for plugins that drive a desktop app or web page "
+            "and may break at any time), with supported models and reasoning efforts. "
+            "The state of each plugin is under 'plugins'."
         ),
         "annotations": MCP_READS,
         "inputSchema": MCP_NO_INPUT,
@@ -4784,7 +3760,7 @@ MCP_TOOLS = [
             "properties": {
                 "target": {
                     "type": "string",
-                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web, doubao:desktop, <plugin>:...). <node>/<target> runs on another machine. Mutually exclusive with tasks.",
+                    "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., <plugin>:...). <node>/<target> runs on another machine. Mutually exclusive with tasks.",
                 },
                 "text": {
                     "type": "string",
@@ -4796,7 +3772,7 @@ MCP_TOOLS = [
                 },
                 "model": {
                     "type": "string",
-                    "description": "Optional model identifier. For grokbot:desktop, selects a bot by name or id.",
+                    "description": "Optional model identifier. A plugin may take something else here, such as the name of a bot.",
                 },
                 "effort": {
                     "type": "string",
@@ -5008,11 +3984,11 @@ MCP_TOOLS = [
                 },
                 "model": {
                     "type": "string",
-                    "description": "Optional model override for targets that support switching on send (e.g. gemini:web).",
+                    "description": "Model from this turn on. Only some plugins take it; if the target of another local session does not, 'ignored' says so.",
                 },
                 "effort": {
                     "type": "string",
-                    "description": "Optional thinking level override for targets that support switching on send (e.g. gemini:web).",
+                    "description": "Thinking level from this turn on, see model.",
                 },
             },
             "required": ["sid", "text"],
@@ -5284,21 +4260,15 @@ def exec_merged(args, empty, merge):
 
 def exec_targets(hop=False):
     plugins = load_plugins()
-    exp_rows, exp_problems = collect_experimental_targets()
 
     def merge(out):
-        return merge_local_targets_stdout(
-            simplify_targets_stdout(out), plugins, experimental_rows=exp_rows
-        )
+        return merge_local_targets_stdout(simplify_targets_stdout(out), plugins)
 
     def own():
         status, payload = exec_merged(["start", "--list"], {"targets": []}, merge)
-        if status == 200:
-            if plugins:
-                states = {plugin["name"]: plugin.get("problem", "ok") for plugin in plugins}
-                payload = dict(payload, plugins=states)
-            if exp_problems:
-                payload = dict(payload, experimental=exp_problems)
+        if status == 200 and plugins:
+            states = {plugin["name"]: plugin.get("problem", "ok") for plugin in plugins}
+            payload = dict(payload, plugins=states)
         return status, payload
 
     return with_nodes("/targets", hop, own)
@@ -5330,6 +4300,15 @@ def with_dispatch(payload, sid, target, run, extra=None):
     return dict(payload, sid=sid, **({"run": run} if run else {}))
 
 
+def moved_target(target, name):
+    """/start with a target that is a plugin now, and that plugins.json does not list."""
+    if not experimental_enabled(name):
+        return 400, {"error": "unknown %s target: %s" % (name, EXPERIMENTAL_OFF)}
+    if PLUGINS_PROBLEM:  # It may be installed: the list cannot be read.
+        return plugin_refusal({"problem": PLUGINS_PROBLEM})
+    return 400, {"error": MOVED_HINT.format(target=target, name=name)}
+
+
 def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC):
     if not isinstance(body, dict):
         return 400, {"error": "JSON object required"}
@@ -5348,14 +4327,9 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
         report, run, folder = task_options(body)
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    target = target.strip()
-    if report and not (
-        target == GEMINI_TARGET
-        and gemini_web is not None
-        and callable(getattr(gemini_web, "is_image_prompt", None))
-        and gemini_web.is_image_prompt(text)
-    ):
+    if report:
         text = add_report_suffix(text)
+    target = target.strip()
     model = body.get("model")
     effort = body.get("effort")
     if model is not None:
@@ -5375,27 +4349,14 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
     if target.startswith("a2a:"):
         status, payload = start_a2a_session(target[4:], text, run)
         return status, name_ignored(payload, body, ("folder", "model", "effort"))
-    if target == GROKBOT_TARGET or target.startswith("grokbot:"):
-        if target != GROKBOT_TARGET:
-            return 400, {"error": "unknown grokbot target"}
-        status, payload = start_grokbot_session(text, run, model)
-        return status, name_ignored(payload, body, ("folder", "effort"))
-    if target == GEMINI_TARGET or target.startswith("gemini:"):
-        if target != GEMINI_TARGET:
-            return 400, {"error": "unknown gemini target"}
-        status, payload = start_gemini_session(text, run, model=model, effort=effort)
-        return status, name_ignored(payload, body, ("folder",))
-    if target == DOUBAO_TARGET or target.startswith("doubao:"):
-        if target != DOUBAO_TARGET:
-            return 400, {"error": "unknown doubao target"}
-        status, payload = start_doubao_session(text, run)
-        return status, name_ignored(payload, body, ("folder", "model", "effort"))
     name, colon, rest = target.partition(":")
     plugin = find_plugin(name) if colon else None
     if plugin:
         return start_plugin_session(
             plugin, rest, text, run, body, batch_yield=batch_yield
         )
+    if colon and name in MOVED:
+        return moved_target(target, name)
     args = ["start", target, text]
     if folder is not None:
         args.extend(["--folder", folder])
@@ -6803,24 +5764,24 @@ def exec_send(body, hop=False):
         return 400, {"error": "sid required"}
     if not isinstance(text, str) or text == "":
         return 400, {"error": "text required"}
-    model = body.get("model")
-    effort = body.get("effort")
-    if model is not None and (not isinstance(model, str) or not model):
-        return 400, {"error": "model must be a string"}
-    if effort is not None and (not isinstance(effort, str) or not effort):
-        return 400, {"error": "effort must be a string"}
+    options = {k: body[k] for k in ("model", "effort") if body.get(k) is not None}
+    for key, value in options.items():
+        if not isinstance(value, str) or not value:
+            return 400, {"error": key + " must be a string"}
     sid = sid.strip()
     fields = {key: body[key] for key in ("text", "steer", "model", "effort") if key in body}
     answer = post_to_node("/send", sid, hop, fields, NODE_MAY_RUN)
     if answer:
         return answer
-    for send in (acp_send, cli_send, remote_send, grokbot_send, gemini_send, doubao_send):
-        if send is gemini_send:
-            reply = send(sid, text, model=model, effort=effort)
-        else:
-            reply = send(sid, text)
+    reply = acp_send(sid, text, options)
+    if reply is not None:
+        return reply
+    for send in (cli_send, remote_send):
+        reply = send(sid, text)
         if reply is not None:
-            return reply
+            return reply[0], name_ignored(reply[1], options, options)
+    if _resolve_sid(sid, is_moved_entry):
+        return 410, {"error": MOVED_SESSION}
     # Not before: the clean-up may just have removed the session.
     problem = local_sid_error(sid)
     if problem is not None:
@@ -6842,10 +5803,14 @@ def exec_stop(body, hop=False):
     problem = local_sid_error(sid)
     if problem is not None:
         return problem
-    for stop in (acp_stop, cli_stop, remote_stop, grokbot_stop, gemini_stop, doubao_stop):
+    for stop in (acp_stop, cli_stop, remote_stop):
         reply = stop(sid)
         if reply is not None:
             return reply
+    real = resolve_local_sid(sid)
+    if real:  # It is from before its target was a plugin.
+        settle_entry(real)
+        return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
     return exec_island(["stop", sid])
 
 
@@ -6867,16 +5832,10 @@ def exec_resume(command, body, hop=False):
     answer = post_to_node("/" + command, sid, hop) or local_sid_error(sid)
     if answer:
         return answer
-    for kind, resolve in (
-        ("acp", resolve_acp_sid),
-        ("cli", resolve_cli_sid),
-        ("a2a", resolve_a2a_sid),
-        ("grokbot", resolve_grokbot_sid),
-        ("gemini", resolve_gemini_sid),
-        ("doubao", resolve_doubao_sid),
-    ):
-        if resolve(sid):
-            return 400, {"error": kind + " session cannot resume or restart"}
+    real = resolve_local_sid(sid)
+    if real:
+        kind = local_kind(registry_session(real))
+        return 400, {"error": kind + " session cannot resume or restart"}
     return exec_island([command, sid])
 
 
@@ -7216,7 +6175,6 @@ def count_targets(path, load):
 def health_payload():
     """Counts only: anyone who reaches the port can read this."""
     state, count = island_health()
-    exp_statuses = probe_experimental_statuses()
     hint = {"hint": ISLAND_HINT} if state == "not_running" else {}
     return {
         "status": "ok",
@@ -7226,9 +6184,6 @@ def health_payload():
             "acp": count_targets(ACP_TARGETS_PATH, load_acp_targets),
             "cli": count_targets(CLI_TARGETS_PATH, load_cli_targets),
             "a2a": count_targets(A2A_TARGETS_PATH, load_a2a_targets),
-            "grokbot": int(exp_statuses.get("grokbot", ("absent", ""))[0] == "ok"),
-            "gemini": int(exp_statuses.get("gemini", ("absent", ""))[0] == "ok"),
-            "doubao": int(exp_statuses.get("doubao", ("absent", ""))[0] == "ok"),
             "plugins": count_targets(PLUGINS_PATH, plugin_target_rows),
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
@@ -8961,9 +7916,13 @@ PLUGIN_API = 1
 PLUGIN_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
 PLUGIN_NAME_RULE = "1 to 32 of a-z, 0-9 and -, with a letter first"
 PLUGIN_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-PLUGIN_RESERVED = ("acp", "cli", "a2a", "grokbot", "gemini", "doubao", "island", "paihuo")
+PLUGIN_RESERVED = ("acp", "cli", "a2a", "island", "paihuo")
 PLUGIN_VERSION_MAX = 40
 PLUGIN_OPTIONS = ("folder", "model", "effort")
+CHOICES_RULE = (
+    ' must be a list of {"id": "...", "label": "..."}, each id a text of 1 to %d '
+    "characters" % PLUGIN_VERSION_MAX
+)
 PLUGIN_FIELDS = (
     "api",
     "name",
@@ -8973,10 +7932,14 @@ PLUGIN_FIELDS = (
     "args",
     "targets",
     "accepts",
+    "accepts_on_send",
+    "models",
+    "efforts",
     "multi_turn",
     "concurrent",
     "env",
     "files",
+    "tier",
 )
 PLUGINS_PROBLEM = None  # What stderr was last told about plugins.json.
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -9035,6 +7998,16 @@ def are_plugin_targets(value):
     return ok and 0 < len(value) == len(set(value))
 
 
+def are_choices(value):
+    """Whether it is a list of what a task can ask for, or left out."""
+    return is_list_of(
+        value,
+        lambda item: isinstance(item, dict)
+        and is_short_text(item.get("id"))
+        and is_text(item.get("label", "")),
+    )
+
+
 def manifest_problems(data, called=None):
     """Everything that is wrong with a manifest, in words.
 
@@ -9043,6 +8016,8 @@ def manifest_problems(data, called=None):
     api, name, cmd = (data.get(key) for key in ("api", "name", "cmd"))
     good_name = matches(PLUGIN_NAME)(name)
     concurrent = data.get("concurrent")
+    accepts = data.get("accepts") if isinstance(data.get("accepts"), list) else []
+    later = [key for key in PLUGIN_OPTIONS[1:] if key in accepts]
     checks = (
         (
             type(api) is int and api == PLUGIN_API,
@@ -9071,6 +8046,13 @@ def manifest_problems(data, called=None):
             "accepts must be a list of names out of " + ", ".join(PLUGIN_OPTIONS),
         ),
         (
+            is_list_of(data.get("accepts_on_send"), lambda value: value in later),
+            "accepts_on_send must be a list of model, effort or both, "
+            "and accepts must have them too",
+        ),
+        (are_choices(data.get("models")), "models" + CHOICES_RULE),
+        (are_choices(data.get("efforts")), "efforts" + CHOICES_RULE),
+        (
             isinstance(data.get("multi_turn"), (bool, type(None))),
             "multi_turn must be true or false",
         ),
@@ -9085,6 +8067,10 @@ def manifest_problems(data, called=None):
         (
             isinstance(data.get("files"), (bool, type(None))),
             "files must be true or false",
+        ),
+        (
+            data.get("tier") in (None,) + ADAPTER_TIERS,
+            "tier must be " + " or ".join(ADAPTER_TIERS),
         ),
     )
     return [words for ok, words in checks if not ok]
@@ -9128,10 +8114,13 @@ def plugin_config(data, folder, permission, timeout):
         "args": [resolve_acp_exec_path(a, folder) for a in data.get("args") or []],
         "targets": data["targets"],
         "accepts": data.get("accepts") or [],
+        "accepts_on_send": data.get("accepts_on_send") or [],
+        "choices": {k: data[k] for k in ("models", "efforts") if data.get(k)},
         "multi_turn": not once,
         "concurrent": data.get("concurrent"),
         "env": data.get("env") or [],
         "files": data.get("files") is True,
+        "tier": data.get("tier") or ADAPTER_TIER_STANDARD,
         "permission": permission,
         "timeout": timeout,
     }
@@ -9155,6 +8144,8 @@ def load_plugin(name, entry):
         problems += more
     else:
         problems.append("name in plugins.json must be " + PLUGIN_NAME_RULE)
+    if data.get("tier") == ADAPTER_TIER_EXPERIMENTAL and not experimental_enabled(name):
+        problems = [EXPERIMENTAL_OFF]
     if problems:
         return {"name": name, "problem": "; ".join(problems)}
     return plugin_config(data, folder, permission, timeout)
@@ -9185,6 +8176,8 @@ def load_plugins():
     if problem and problem != PLUGINS_PROBLEM:
         sys.stderr.write(problem + "\n")
     PLUGINS_PROBLEM = problem
+    if not problem:  # Else nobody knows all names.
+        warn_of_unknown_experimental(out)
     return list(out.values())
 
 
@@ -9199,13 +8192,15 @@ def plugin_target_rows(plugins=None):
     rows = []
     for plugin in load_plugins() if plugins is None else plugins:
         items = [{"name": name} for name in plugin.get("targets", ())]
-        rows += target_rows(plugin["name"], items)
+        more = target_rows(plugin["name"], items, plugin.get("tier"))
+        rows += [dict(row, **plugin["choices"]) for row in more]
     return rows
 
 
 def plugin_target(plugin, name, options):
     """One target of a plugin for AcpClient. The options are what a task sets."""
-    return dict(plugin, meta={"paihuo": {"target": name, **options}})
+    told = {"target": name, "permission": plugin["permission"], **options}
+    return dict(plugin, meta={"paihuo": told})
 
 
 def plugin_label(plugin):

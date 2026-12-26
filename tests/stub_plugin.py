@@ -16,6 +16,7 @@ from urllib.parse import quote
 # What it says it can do if its behaviour at the start is called like that.
 CAN = {
     "resume": {"sessionCapabilities": {"resume": {}}},
+    "choosy": {"sessionCapabilities": {"resume": {}}},
     "load": {"loadSession": True},
 }
 
@@ -124,7 +125,7 @@ def main():
         session["login"] = os.environ.get("ECHO_TOKEN")
         sys.stderr.write("my key is %s\n" % os.environ.get("ECHO_TOKEN"))
         sys.stderr.flush()
-    target, turn, waiting, folder = "plain", 0, None, None
+    target, turn, waiting, folder, model = "plain", 0, None, None, None
     if start.startswith("as-"):
         target = start[3:]
     for line in sys.stdin:
@@ -133,6 +134,10 @@ def main():
         msg = json.loads(line)
         method, params = msg.get("method"), msg.get("params") or {}
         reply = {"jsonrpc": "2.0", "id": msg.get("id")}
+        model = params.get("_meta", {}).get("paihuo", {}).get("model", model)
+        if start == "choosy" and model == "wrong" and "id" in msg:
+            send(dict(reply, error={"code": -32000, "message": "unknown model wrong"}))
+            continue
         if method == "initialize":
             result = {"protocolVersion": 2 if start == "v2" else 1}
             if start in CAN:

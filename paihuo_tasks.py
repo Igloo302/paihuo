@@ -40,7 +40,7 @@ RUN_LABEL = re.compile(r"run-[0-9a-f]{12}(?:-(\d+))?")  # And how many tasks it 
 OWN_SID = re.compile(r"((?:[\w-]+/)?(?:acp|cli|a2a)-[0-9a-f]{8})-[0-9a-f-]+")
 TARGET = re.compile(r"([\w-]+/)?[a-z][a-z0-9-]*:[A-Za-z0-9][A-Za-z0-9._-]*", re.A)
 OWN_TARGET = re.compile(r"([\w-]+/)?(acp|cli|a2a):.*")
-# Built in or a plugin, switched off or not installed: the service knows which.
+# Plugins that may be missing or switched off: the service says which, and how to get one.
 WINDOW_KINDS = ("gemini", "grokbot", "doubao")
 NO_ISLAND = "vibe-island/bin/island"  # In what the service says on a computer without it.
 STOPPING = "paihuo is stopping"
@@ -102,7 +102,6 @@ EXPLAINED = (
     (r"cannot send", "这个目标不能接着说，要重新派"),
     (r"turn in progress", "上一轮还没做完，先等：paihuo wait <sid>"),
     (r"^[a-z0-9-]+ session expired", "会话已经结束，不能接着说，要重新派"),
-    (r"bridge unavailable", "这个目标的模块没有加载，现在用不了，原因见 paihuo scan"),
     (r"the command still runs", "paihuo 重启前启动的命令还在跑，它停不了，先看看那个程序"),
     (
         r"node unreachable|no answer from node",
@@ -231,7 +230,7 @@ class Service(object):
             raise unreachable("invalid_answer", message, "看日志：paihuo logs")
         if status == 401:
             raise self.wrong_key()
-        # With `node` another machine stops. And a bridge that is not there is a 503 too.
+        # With `node` another machine stops.
         if status == 503 and payload.get("error") == STOPPING and not payload.get("node"):
             message = "paihuo 正在停止。"
             raise unreachable("not_running", message, "过几秒再试，或者 paihuo start")
@@ -944,7 +943,7 @@ def listed(service, kind):
 
 def say_problems(answer):
     """Who is missing in a list, and why."""
-    for group in ("nodes", "plugins", "experimental"):
+    for group in ("nodes", "plugins"):
         for name, state in (answer.get(group) or {}).items():
             if state != "ok":
                 cli.err_say("[注意] %s：%s" % (name, one_line(state)))
@@ -957,8 +956,7 @@ def cmd_targets(args):
         raise usage_error("targets", "targets 后面不用写别的。")
     rows, answer = listed(Service(), "targets")
     if cli.JSON_MODE:
-        keys = ("nodes", "plugins", "experimental", "island")
-        more = {key: answer[key] for key in keys if key in answer}
+        more = {key: answer[key] for key in ("nodes", "plugins", "island") if key in answer}
         cli.emit_json(dict({"ok": True, "command": "targets", "targets": rows}, **more))
         return cli.EXIT_OK
     if rows:

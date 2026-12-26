@@ -512,6 +512,11 @@ def _download_via_ui_button(
         raise ValueError("no full-size download button found for image index %d" % int(button_index))
 
     gw = _get_gemini_web()
+    target_port = gw.CDP_PORT if port is None else port
+    st = gw.cdp_status(target_port)
+    if st.get("mode") != "http":
+        # The folder counts for every download in that browser, and is removed again.
+        raise ValueError("the download button is only used in a Chrome of its own")
     abs_out_dir = os.path.abspath(os.path.expanduser(out_dir))
     os.makedirs(abs_out_dir, mode=0o700, exist_ok=True)
     tmp_dir = os.path.join(abs_out_dir, ".cdp-dl-%d-%d" % (os.getpid(), time.time_ns()))
@@ -519,9 +524,7 @@ def _download_via_ui_button(
     bcdp = None
     menu_opened = False
     try:
-        target_port = gw.CDP_PORT if port is None else port
-        st = gw.cdp_status(target_port)
-        browser_ws = (st.get("ws_url") or "").strip() if isinstance(st, dict) else ""
+        browser_ws = (st.get("ws_url") or "").strip()
         if browser_ws:
             try:
                 bcdp = gw.CDP(gw._WS(browser_ws), stop_event=stop_event)
@@ -956,7 +959,7 @@ def list_gemini_tabs(port=None):
     if not st.get("ok"):
         raise gw.GeminiWebError(
             "Chrome debug port %s not reachable. Enable chrome://inspect/#remote-debugging "
-            "or run: python3 gemini_web.py launch" % target_port
+            "or run: python3 %s launch" % (target_port, os.path.abspath(gw.__file__))
         )
     if st.get("mode") == "http":
         targets = gw.list_targets(st["port"]) or []

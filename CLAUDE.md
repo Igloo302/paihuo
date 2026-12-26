@@ -9,7 +9,7 @@ This file provides repository guidance for Claude Code and other coding agents w
 - **Zero third-party runtime dependencies** (Python 3.9+ stdlib only). Do not introduce frontend build chains, built-in UIs, or implicit LLM calls inside the kernel.
 - Keep target adapters clearly separated:
   - **Stable / Standard:** `cli:`, `acp:`, `a2a:`, `<plugin>:`, `<node>/`, Island bridge.
-  - **Experimental:** `grokbot:desktop`, `gemini:web`, `doubao:desktop` (loopback CDP only; optional modules).
+  - **Experimental:** the plugins in `experimental/` (`grokbot`, `gemini`, `doubao`; loopback CDP only), which are not installed by default.
 
 ## Key Files
 

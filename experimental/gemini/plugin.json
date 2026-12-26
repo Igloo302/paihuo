@@ -1,0 +1,77 @@
+{
+  "api": 1,
+  "name": "gemini",
+  "version": "1.0.0",
+  "about": "Experimental: gives a task to gemini.google.com in Chrome",
+  "cmd": "python3",
+  "args": [
+    "plugin.py"
+  ],
+  "targets": [
+    "web"
+  ],
+  "accepts": [
+    "model",
+    "effort"
+  ],
+  "accepts_on_send": [
+    "model",
+    "effort"
+  ],
+  "models": [
+    {
+      "id": "auto",
+      "label": "Auto — Adapts to your needs"
+    },
+    {
+      "id": "helium",
+      "label": "Helium — Everyday help"
+    },
+    {
+      "id": "neon",
+      "label": "Neon — Deeper analysis"
+    },
+    {
+      "id": "carbon",
+      "label": "Carbon — Code & complex work"
+    }
+  ],
+  "efforts": [
+    {
+      "id": "low",
+      "label": "Low — Fast and efficient"
+    },
+    {
+      "id": "medium",
+      "label": "Medium — Balanced depth"
+    },
+    {
+      "id": "high",
+      "label": "High — Extra thorough"
+    }
+  ],
+  "concurrent": 1,
+  "env": [
+    "GEMINI_CDP_PORT",
+    "GEMINI_CDP_WS_URL",
+    "GEMINI_CHROME_BIN",
+    "GEMINI_CHROME_PROFILE",
+    "GEMINI_WEB_URL",
+    "GEMINI_BRING_TO_FRONT",
+    "GEMINI_IDLE_CLOSE_BROWSER_SEC",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "XDG_CURRENT_DESKTOP",
+    "DESKTOP_SESSION",
+    "XDG_SESSION_TYPE",
+    "KDE_SESSION_VERSION"
+  ],
+  "files": true,
+  "tier": "experimental"
+}

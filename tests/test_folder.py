@@ -224,7 +224,9 @@ class ListedFolderTest(FolderCase):
         profile = self.at_home("code", "chrome")
         os.makedirs(os.path.join(profile, "Default"))
         os.symlink(profile, self.at_home("link"))
-        for value in (profile, self.at_home("link"), profile + "/../chrome/"):
+        # The plugin takes a path that is not absolute from the folder of paihuo.
+        relative = os.path.relpath(profile, self.dir)
+        for value in (profile, self.at_home("link"), profile + "/../chrome/", relative):
             with mock.patch.dict(os.environ, GEMINI_CHROME_PROFILE=value):
                 for folder in ("~/code", "~/code/chrome", "~/code/chrome/Default"):
                     error = self.assertForbidden(folder)
@@ -236,7 +238,8 @@ class ListedFolderTest(FolderCase):
         profile = self.at_home("code", "doubao")
         os.makedirs(os.path.join(profile, "Default"))
         os.symlink(profile, self.at_home("doubao-link"))
-        for value in (profile, self.at_home("doubao-link"), profile + "/../doubao/"):
+        relative = os.path.relpath(profile, self.dir)
+        for value in (profile, self.at_home("doubao-link"), profile + "/../doubao/", relative):
             with mock.patch.dict(os.environ, DOUBAO_PROFILE=value):
                 for folder in ("~/code", "~/code/doubao", "~/code/doubao/Default"):
                     error = self.assertForbidden(folder)

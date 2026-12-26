@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -171,11 +172,13 @@ class ToldTest(SessionCase):
         self.wait(payload["sid"])
         self.assertEqual(self.messages(), self.sent())
 
-    def test_a_plugin_is_told_its_target(self):
-        self.add()
-        self.wait(self.start("echo:loud"))
-        meta = ', "_meta": {"paihuo": {"target": "loud"}}'
-        self.assertEqual(self.messages(), self.sent(meta))
+    def test_a_plugin_is_told_its_target_and_its_permission(self):
+        for permission in ("work", "readonly"):
+            self.add(enabled={"permission": permission})
+            self.wait(self.start("echo:loud"))
+            told = ', "_meta": {"paihuo": {"target": "loud", "permission": "%s"}}'
+            self.assertEqual(self.messages(), self.sent(told % permission))
+            os.unlink(self.heard)
 
     def test_it_is_told_what_it_accepts(self):
         self.add(accepts=["effort", "model"])
@@ -183,7 +186,7 @@ class ToldTest(SessionCase):
         self.assertEqual(status, 200, payload)
         self.assertNotIn("ignored", payload)
         self.wait(payload["sid"])
-        told = '{"target": "plain", "model": "big", "effort": "high"}'
+        told = '{"target": "plain", "permission": "work", "model": "big", "effort": "high"}'
         self.assertEqual(self.messages(), self.sent(', "_meta": {"paihuo": %s}' % told))
 
     def test_the_rest_is_listed_as_ignored(self):
@@ -193,8 +196,70 @@ class ToldTest(SessionCase):
         self.assertEqual(status, 200, payload)
         self.assertEqual(payload["ignored"], ["folder", "effort"])
         self.wait(payload["sid"])
-        told = ', "_meta": {"paihuo": {"target": "plain", "model": "big"}}'
-        self.assertEqual(self.messages(), self.sent(told))
+        told = '{"target": "plain", "permission": "work", "model": "big"}'
+        self.assertEqual(self.messages(), self.sent(', "_meta": {"paihuo": %s}' % told))
+
+    def test_a_send_changes_what_the_plugin_takes_then(self):
+        """From now on: a process that opens the session again is told, too."""
+        args = [STUB_PLUGIN, os.path.join(self.dir, "heard.txt"), "resume"]
+        self.add(args=args, accepts=["model", "effort"], accepts_on_send=["model"])
+        sid = self.start("echo:plain", model="big", effort="high")
+        self.wait(sid)
+
+        def heard():
+            """_meta of the last message, and of the one before it."""
+            self.wait(sid)
+            last = [json.loads(line) for line in self.messages()[-2:]]
+            return [message["params"].get("_meta") for message in reversed(last)]
+
+        status, payload = self.post("/send", sid, text="x", model="small", effort="low")
+        self.assertEqual((status, payload["ignored"]), (200, ["effort"]), payload)
+        self.assertEqual(heard()[0], {"paihuo": {"model": "small"}})
+        self.assertNotIn("ignored", self.post("/send", sid, text="x")[1])
+        self.assertIsNone(heard()[0])
+        self.post("/stop", sid)
+        payload = self.post("/send", sid, text="x", model="tiny", effort="low")[1]
+        self.assertEqual(payload["ignored"], ["effort"])
+        opened = {"target": "plain", "permission": "work", "model": "tiny", "effort": "high"}
+        self.assertEqual(heard(), [{"paihuo": {"model": "tiny"}}, {"paihuo": opened}])
+        entry = self.entry(sid)
+        self.assertEqual((entry["model"], entry["effort"]), ("tiny", "high"))
+        self.post("/stop", sid)
+        self.post("/send", sid, text="x")
+        self.assertEqual(heard(), [None, {"paihuo": opened}])
+
+    def test_a_send_corrects_a_wrong_model(self):
+        """Also if the plugin refuses it as soon as it opens the session again."""
+        args = [STUB_PLUGIN, os.path.join(self.dir, "heard.txt"), "choosy"]
+        self.add(args=args, accepts=["model"], accepts_on_send=["model"])
+        sid = self.start("echo:plain", model="big")
+        self.wait(sid)
+        self.assertEqual(self.post("/send", sid, text="x", model="wrong")[0], 200)
+        self.assertEqual(self.wait(sid), "failed")
+        self.post("/stop", sid)
+        status, payload = self.post("/send", sid, text="x")
+        self.assertEqual((status, payload["error"]), (502, "acp reopen failed"))
+        self.assertIn("unknown model wrong", payload["stderr"])
+        self.assertEqual(self.post("/send", sid, text="x", model="small")[0], 200)
+        self.assertEqual(self.wait(sid), "waiting_for_input")
+        # A wrong one that opens no session changes nothing.
+        self.post("/stop", sid)
+        self.assertEqual(self.post("/send", sid, text="x", model="wrong")[0], 502)
+        self.assertEqual(self.post("/send", sid, text="x")[0], 200)
+
+    def test_a_send_says_what_is_ignored(self):
+        self.add(accepts=["model"])
+        for target in ("echo:plain", "acp:ok"):
+            sid = self.start(target)
+            self.wait(sid)
+            answer = self.post("/send", sid, text="x", model="big", effort="low")
+            self.assertEqual((answer[0], answer[1]["ignored"]), (200, ["model", "effort"]))
+            self.wait(sid)
+        self.assertNotIn("_meta", self.messages()[-1])
+        for field in ("model", "effort"):
+            for bad in (5, ""):
+                answer = self.post("/send", sid, text="x", **{field: bad})
+                self.assertEqual(answer, (400, {"error": field + " must be a string"}))
 
     def test_a_folder_that_is_accepted_is_checked_and_used(self):
         self.mod.FOLDER_ROOTS = [self.dir]
@@ -202,7 +267,8 @@ class ToldTest(SessionCase):
         os.makedirs(work)
         self.add(accepts=["folder"], targets=["where"])
         self.assertEqual(self.outcome("echo:where", folder=work)[1], work)
-        self.assertEqual(self.messages()[1], NEW % (work, ', "_meta": {"paihuo": {"target": "where"}}'))
+        told = ', "_meta": {"paihuo": {"target": "where", "permission": "work"}}'
+        self.assertEqual(self.messages()[1], NEW % (work, told))
         for folder, status in ((self.dir, 403), ("/", 403), ("app", 400)):
             answer = self.try_start("echo:where", folder=folder)
             self.assertEqual(answer[0], status, answer)
@@ -416,6 +482,35 @@ class ConcurrentTest(SessionCase):
         answers = self.together(4, lambda: self.try_start("echo:plain")[0])
         self.assertEqual(sorted(answers), [200, 429, 429, 429])
 
+    def test_a_session_that_is_ending_makes_room(self):
+        """It was idle for too long: no task is at work, so nobody has to try again."""
+        args = [STUB_PLUGIN, os.path.join(self.dir, "heard.txt"), "stubborn"]
+        begin, exit_codes = self.mod.AcpClient.start_process, []
+
+        def start_process(new):
+            exit_codes.append(client.proc.poll())
+            return begin(new)
+
+        for own, all_together in ((1, 4), (None, 1)):
+            self.add(args=args, concurrent=own)
+            sid = self.start("echo:plain")
+            self.wait(sid)
+            client = self.mod.ACP_LIVE[sid]
+            with mock.patch.multiple(
+                self.mod, ACP_IDLE_TTL_SEC=0, ACP_MAX_CONCURRENT=all_together
+            ), mock.patch.object(self.mod.AcpClient, "start_process", start_process):
+                reaper = threading.Thread(target=self.mod.reap_acp_idle)
+                reaper.start()
+                self.until(lambda: client.closed)
+                answers = self.together(2, lambda: self.try_start("echo:plain"))
+                reaper.join()
+            self.assertEqual(sorted(status for status, _body in answers), [200, 429])
+            self.assertEqual(self.entry(sid)["activity"], "done")
+            for _status, payload in answers:
+                self.post("/stop", payload.get("sid", sid))
+        self.assertEqual(len(exit_codes), 2)
+        self.assertNotIn(None, exit_codes)  # Never two processes at a time.
+
     def test_a_failed_session_makes_room_in_its_own_plugin(self):
         self.add(targets=["limit", "plain"], concurrent=1)
         failed = self.start("echo:limit")
@@ -477,9 +572,8 @@ class NodeTest(SessionCase):
         self.assertEqual(payload["nodes"], {"box": "ok"})
         self.assertEqual(payload["plugins"], {"echo": "ok"})  # Those of this machine.
         ids = [row["id"] for row in data["targets"]]
-        self.assertEqual(ids[-3:], ["box/echo:plain", "box/echo:loud", "box/gemini:web"])
-        self.assertLess(ids.index("echo:mine"), ids.index("gemini:web"))
-        self.assertLess(ids.index("gemini:web"), ids.index("box/acp:mock"))
+        self.assertEqual(ids[-2:], ["box/echo:plain", "box/echo:loud"])
+        self.assertLess(ids.index("echo:mine"), ids.index("box/acp:mock"))
 
     def test_a_task_for_a_plugin_there(self):
         status, payload = self.try_start("box/echo:loud", model="big", effort="high")

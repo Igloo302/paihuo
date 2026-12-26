@@ -891,11 +891,25 @@ class PluginTest(Memory, PluginCase):
         self.assertEqual(self.send(sid)[0], 200)
         self.wait(sid)
         self.assertEqual(self.result(sid)["result"], "2 turns")
-        meta = {"paihuo": {"target": "plain", "model": "big", "effort": "high"}}
+        meta = {"target": "plain", "permission": "work", "model": "big", "effort": "high"}
+        meta = {"paihuo": meta}
         by_name = dict(self.calls())
         self.assertEqual(by_name["session/new"]["_meta"], meta)
         self.assertEqual(by_name["session/resume"]["_meta"], meta)
         self.assertEqual(self.mod.registry_session(sid)["plugin"], "echo 2")
+
+    def test_it_is_told_the_permission_that_counts_now(self):
+        self.add()
+        sid = self.first()
+        self.add(enabled={"permission": "readonly"})
+        self.assertEqual(self.send(sid)[0], 200)
+        self.wait(sid)
+        told = [
+            (name, params["_meta"]["paihuo"]["permission"])
+            for name, params in self.calls()
+            if name in ("session/new", "session/resume")
+        ]
+        self.assertEqual(told, [("session/new", "work"), ("session/resume", "readonly")])
 
     def test_what_the_user_or_the_author_has_changed_counts(self):
         self.add()
