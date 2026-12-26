@@ -171,11 +171,13 @@ class ToldTest(SessionCase):
         self.wait(payload["sid"])
         self.assertEqual(self.messages(), self.sent())
 
-    def test_a_plugin_is_told_its_target(self):
-        self.add()
-        self.wait(self.start("echo:loud"))
-        meta = ', "_meta": {"paihuo": {"target": "loud"}}'
-        self.assertEqual(self.messages(), self.sent(meta))
+    def test_a_plugin_is_told_its_target_and_its_permission(self):
+        for permission in ("work", "readonly"):
+            self.add(enabled={"permission": permission})
+            self.wait(self.start("echo:loud"))
+            told = ', "_meta": {"paihuo": {"target": "loud", "permission": "%s"}}'
+            self.assertEqual(self.messages(), self.sent(told % permission))
+            os.unlink(self.heard)
 
     def test_it_is_told_what_it_accepts(self):
         self.add(accepts=["effort", "model"])
@@ -183,7 +185,7 @@ class ToldTest(SessionCase):
         self.assertEqual(status, 200, payload)
         self.assertNotIn("ignored", payload)
         self.wait(payload["sid"])
-        told = '{"target": "plain", "model": "big", "effort": "high"}'
+        told = '{"target": "plain", "permission": "work", "model": "big", "effort": "high"}'
         self.assertEqual(self.messages(), self.sent(', "_meta": {"paihuo": %s}' % told))
 
     def test_the_rest_is_listed_as_ignored(self):
@@ -193,8 +195,8 @@ class ToldTest(SessionCase):
         self.assertEqual(status, 200, payload)
         self.assertEqual(payload["ignored"], ["folder", "effort"])
         self.wait(payload["sid"])
-        told = ', "_meta": {"paihuo": {"target": "plain", "model": "big"}}'
-        self.assertEqual(self.messages(), self.sent(told))
+        told = '{"target": "plain", "permission": "work", "model": "big"}'
+        self.assertEqual(self.messages(), self.sent(', "_meta": {"paihuo": %s}' % told))
 
     def test_a_folder_that_is_accepted_is_checked_and_used(self):
         self.mod.FOLDER_ROOTS = [self.dir]
@@ -202,7 +204,8 @@ class ToldTest(SessionCase):
         os.makedirs(work)
         self.add(accepts=["folder"], targets=["where"])
         self.assertEqual(self.outcome("echo:where", folder=work)[1], work)
-        self.assertEqual(self.messages()[1], NEW % (work, ', "_meta": {"paihuo": {"target": "where"}}'))
+        told = ', "_meta": {"paihuo": {"target": "where", "permission": "work"}}'
+        self.assertEqual(self.messages()[1], NEW % (work, told))
         for folder, status in ((self.dir, 403), ("/", 403), ("app", 400)):
             answer = self.try_start("echo:where", folder=folder)
             self.assertEqual(answer[0], status, answer)

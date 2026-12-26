@@ -116,7 +116,7 @@ def run(proc, folder, base):
     status, reply = wait_until_up(proc, base)
     ok = status == 200 and (reply or {}).get("status") == "ok"
     check("the server starts and /health answers", ok, (status, reply))
-    counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "grokbot": 0, "gemini": 1, "doubao": 0}
+    counts = {"island": None, "acp": 1, "cli": 0, "a2a": 1, "gemini": 1}
     counts.update(plugins=0, nodes=1)
     check("/health counts the targets", reply.get("targets") == counts, reply)
 
@@ -184,7 +184,7 @@ def write_config(folder, name, *rows):
 def copy_paihuo(folder):
     os.mkdir(folder)
     shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
-    for bridge in ("grokbot_desktop.py", "gemini_web.py", "gemini_web_images.py", "doubao_desktop.py"):
+    for bridge in ("gemini_web.py", "gemini_web_images.py"):
         src = os.path.join(ROOT, bridge)
         if os.path.exists(src):
             shutil.copy(src, folder)

@@ -21,7 +21,9 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# The folder of paihuo, seen from plugins/doubao. An update replaces the folder of the
+# plugin, and the sign-in has to last.
+BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
 def _port(name, default):
@@ -51,15 +53,16 @@ def _default_app_path():
 
 
 APP_PATH = _default_app_path()
-PROFILE_DIR = os.environ.get("DOUBAO_PROFILE") or os.path.join(BASE_DIR, "doubao-profile")
+# Relative to the folder of paihuo, not to workspace/, where a plugin runs.
+PROFILE_DIR = os.path.join(BASE_DIR, os.environ.get("DOUBAO_PROFILE") or "doubao-profile")
 TURN_HARD_SEC = 600
 LOAD_TIMEOUT_SEC = 30
 CONNECT_SEC = 20
 POLL_SEC = 1
 POLL_TRIES = 5  # so many failed polls in a row end the turn
 SEND_CHECK_SEC = 15
-LOCAL_SETTLE_SEC = 5
-STOP_TRY_SEC = 4  # less than paihuo waits for the end of a turn
+LOCAL_SETTLE_SEC = 5  # so long the page may leave open where the task runs
+STOP_TRY_SEC = 4  # less than the 5 seconds until paihuo kills the plugin
 STOP_AGAIN_SEC = 0.3
 CHAT_URL_RE = re.compile(
     r"^(?:doubao|doubaowork|chrome)://(?:doubao|doubaowork)-chat/chat",
@@ -70,7 +73,10 @@ SPENT_RE = re.compile(
     r"(?:[，,]\s*(下个月|下月|下周|明天|明日)恢复为你服务)?[。！!.]?"
 )
 SPENT_MAX_CHARS = 160
-ACTS = {
+# Kinds of blocks in a message.
+TEXT = 10000
+THOUGHT = 10040
+TOOLS = {
     10008: "运行代码",
     10016: "调用工具",
     10019: "操作文件",
@@ -93,13 +99,19 @@ ACTS = {
     10087: "改代码",
     10100: "操作电脑",
 }
+LOCAL_FILE_TOOLS = (10028, 10063)
 RUNTIME = {1: "cloud", 2: "local", 3: "cloud"}
+IN_WINDOW = "What it has written is in the window of Doubao Work"
 # A proxy from the environment is of no use for a port of this computer.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class DoubaoError(Exception):
     pass
+
+
+class NotInCloud(DoubaoError):
+    """The task runs on this computer, or the page does not say where."""
 
 
 class Stopped(DoubaoError):
@@ -112,11 +124,6 @@ def _pause(stop_event, seconds=0):
         time.sleep(seconds)
     elif stop_event.wait(seconds):
         raise Stopped("stopped")
-
-
-def child_env():
-    """The environment for the app. paihuo puts its own function here."""
-    return dict(os.environ)
 
 
 def missing():
@@ -281,7 +288,11 @@ def _start_app(port=None, profile_dir=None):
     else:
         args = [binary] + cdp_args
     subprocess.Popen(
-        args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env()
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,  # It stays open when the session ends.
     )
 
 
@@ -332,7 +343,7 @@ def _validate_loopback_ws(url):
 
 
 class _WS(object):
-    def __init__(self, url, timeout=8):
+    def __init__(self, url, timeout=8, stop_event=None):
         parsed = _validate_loopback_ws(url)
         host = parsed.hostname
         port = parsed.port or 80
@@ -353,12 +364,15 @@ class _WS(object):
                 "\r\n" % (path, host, port, key)
             )
             self.sock.sendall(req.encode("ascii"))
+            deadline = time.time() + timeout
             buf = b""
             while b"\r\n\r\n" not in buf:
-                chunk = self.sock.recv(4096)
-                if not chunk:
-                    raise DoubaoError("CDP websocket handshake closed")
-                buf += chunk
+                _pause(stop_event)  # An app that hangs takes the connection and is silent.
+                if time.time() >= deadline:
+                    raise DoubaoError("CDP websocket handshake timed out")
+                self._rx = b""
+                if self.wait(0.2):
+                    buf += self._rx
             header, rest = buf.split(b"\r\n\r\n", 1)
             if b"101" not in header.split(b"\r\n", 1)[0]:
                 raise DoubaoError("CDP websocket handshake failed")
@@ -535,7 +549,7 @@ def connect(port=None, profile_dir=None, stop_event=None, timeout=None):
             break
         ws_url = page["webSocketDebuggerUrl"]
         try:
-            cdp = CDP(_WS(ws_url, timeout=min(8, left)), stop_event=stop_event)
+            cdp = CDP(_WS(ws_url, timeout=min(8, left), stop_event=stop_event), stop_event=stop_event)
             return cdp, active_port
         except Stopped:
             raise
@@ -711,15 +725,6 @@ SEND_JS = _js(r"""
 READ_JS = _js(
     """
   const sends = $$("[data-testid=send_message]");
-  const ACTS = %s;
-  const acts = [];
-  for (const el of $$("[data-testid=receive_message]")) {
-    const m = message(el);
-    for (const b of (m && m.content_blocks_v2) || []) {
-      const a = ACTS[b && b.block_type];
-      if (a && !acts.includes(a)) acts.push(a);
-    }
-  }
   const MODE = /^(本地运行|云端运行|本地电脑|云电脑)$/;
   const mb =
     $("[data-testid=chat_input_action_mode]") ||
@@ -748,26 +753,20 @@ READ_JS = _js(
   const runtime = places.includes("local") ? "local" : places.length ? "cloud" : "";
   const r = message($$("[data-testid=receive_message]").pop());
   if (!r) {
-    return { sends: sends.length, reply: false, acts, mode, runtime, text: "", reasoning: "", finished: false, url: location.href };
+    return { sends: sends.length, reply: false, mode, runtime, blocks: [], finished: false, url: location.href };
   }
-  const blocks = r.content_blocks_v2 || [];
-  const thinking = new Set(blocks.filter((b) => b.block_type === 10040).map((b) => b.block_id));
-  let text = "", reasoning = "";
-  for (const b of blocks) {
+  const blocks = (r.content_blocks_v2 || []).filter(Boolean).map((b) => {
     const t = b.content && b.content.text_block;
-    if (b.block_type !== 10000 || !t || typeof t.text !== "string") continue;
-    if (b.parent_id && thinking.has(b.parent_id)) reasoning += t.text;
-    else text += t.text;
-  }
+    const text = t && typeof t.text === "string" ? t.text : "";
+    return { id: b.block_id, parent: b.parent_id, type: b.block_type, text };
+  });
   const ext = r.ext || {};
   return {
     sends: sends.length,
     reply: true,
-    acts,
     mode,
     runtime,
-    text,
-    reasoning,
+    blocks,
     finished: ext.is_finish === "1" || !!(r.final_status && r.final_status.session),
     status: (r.final_status && r.final_status.session) || "",
     reason: ext.finish_reason_chat || "",
@@ -775,10 +774,7 @@ READ_JS = _js(
     url: location.href,
   };
 """
-    % (
-        json.dumps({str(k): v for k, v in ACTS.items()}, ensure_ascii=False),
-        json.dumps({str(k): v for k, v in RUNTIME.items()}),
-    )
+    % json.dumps({str(k): v for k, v in RUNTIME.items()})
 )
 
 STOP_JS = _js(r"""
@@ -795,6 +791,48 @@ STOP_JS = _js(r"""
   }
   return true;
 """)
+
+
+def read_blocks(blocks):
+    """The answer in a message: (the text after the last tool, the name of that tool).
+
+    What the app says between its tools is only about its work. A block can be inside
+    another one, and text inside a thought or a tool is no answer.
+    """
+    numbers = {block["id"]: n for n, block in enumerate(blocks) if block.get("id")}
+    last, tool, said = [], "", []
+    for n, block in enumerate(blocks):
+        way = []  # From the outermost block around this one to itself.
+        while n is not None and n not in way:
+            way.insert(0, n)
+            n = numbers.get(blocks[n].get("parent"))
+        kinds = [blocks[n].get("type") for n in way]
+        if kinds[-1] in TOOLS:
+            if way > last:
+                last, tool = way, TOOLS[kinds[-1]]
+        elif kinds[-1] == TEXT and THOUGHT not in kinds and not TOOLS.keys() & kinds:
+            said.append((way, block.get("text") or ""))
+    return "".join(text for way, text in said if way > last), tool
+
+
+def cloud_doubt(runtime, mode, blocks):
+    """Why the task may not be in the cloud, or "", and whether that is clear at once."""
+    label = "" if "云" in mode else mode
+    if runtime == "local":
+        shown = " (%s)" % label if label else ""
+        return "Doubao Work switched from the cloud to this computer" + shown, True
+    if runtime:
+        return "", False
+    kinds = [block.get("type") for block in blocks]
+    files = [kind for kind in kinds if kind in LOCAL_FILE_TOOLS]
+    tools = files or [kind for kind in kinds if kind in TOOLS]
+    if label and not files:
+        seen = "is set to " + label
+    elif files or (tools and not mode):
+        seen = "uses a tool (%s)" % TOOLS[tools[-1]]
+    else:
+        return "", False
+    return "Doubao Work %s, and its page does not say where the task runs" % seen, bool(files)
 
 
 def spent_notice(text):
@@ -829,7 +867,8 @@ def _wait_ready(cdp, timeout=None):
         if isinstance(st, dict):
             if st.get("loggedOut"):
                 raise DoubaoError(
-                    "Doubao Work is not signed in. Run: python3 doubao_desktop.py launch and sign in."
+                    "Doubao Work is not signed in. Run: python3 %s launch and sign in."
+                    % os.path.abspath(__file__)
                 )
             if st.get("signedIn") and (st.get("input") or st.get("hasNewTask")):
                 return st
@@ -873,7 +912,10 @@ def _stop_once(active_port, profile_dir, timeout):
 
 
 def _stop_task(active_port, profile_dir):
-    """Click the stop control until the task goes quiet, for a few seconds at most."""
+    """Click the stop control until the task goes quiet, for a few seconds at most.
+
+    Returns whether that worked: it was there, and then it was gone.
+    """
     deadline = time.time() + STOP_TRY_SEC
     pressed = False
     quiet = 0
@@ -885,6 +927,7 @@ def _stop_task(active_port, profile_dir):
         pressed = pressed or active
         quiet = 0 if active else quiet + 1
         time.sleep(STOP_AGAIN_SEC)
+    return pressed and quiet > 0
 
 
 def _send_enter(cdp):
@@ -913,7 +956,20 @@ def _send_enter(cdp):
     )
 
 
-def run_turn(prompt, timeout=None, on_started=None, stop_event=None, port=None, profile_dir=None):
+def run_turn(
+    prompt,
+    timeout=None,
+    on_started=None,
+    stop_event=None,
+    port=None,
+    profile_dir=None,
+    local_ok=False,
+):
+    """Give the app a task, in the cloud, and wait for the answer.
+
+    Without `local_ok` the task is stopped if the app goes on on this computer, or
+    uses tools and does not show that it is in the cloud.
+    """
     timeout = TURN_HARD_SEC if timeout is None else timeout
     profile_dir = PROFILE_DIR if profile_dir is None else profile_dir
     cdp = None
@@ -960,7 +1016,7 @@ def run_turn(prompt, timeout=None, on_started=None, stop_event=None, port=None, 
 
         t0 = time.time()
         sent_confirmed = False
-        away_since = 0.0
+        doubt_since = 0.0
         while True:
             snap = _poll(cdp, active_port, profile_dir)
             if int(snap.get("sends") or 0) > 0:
@@ -968,46 +1024,46 @@ def run_turn(prompt, timeout=None, on_started=None, stop_event=None, port=None, 
             elif (time.time() - t0) >= SEND_CHECK_SEC:
                 raise DoubaoError("the prompt did not show up in Doubao Work")
 
-            acts = [a for a in (snap.get("acts") or []) if isinstance(a, str) and a]
-            runtime = snap.get("runtime") or ""
-            mode = snap.get("mode") or ""
-            if runtime or not sent_confirmed or not mode or "云" in mode:
-                away_since = 0.0
-            elif away_since == 0.0:
-                away_since = time.time()
-            left_cloud = runtime == "local" or (
-                away_since > 0.0 and (time.time() - away_since) >= LOCAL_SETTLE_SEC
-            )
-            if acts or left_cloud:
-                detail = "、".join(acts) if acts else (
-                    "switched to %s" % (mode if mode and "云" not in mode else "local PC")
-                )
-                raise DoubaoError(
-                    "Doubao Work started acting instead of replying text (%s); task stopped"
-                    % detail
-                )
+            blocks = snap.get("blocks") or []
+            doubt, sure = cloud_doubt(snap.get("runtime") or "", snap.get("mode") or "", blocks)
+            if local_ok or not doubt or not (sure or sent_confirmed):
+                doubt_since = 0.0
+            elif doubt_since == 0.0:
+                doubt_since = time.time()
+            if doubt_since > 0.0 and (
+                sure
+                or snap.get("finished")
+                or (time.time() - doubt_since) >= LOCAL_SETTLE_SEC
+            ):
+                sent = False  # It is stopped here, to say whether that worked.
+                if _stop_task(active_port, profile_dir):
+                    end = "task stopped"
+                elif snap.get("finished"):
+                    end = "it has finished, and its answer is not used"
+                else:
+                    end = "it may still be running: look at the window of Doubao Work"
+                raise NotInCloud("%s; %s" % (doubt, end))
 
-            text = snap.get("text")
-            if isinstance(text, str):
-                last_text = text
+            last_text, tool = read_blocks(blocks)
 
             if snap.get("finished"):
-                if away_since > 0.0:
-                    raise DoubaoError(
-                        "Doubao Work finished while mode was %s with unconfirmed runtime; "
-                        "reply discarded" % mode
-                    )
                 notice = spent_notice(last_text)
                 if notice:
                     raise DoubaoError("Doubao Work quota exhausted: %s" % notice)
                 reason = str(snap.get("reason") or "")
                 error = snap.get("error") or ""
-                if not last_text.strip() and (
-                    error or (reason and not reason.lower().startswith("succeed"))
-                ):
+                # If it succeeded and gave an answer, it got over the error.
+                good = reason.lower().startswith("succeed") and (last_text.strip() or not error)
+                if (reason or error) and not good:
+                    words = dict.fromkeys((str(snap.get("status") or ""), reason, error))
                     raise DoubaoError(
-                        "Doubao Work returned no reply (%s)"
-                        % (snap.get("status") or reason or error)
+                        "Doubao Work did not finish the task (%.300s). %s"
+                        % (", ".join(filter(None, words)), IN_WINDOW)
+                    )
+                if tool and not last_text.strip():
+                    raise DoubaoError(
+                        "Doubao Work ended with a tool (%s) and wrote no answer after it. %s"
+                        % (tool, IN_WINDOW)
                     )
                 return outcome("done")
 

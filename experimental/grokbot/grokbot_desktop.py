@@ -34,7 +34,7 @@ CONNECT_SEC = 20
 POLL_SEC = 1
 POLL_TRIES = 5  # so many failed polls in a row end the turn
 SEND_CHECK_SEC = 15
-STOP_TRY_SEC = 4  # less than paihuo waits for the end of a turn
+STOP_TRY_SEC = 4  # less than the 5 seconds until paihuo kills the plugin
 STOP_AGAIN_SEC = 0.3
 # A proxy from the environment is of no use for a port of this computer.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -89,11 +89,6 @@ def _pgrep_running():
         return False
 
 
-def child_env():
-    """The environment for the app. paihuo puts its own function here."""
-    return dict(os.environ)
-
-
 def _start_app():
     args = [
         "open",
@@ -104,7 +99,11 @@ def _start_app():
         "--remote-debugging-address=127.0.0.1",
     ]
     subprocess.Popen(
-        args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env()
+        args,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,  # It stays open when the session ends.
     )
 
 
@@ -146,7 +145,7 @@ def _validate_loopback_ws(url):
 
 
 class _WS(object):
-    def __init__(self, url, timeout=8):
+    def __init__(self, url, timeout=8, stop_event=None):
         parsed = _validate_loopback_ws(url)
         host = parsed.hostname
         port = parsed.port or 80
@@ -167,12 +166,15 @@ class _WS(object):
                 "\r\n" % (path, host, port, key)
             )
             self.sock.sendall(req.encode("ascii"))
+            deadline = time.time() + timeout
             buf = b""
             while b"\r\n\r\n" not in buf:
-                chunk = self.sock.recv(4096)
-                if not chunk:
-                    raise GrokbotError("CDP websocket handshake closed")
-                buf += chunk
+                _pause(stop_event)  # An app that hangs takes the connection and is silent.
+                if time.time() >= deadline:
+                    raise GrokbotError("CDP websocket handshake timed out")
+                self._rx = b""
+                if self.wait(0.2):
+                    buf += self._rx
             header, rest = buf.split(b"\r\n\r\n", 1)
             if b"101" not in header.split(b"\r\n", 1)[0]:
                 raise GrokbotError("CDP websocket handshake failed")
@@ -390,7 +392,7 @@ def connect(stop_event=None, timeout=None):
             continue
         cdp = None
         try:
-            cdp = CDP(_WS(ws_url, timeout=min(8, left)), stop_event)
+            cdp = CDP(_WS(ws_url, timeout=min(8, left), stop_event=stop_event), stop_event)
             score_raw = cdp.eval(
                 'JSON.stringify({s:document.querySelectorAll(".sand-agent-item[data-agent-id]").length,b:document.querySelectorAll("button").length})',
                 timeout=4,

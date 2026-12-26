@@ -89,7 +89,7 @@ class Machine(object):
         self.dir, self.home = (os.path.join(self.base, n) for n in ("app", "home"))
         os.mkdir(self.dir)
         os.mkdir(self.home)
-        # Without the bridges: no test here may ever start Chrome or Grok Bot.
+        # Without gemini_web.py: no test here may ever start Chrome.
         shutil.copy(os.path.join(ROOT, "paihuo.py"), self.dir)
         self.key = "k-" + uuid.uuid4().hex
         self.write("api-key.txt", self.key)
