@@ -76,19 +76,22 @@ def run_class(ids, failfast):
 
 class Suite(unittest.TestSuite):
     def run(self, result, debug=False):
-        classes, here = {}, unittest.TestSuite()
+        classes, long, here = {}, set(), unittest.TestSuite()
         for test in flat(self):
             kind = type(test)
             made = hasattr(sys.modules[kind.__module__], "load_tests")
             if kind.__module__.startswith("tests.") and not made:
                 name = "%s.%s" % (kind.__module__, kind.__qualname__)
                 classes.setdefault(name, []).append(test.id())
+                if getattr(kind, "LONG", False):
+                    long.add(name)
             else:
                 # It stands for a file that could not be read, or only its file
                 # knows how to make it.
                 here.addTest(test)
         here.run(result, debug)
-        order = sorted(classes, key=lambda name: -len(classes[name]))
+        # At the end, a long one would run alone while processors have nothing to do.
+        order = sorted(classes, key=lambda name: (name not in long, -len(classes[name])))
         failfast = getattr(result, "failfast", False)
         pool = concurrent.futures.ThreadPoolExecutor(JOBS)
         try:

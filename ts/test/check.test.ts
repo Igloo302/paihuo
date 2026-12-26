@@ -126,7 +126,7 @@ describe("a check says the same as paihuo.py", { concurrency: 4 }, () => {
     const good = { api: 1, name: "echo", version: "1", cmd: "/bin/sh", args: ["-c", "read x"], targets: ["one"] };
     fs.writeFileSync(join(place, "nodes.json"), '[{"name": "box", "token_env": "BOX_KEY"}]');
     for (const [path, manifest, ...more] of [
-      ["plugins/other", good], ["my-repo", good], ["plugins/echo", { ...good, args: ["--config=./x.json", "-u", "@a/b", " ./派.sh ", "~/none"] }],
+      ["plugins/other", good], ["my-repo", good], ["plugins/echo", { ...good, args: [...good.args, "--config=./x.json", "-u", "@a/b", " ./派.sh ", "~/none"] }],
       ["all", { api: 2, version: 5, targets: [], env: ["A B", "NOT_SET", 5, "BOX_KEY"], homepage: "x", "\u{1f600}": 1, "\uff5e": 2, Icon: "y" }],
       ["empty", "{}"], ["list", "[]"], ["names", { ...good, env: ["ECHO_TOKEN", "NOT_SET", "BOX_KEY", "PAIHUO_PORT", "BOX_KEY", "HOME"], about: `The key is ${SECRET}.` }],
       ["target", good, "--target", "two"], ["target", good, "--target", ""], ["target", good, "--target", SECRET],

@@ -250,6 +250,8 @@ class OutsideTest(unittest.TestCase):
 
 
 class NodeCase(unittest.TestCase):
+    LONG = True  # tests/side_by_side.py begins with these.
+
     def run_files(self, is_wanted):
         """Runs those files of ts/test whose names are wanted, and returns how many there are."""
         node, version = find_node()
@@ -355,6 +357,8 @@ class NodeTest(NodeCase):
 
 @unittest.skipUnless(runs_here(with_old_python=False), SHARED)
 class ReferenceTest(unittest.TestCase):
+    LONG = True
+
     def test_the_tests_of_the_python_version(self):
         """Those that need nothing but the server, against this one. A skipped one would prove nothing."""
         node, version = find_node()
@@ -377,6 +381,8 @@ class ReferenceTest(unittest.TestCase):
 
 @unittest.skipUnless(runs_here(with_old_python=False), SHARED)
 class LifecycleTest(unittest.TestCase):
+    LONG = True
+
     def test_the_lifecycle_checks(self):
         """As tests/conformance/lifecycle --copy ts node ts/src/main.ts."""
         node, version = find_node()
