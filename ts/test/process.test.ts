@@ -475,7 +475,7 @@ if os.fork() == 0:
         time.sleep(1.2)
         sys.stderr.write("x" * 6000000) # Otherwise less may come after the command.
         time.sleep(0.1)
-        print("saving", flush=True)
+        os.write(1, b"saving\\n") # print() fails if the signal has come inside of the one below.
         open(sys.argv[1], "w").close()
         os._exit(0)
     signal.signal(signal.SIGINT, save)
