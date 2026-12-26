@@ -30,12 +30,12 @@ function say(line: string): void {
 }
 
 async function start(folder: string): Promise<void> {
-  const { port, keepDays } = readSettings(process.env, homedir());
+  const { port, keepDays, programs } = readSettings(process.env, homedir());
   await lockFolder(folder); // Until the end of the process. Nothing is changed before.
   const key = await readOrCreateKey(folder, say);
   const hide = withoutKey(key);
   const sayWithoutKey = (line: string): void => say(hide(line));
-  const core = await Core.prepare({ folder, keepDays, say: sayWithoutKey });
+  const core = await Core.prepare({ folder, keepDays, programs, say: sayWithoutKey });
   const server = await listen(port, routes(core, new Key(key)), sayWithoutKey);
   const end = async (): Promise<void> => {
     core.giveUp();

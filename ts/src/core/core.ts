@@ -11,13 +11,16 @@ import { join } from "node:path";
 import { systemClock } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import { isTruthy, writeJson } from "../os/json.ts";
+import type { JsonObject } from "../os/json.ts";
 import { Queue } from "../os/queue.ts";
 import { strip } from "../os/text.ts";
 import { refusal } from "./answer.ts";
 import type { Answer, Caller } from "./answer.ts";
 import { archive } from "./archive.ts";
 import { CleanUp } from "./cleanup.ts";
+import type { Programs } from "./conversations.ts";
 import type { Entry } from "./frozen.ts";
+import { Handoffs } from "./handoffs.ts";
 import { ISLAND, Island } from "./island.ts";
 import type { IslandQuestion } from "./island.ts";
 import { Logs } from "./logs.ts";
@@ -28,10 +31,12 @@ import { conclusionAnswer, showAnswer } from "./show.ts";
 import { Store, sayOnStderr } from "./store.ts";
 import type { StoreParts } from "./store.ts";
 import { Targets } from "./targets.ts";
+import { Transcripts, cannotReadYet, transcriptQuestion } from "./transcript.ts";
 
 export type { Answer, Caller } from "./answer.ts";
 export { ISLAND } from "./island.ts";
 export type { IslandQuestion } from "./island.ts";
+export type { Programs } from "./conversations.ts";
 
 export interface CoreParts extends StoreParts {
   /** With registry.json, logs/ and the config files. Its lock has to be ours already. */
@@ -40,6 +45,8 @@ export interface CoreParts extends StoreParts {
   readonly home?: string;
   /** Sessions without activity for so many days are removed; 0 keeps all of them. */
   readonly keepDays: number;
+  /** Where agents keep their conversations; by default in the folder of the user. */
+  readonly programs?: Programs;
 }
 
 export interface ShowQuestion {
@@ -58,6 +65,8 @@ export class Core {
   readonly #say: (line: string) => void;
   readonly #logs: Logs;
   readonly #targets: Targets;
+  readonly #handoffs: Handoffs;
+  readonly #transcripts: Transcripts;
   readonly #island: Island;
   /** One request after the other for each session. */
   readonly #queue = new Queue();
@@ -69,6 +78,7 @@ export class Core {
   static async prepare(parts: CoreParts): Promise<Core> {
     const core = new Core(parts);
     await core.#logs.prepare();
+    await core.#handoffs.prepare();
     await core.#targets.prepare();
     await core.#targets.a2a(); // It warns of tokens.
     return core;
@@ -81,6 +91,10 @@ export class Core {
     this.#say = parts.say ?? sayOnStderr;
     this.#logs = new Logs(parts.folder);
     this.#targets = new Targets(parts.folder, home, this.#say);
+    this.#handoffs = new Handoffs(parts.folder);
+    const programs = parts.programs ?? { claude: join(home, ".claude"), codex: join(home, ".codex") };
+    const own = { logs: this.#logs, targets: this.#targets, handoffs: this.#handoffs };
+    this.#transcripts = new Transcripts({ ...own, programs, clock: this.#clock });
     this.#island = new Island(home);
     this.#begun.promise.catch(() => undefined); // begin() tells it to its caller.
   }
@@ -96,7 +110,7 @@ export class Core {
       await settleSessions(store, this.#logs, this.#clock, this.#say);
       await store.saved();
       const parts = { store, logs: this.#logs, queue: this.#queue, clock: this.#clock, say: this.#say };
-      this.#cleanUp = new CleanUp({ ...parts, keepDays: this.#parts.keepDays });
+      this.#cleanUp = new CleanUp({ ...parts, handoffs: this.#handoffs, keepDays: this.#parts.keepDays });
       await this.#cleanUp.begin();
       this.#begun.resolve(store);
     } catch (error) {
@@ -163,6 +177,27 @@ export class Core {
       if (found === null) return this.#island.command();
       const parts = { store, logs: this.#logs, targets: this.#targets, queue: this.#queue };
       return archive({ ...parts, clock: this.#clock, say: this.#say }, found);
+    });
+  }
+
+  /**
+   * Writes one conversation that the caller names into a file, and tells where it is. The fields
+   * are those of a body or of the arguments of a tool, as they came: `sid`, or `target` and
+   * `native_id`.
+   */
+  transcript(caller: Caller, fields: JsonObject): Promise<Answer> {
+    return this.#with(caller, async () => {
+      const question = transcriptQuestion(fields);
+      if ("status" in question) return question;
+      if ("target" in question) return this.#transcripts.ofNative(question.target, question.nativeId);
+      return this.#about(caller, question.sid, async (store, sid, asked) => {
+        const entry = sid === null ? undefined : store.get(sid);
+        const elsewhere = asked.includes("/") ? "on other machines" : "of Vibe Island";
+        if (sid === null || entry === undefined) return cannotReadYet(elsewhere);
+        // The clean-up is deleting its log, and would not see a new file.
+        if (isTruthy(entry.get("removed"))) return refusal(404, "sid not found");
+        return this.#transcripts.ofSession(sid, entry, store.isRunning(sid));
+      });
     });
   }
 

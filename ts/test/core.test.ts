@@ -15,7 +15,7 @@ import { lockLog } from "../src/os/lock.ts";
 import { Queue } from "../src/os/queue.ts";
 import { coreVectors, installation, logFiles } from "./core-help.ts";
 import type { FolderVector } from "./core-help.ts";
-import { like, python } from "./help.ts";
+import { like, python, until } from "./help.ts";
 
 const me: Caller = { hop: false, may: "all", gone: new AbortController().signal };
 const HOME = coreVectors.home;
@@ -160,6 +160,7 @@ test("only a caller who may do everything gets an answer", async (t) => {
       core.archive(other, "cli-1"),
       core.resume(other, "resume", "cli-1"),
       core.island(other, { what: "usage" }),
+      core.transcript(other, new Map([["sid", "cli-1"]])),
     ]);
     for (const { status, body } of answers) assert.deepEqual([status, body], [403, { error: "not allowed" }]);
   }
@@ -355,6 +356,40 @@ test("after the end nothing is removed any more", async (t) => {
   await clock.advance(5 * 86_400_000);
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.match(readRegistry(), /cli-1/);
+});
+
+test("a conversation in a file goes with its session, and one without a session after the same time", async (t) => {
+  const sessions = { "cli-1": { ...ENDED, kind: "cli", at: "2026-12-22T00:00:00Z" } };
+  const { core, clock, folder, log } = await begun(t, { sessions }, { "cli-1.md": "x" }, { keepDays: 3 });
+  const id = "11111111-2222-4333-8444-555555555555";
+  const home = join(folder, "home");
+  fs.mkdirSync(join(home, ".claude/projects/x"), { recursive: true });
+  const line = { type: "user", uuid: "1", parentUuid: null, message: { role: "user", content: "Hello" } };
+  fs.writeFileSync(join(home, ".claude/projects/x", `${id}.jsonl`), JSON.stringify(line));
+  fs.writeFileSync(join(folder, "cli-targets.json"), '[{"name": "claude", "cmd": "claude", "extract": "last-line"}]');
+  const other = await Core.prepare({ folder, home, keepDays: 0, clock });
+  await other.begin();
+  t.after(() => other.end());
+  const [one, two] = [new Map([["sid", "cli-1"]]), new Map([["target", "cli:claude"], ["native_id", id]])];
+  const paths = [await core.transcript(me, one), await other.transcript(me, two)].map(({ body }) => String(body["path"]));
+  const left = (): boolean[] => paths.map((path) => fs.existsSync(path));
+  assert.equal((await core.archive(me, "cli-1")).status, 200);
+  assert.deepEqual(left(), [true, true]);
+  fs.utimesSync(log("cli-1.md"), 0, 0);
+  // Both files are of today, and the clock of this test may be behind it.
+  const today = clock.date() / 1000;
+  for (const path of paths) fs.utimesSync(path, today, today);
+  const began = clock.now();
+  const daysUntilGone = async (index: number): Promise<number> => {
+    await until("a file is gone", async () => {
+      await clock.advance(3_600_000);
+      return !left()[index];
+    });
+    return (clock.now() - began) / 86_400_000;
+  };
+  assert.ok((await daysUntilGone(0)) < 2);
+  assert.deepEqual(left(), [false, true]);
+  assert.ok((await daysUntilGone(1)) >= 3);
 });
 
 test("the end writes what is left", async (t) => {

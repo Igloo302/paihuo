@@ -16,6 +16,10 @@ It opens a folder of paihuo and answers what does not need an agent, in the word
 - the key, `Origin`, sizes of bodies and wrong requests; see [SPEC.md](../SPEC.md)
 - at the start it settles what a stop or a crash has left, and removes old sessions (`PAIHUO_KEEP_DAYS`)
 
+And one thing that `paihuo.py` cannot do:
+
+- `POST /transcript`, the original text of a conversation as a file; see below
+
 ## What it cannot do yet
 
 - It starts no agent. `/start`, `/send`, `/stop`, `/wait`, `/mcp` and `/a2a` answer `501`.
@@ -23,6 +27,48 @@ It opens a folder of paihuo and answers what does not need an agent, in the word
 - It has no command of its own. That of the Python version works with it: `status`, `targets`, `sessions` and `show`. But of a session that is longer than one page, `show` gives only the last page and says that it is still running, also if it is over: it asks `/wait` for that.
 - With `nohup` it still ends with its terminal.
 - Windows is refused.
+
+## The original text of a conversation
+
+You have talked something over with Claude Code or Codex, and another agent should go on with it. This writes the conversation into a file, word for word. No model is called, and nobody gets a message.
+
+```bash
+KEY=$(cat /tmp/paihuo-copy/api-key.txt)
+# one that paihuo has started
+curl -H "Authorization: Bearer $KEY" -d '{"sid": "cli-..."}' http://127.0.0.1:18977/transcript
+# one of your own, by its id in Claude Code or Codex
+curl -H "Authorization: Bearer $KEY" -d '{"target": "cli:claude", "native_id": "..."}' http://127.0.0.1:18977/transcript
+```
+
+The answer has the path of the file, its size and how much is in it, never the text:
+
+- `full`: every message of the user and of the assistant, whole
+- `partial`: something is missing, and `reason` says what
+- `latest-turn`: only what paihuo itself has, its log of the latest turn. That is so for all targets but Claude Code and Codex
+
+The files are in `handoffs/`, and what is in them is in [SPEC.md](../SPEC.md), section 2.5. Most of a file is what tools have read, so look at its size first, and take only the words if they are enough:
+
+```bash
+# who has said what, and what the user has answered or decided in between
+jq -r '.turns[] | .role as $role | .text as $text | (.parts // [{type: "text"}])[]
+  | if .type == "text" then "\($role): \($text)"
+    elif .with_user then "\(.type): \(.text // .input)" else empty end' handoffs/ho_....raw.json
+```
+
+Good to know:
+
+- **Where the id of a conversation is:** both programs show it with `/status`. For Claude Code it is also the name of the file, `~/.claude/projects/<project>/<id>.jsonl`.
+- **Ask the user before another model gets the text.** It has what was said and what tools have read, and there may be keys in it. Accounts, costs, system prompts and settings are left out.
+- It reads only the conversation that you name. It cannot search or list any.
+- Of an edited conversation it takes the last version. After a compaction it takes the original messages, not the summary.
+- Not everything that the user says is a message. What he answers to a question or to a plan, and why he refuses something, is in `parts` with the mark `with_user`.
+- Pictures are left out, and only named. If the user has sent one, the conversation is `partial`.
+- If a conversation has not changed since the last time, you get the same file. If it has, you get a new one. The last three stay, because somebody may still be reading them. Of a `latest-turn` all stay: the log of an earlier turn is gone.
+- To take something out of a file, change a copy. A file that was changed is written anew when somebody asks for it again.
+- The files go with their session (`PAIHUO_KEEP_DAYS`), and those without a session after the same time. Without that setting they stay until you delete them.
+- `CLAUDE_CONFIG_DIR` and `CODEX_HOME` count if paihuo is started with them.
+- Neither program describes its files, and they change. What paihuo does not know makes a conversation `partial`, with a number and a name.
+- Not there yet: pasted text, the address of a web page, conversations of other programs in full, a command of `paihuo`, and a tool for MCP.
 
 ## Run it
 
@@ -77,6 +123,10 @@ python3 -m unittest tests.test_ts       # the same from the root, as CI does it,
 - 密钥、`Origin`、请求体大小、写错的请求，都按 [SPEC.md](../SPEC.md) 处理
 - 启动时收拾上次停止或崩溃留下的会话，并清理旧会话（`PAIHUO_KEEP_DAYS`）
 
+还有一件 `paihuo.py` 做不到的事：
+
+- `POST /transcript`：把一段对话的原文写成文件，见下文
+
 ### 还不能做什么
 
 - 不会启动任何 agent。`/start`、`/send`、`/stop`、`/wait`、`/mcp`、`/a2a` 一律回答 `501`。
@@ -84,6 +134,48 @@ python3 -m unittest tests.test_ts       # the same from the root, as CI does it,
 - 没有自己的命令行。Python 版的命令可以配合它用：`status`、`targets`、`sessions` 和 `show`。但会话内容超过一页时，`show` 只给最后一页，还会说它在做，哪怕早就做完了：这一点它要问 `/wait`。
 - 用 `nohup` 启动，终端关掉时它还是会退出。
 - 不支持 Windows，会直接拒绝启动。
+
+### 对话原文
+
+你和 Claude Code 或 Codex 把一件事聊完了，想让另一个 agent 接着做。这个接口把对话一字不差地写进一个文件。不调用模型，也不给任何人发消息。
+
+```bash
+KEY=$(cat /tmp/paihuo-copy/api-key.txt)
+# paihuo 派出去的会话
+curl -H "Authorization: Bearer $KEY" -d '{"sid": "cli-..."}' http://127.0.0.1:18977/transcript
+# 你自己开的对话，写它在 Claude Code 或 Codex 里的编号
+curl -H "Authorization: Bearer $KEY" -d '{"target": "cli:claude", "native_id": "..."}' http://127.0.0.1:18977/transcript
+```
+
+回答里有文件的路径、大小和完整程度，不会有原文：
+
+- `full`：用户和助手说的每一条都在，一字不缺
+- `partial`：缺了一些，`reason` 里写着缺什么
+- `latest-turn`：只有 paihuo 自己手里的，也就是最近一轮的日志。除了 Claude Code 和 Codex，其他目标目前都是这样
+
+文件在 `handoffs/` 里，格式见 [SPEC.md](../SPEC.md) 第 2.5 节。里面大部分是工具读到的内容，所以先看大小；只要说过的话，就这样取：
+
+```bash
+# 谁说了什么，加上用户中途的回答和决定
+jq -r '.turns[] | .role as $role | .text as $text | (.parts // [{type: "text"}])[]
+  | if .type == "text" then "\($role): \($text)"
+    elif .with_user then "\(.type): \(.text // .input)" else empty end' handoffs/ho_....raw.json
+```
+
+几点说明：
+
+- **对话编号在哪看：** 两个程序里都可以输入 `/status`。Claude Code 的编号也就是文件名：`~/.claude/projects/<项目>/<编号>.jsonl`。
+- **把全文交给别的模型之前，先问用户。** 里面有说过的话，也有工具读到的内容，可能带着密钥。账号、费用、系统提示词和设置不会写进去。
+- 只读你点名的那一段，不能搜索，也不会列出别的对话。
+- 改过的对话取最后一版。压缩过的对话取原来的消息，不取摘要。
+- 用户说的话不全是消息。他对提问和计划的回答、拒绝某一步的理由，都在 `parts` 里，带 `with_user` 标记。
+- 图片不导出，只写明这里有一张。用户自己发过图片的，标 `partial`。
+- 对话没变，再要一次还是同一个文件。变了就写一个新的，每段对话留最近三个，因为可能还有人在读。`latest-turn` 的全部留着，因为之前几轮的日志已经没了。
+- 想删掉文件里的某些内容，请改副本。原文件被改过，下次再要时会重新写一遍。
+- 文件跟着会话一起清理（`PAIHUO_KEEP_DAYS`），没有会话的过同样的天数也会清理。没设这个变量，它们会一直在，直到你自己删掉。
+- 启动 paihuo 时带的 `CLAUDE_CONFIG_DIR` 和 `CODEX_HOME` 都算数。
+- 这两个程序都没有公开自己的文件格式，而且会变。遇到不认识的内容，标 `partial`，并写明有几条、叫什么。
+- 还做不到：粘贴的文字、网页地址、其他程序的完整对话、`paihuo` 命令、MCP 工具。
 
 ### 运行
 

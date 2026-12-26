@@ -83,6 +83,7 @@ async function post(core: Core, request: Request, path: string): Promise<Reply> 
   if (MCP_PATHS.includes(path)) return mcpPost(request);
   const fields = fieldsIn(await request.body());
   if (fields === null) return refuse(400, "invalid json");
+  if (path === "/transcript") return given(await core.transcript(callerOf(request), fields));
   if (LATER.includes(path)) return notYet(path);
   const route = POSTS.get(path);
   if (route === undefined) return refuse(404, "not found");

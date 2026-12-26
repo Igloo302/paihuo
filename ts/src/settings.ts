@@ -1,8 +1,9 @@
 /** What the environment says about how paihuo runs. A wrong value stops the start, in Python's words. */
 
 import { realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute } from "node:path";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
 
+import type { Programs } from "./core/core.ts";
 import { StartError } from "./os/errors.ts";
 import { expandUser } from "./os/paths.ts";
 import { firstCharacters, isDigits, pythonRepr } from "./os/text.ts";
@@ -21,6 +22,8 @@ export interface Settings {
    * parts. No task can be started yet, but a wrong value must not wait for the first one.
    */
   readonly folders: readonly string[] | null;
+  /** Where Claude Code and Codex keep their files. They ask the same variables. */
+  readonly programs: Programs;
 }
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -29,7 +32,11 @@ type Environment = Readonly<Record<string, string | undefined>>;
 export function readSettings(env: Environment, home: string): Settings {
   const keepDays = keepDaysIn(env["PAIHUO_KEEP_DAYS"] || "0");
   const port = portIn(env["PAIHUO_PORT"] ?? String(PORT));
-  return { port, keepDays, folders: foldersIn(env["PAIHUO_FOLDERS"] ?? "", home) };
+  const programs = {
+    claude: resolve(env["CLAUDE_CONFIG_DIR"] || join(home, ".claude")),
+    codex: resolve(env["CODEX_HOME"] || join(home, ".codex")),
+  };
+  return { port, keepDays, folders: foldersIn(env["PAIHUO_FOLDERS"] ?? "", home), programs };
 }
 
 function keepDaysIn(raw: string): number {

@@ -19,6 +19,14 @@ function read(name: string, value: string | null, what: "port" | "keepDays" | "f
   }
 }
 
+test("the conversations of the programs are where they say themselves", () => {
+  const found = (env: Record<string, string>) => readSettings(env, "/home/me/").programs;
+  const usual = { claude: "/home/me/.claude", codex: "/home/me/.codex" };
+  assert.deepEqual(found({}), usual);
+  assert.deepEqual(found({ CLAUDE_CONFIG_DIR: "", CODEX_HOME: "" }), usual);
+  assert.deepEqual(found({ CLAUDE_CONFIG_DIR: "/a/", CODEX_HOME: "/b/../c" }), { claude: "/a", codex: "/c" });
+});
+
 test("the port and the days are those of the Python version, and so is every refusal", () => {
   for (const { value, found, said } of httpVectors.ports) {
     assert.deepEqual(read("PAIHUO_PORT", value, "port"), { found, said });
