@@ -10,15 +10,19 @@ It works in the same folder with the same files, so both versions can take turns
 
 ## What it can do now
 
-It opens a folder of paihuo, hands out tasks to `cli:` targets and answers in the words of `paihuo.py`:
+It opens a folder of paihuo, hands out tasks to `acp:` and `cli:` targets and to plugins, and answers in the words of `paihuo.py`:
 
 - `POST /start`, `/send` and `/stop` for the commands in `cli-targets.json`, with everything that the README says under "CLI config": conversations that go on, `extract`, `error`, `timeout`, and `folder` with the rules of `PAIHUO_FOLDERS`. Four run at the same time
+- the same for the agents in `acp-targets.json`, which stay between their turns: `permission`, `timeout`, and conversations that go on after the end of their agent if it can open them again. Four sessions are open at the same time. An idle one ends after 15 minutes. If somebody needs its place, it ends earlier, but only if it can be opened again, if its last turn has failed, or if it is part of a batch
+- the same for plugins, with everything in [docs/plugins.md](../docs/plugins.md): the manifest and `plugins.json` with all their checks, `accepts`, `multi_turn`, `concurrent`, `env`, and the files that a plugin hands back. They share the four places with the `acp:` targets
+- `node ts/src/main.ts --check-plugin <folder> [--target <name>] [--prompt <text>]`, which says the same as `paihuo.py --check-plugin`. The `plugins/` and the tokens that it looks at are those of the folder that it is called in
+- several tasks in one call: `POST /start` with `tasks`, `max_concurrent`, `task_timeout` and `wait`, as [SPEC.md](../SPEC.md) has it. A task without a free place waits in line for one
 - `GET /health`, `/targets`, `/sessions`, `/pending`, `/show` (also `extract=result`), and `POST /archive`
 - `GET /wait` with `sid`, `sids` or `run`, `summary` and `timeout`
 - `POST /mcp` with all tools. What comes later says so, as an error of the tool
 - the key, `Origin`, sizes of bodies and wrong requests; see [SPEC.md](../SPEC.md)
 - at the start it settles what a stop or a crash has left, and removes old sessions (`PAIHUO_KEEP_DAYS`)
-- at its end it ends all commands with everything that they have started. After `kill -9` they go on, and the next paihuo sends nothing to their sessions until they are over
+- at its end it ends all agents with everything that they have started. After `kill -9` a command goes on, and so may an agent of an `acp:` target or a plugin until the end of its turn. The next paihuo sends nothing to their sessions until they are over
 
 And one thing that `paihuo.py` cannot do:
 
@@ -26,9 +30,9 @@ And one thing that `paihuo.py` cannot do:
 
 ## What it cannot do yet
 
-- Only `cli:` targets take tasks. For `acp:` and `a2a:` targets, plugins, other machines and Vibe Island, `/start`, `/send` and `/stop` answer `501`, and so does `/a2a`. In the lists, all but `acp:` and `a2a:` targets count as not set up.
-- One call hands out one task. `tasks` may have a single one, because that is what `paihuo run` sends; with more, or with a timeout for a task, the answer is `501`. A fifth command at the same time gets `429` at once and does not wait in line.
-- It has no command of its own. That of the Python version works with it: `run` with one target, `wait`, `show`, `send`, `cancel`, `sessions`, `targets` and `status`.
+- `a2a:` targets, other machines and Vibe Island take no tasks: `/start`, `/send` and `/stop` answer `501`, and so does `/a2a`. In a batch only that task fails, with the same words. In the lists, other machines and Vibe Island count as not set up.
+- `grokbot:desktop`, `gemini:web` and `doubao:desktop` are not here: they are to become plugins. Until then a task for one of them is `400`.
+- It has no command of its own. That of the Python version works with it: `run`, `wait`, `show`, `send`, `cancel`, `sessions`, `targets` and `status`.
 - With `nohup` it still ends with its terminal.
 - Windows is refused.
 
@@ -80,11 +84,11 @@ It needs Node 22.18 or newer, and on Linux the program `flock`, which is part of
 
 ```bash
 mkdir /tmp/paihuo-ts
-cp ~/.paihuo/cli-targets.json /tmp/paihuo-ts/
+cp ~/.paihuo/acp-targets.json ~/.paihuo/cli-targets.json /tmp/paihuo-ts/
 PAIHUO_PORT=18977 node ts/src/main.ts /tmp/paihuo-ts
 ```
 
-Then, in another terminal and also from the root of the repository:
+A path in these files that does not begin with `/` or `~`, such as `examples/mock_acp.py`, counts from the new folder. For your plugins, copy `plugins.json` and the folder `plugins/` too. Then, in another terminal and also from the root of the repository:
 
 ```bash
 export PAIHUO_HOME=/tmp/paihuo-ts PAIHUO_PORT=18977
@@ -98,14 +102,14 @@ It makes the files that are missing in its folder, also a key of its own. Withou
 ## Test it
 
 ```bash
-cd ts && node --test 'test/*.test.ts'   # less than a minute; needs python3 and the rest of the repository
+cd ts && node --test 'test/*.test.ts'   # about a minute; needs python3 and the rest of the repository
 python3 -m unittest tests.test_ts       # the same from the root, as CI does it, the vectors, and tests of the Python version against this one
 # One of these alone:
 PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 ```
 
-- `test/side.test.ts` sends about 1,500 requests to `paihuo.py` and to this version, and `test/side-cli.test.ts` gives both the same tasks for stand-ins of agents: quick, slow, silent, loud, failing and deaf ones. Answers, `registry.json` and logs have to be equal. Where they differ, the lists `DIFFERENT` say why. What they do not show is below.
-- `test/*_vectors.json` is what `paihuo.py` makes of hard inputs. After a change there, write them again: `python3 ts/test/vectors.py > ts/test/vectors.json`, and the same for `cli_vectors`, `core_vectors` and `http_vectors`.
+- `test/side.test.ts` sends about 1,500 requests to `paihuo.py` and to this version. `test/side-cli.test.ts`, `test/side-acp.test.ts` and `test/side-plugins.test.ts` give both the same tasks for stand-ins of agents: quick, slow, silent, loud, failing and deaf ones, and `test/side-batches.test.ts` several of them in one call. `test/check.test.ts` lets both check the same plugins. Answers, `registry.json` and logs have to be equal. Where they differ, the lists `DIFFERENT` say why. What they do not show is below.
+- `test/*_vectors.json` is what `paihuo.py` makes of hard inputs. After a change there, write them again: `python3 ts/test/vectors.py > ts/test/vectors.json`, and the same for `acp_vectors`, `cli_vectors`, `core_vectors`, `http_vectors` and `plugin_vectors`.
 - With `PAIHUO_TEST_SERVER`, the tests of `ServerCase` start that server instead of `paihuo.py`; the others still try `paihuo.py`. A test that reaches into the module of `paihuo.py` is skipped and says why ([tests/outside.py](../tests/outside.py)). `tests/test_ts.py` has a list of those that pass; it runs only a few of what `ts/test` compares with `paihuo.py` anyway.
 - `npm run check` checks the types. It needs `typescript` and `@types/node`, which this folder does not bring along yet.
 
@@ -120,8 +124,18 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 - Of a log only the last 32 MB are read, so a `RESULT:` line before them is not found. If the last line alone is longer, its first 32 MB are read. The first MB of the log is read too, for the id of the conversation and the preview.
 - So JSON that is longer than 32 MB in one piece cannot be read. The turn ends with `FAIL extract`, and if the id of the conversation is nowhere else, the next `/send` gets `410`.
 - A conclusion has at most 2,000,000 characters, the first ones. `paihuo.py` keeps a last line of 100 MB as it is, and then every list has it.
-- If the disk does not take the begin of a batch, the answer is `500`, as for a single task, and its label stays free. `paihuo.py` answers `200` with a task that has failed.
+- A place that gets free goes to the task that has stood in line for longest. As long as one does, a single `/start` or `/send` gets `429`; with `paihuo.py`, whoever asks at the right moment comes first.
 - The time of a turn begins when it is written down, a moment before its command starts. After a time limit it ends with the command, and not with what the command has started.
+- An agent of an `acp:` target or a plugin that is asked to end its turn because of a time limit has three seconds for that, as with `/stop`. With `paihuo.py` these three seconds always pass, also if the agent has long obeyed.
+- If the process of such an agent ends between two turns while something that it has started still holds its output open, its session is over a second later. `paihuo.py` notices that only at the next message.
+- A turn of such an agent is over with the answer to its prompt. If it goes on to talk at once, that gets into the log, but not into the conclusion. In `paihuo.py` it may.
+- An answer of such an agent with a list or an object for an `id` is skipped, like all others that nobody has asked for. In `paihuo.py` the turn fails.
+- A message of such an agent that is nested more than 1,000 levels deep ends the turn with `FAIL acp message nested too deeply`. `paihuo.py` reads as many levels as its Python can: about 980 with 3.9, and far more with 3.14.
+- If `plugins.json` or a `plugin.json` is no JSON, what is wrong with it is said in our own words, with the line and the column. `paihuo.py` has those of its Python, and each version of Python has others. A file of more than 50 MB is not read.
+- If a plugin hands back a file after the answer to its prompt, the file is not listed, and a line on stderr says so. In `paihuo.py` it is mostly not listed either, but nothing says so.
+- A plugin gets `SHLVL=1`, although that is not in the list of its variables, and an agent of an `acp:` target gets it if paihuo has no such variable. Their input is a socket here, and `bash` would take that for a login from another computer and read `~/.bashrc`.
+- Only a command line with `--check-plugin` in it is read as `paihuo.py` reads it. Of all others the only word is the folder of paihuo, and anything that begins with `-`, `--help` too, is refused with `2`.
+- A `/start` that the end of paihuo cuts off is `503` with `paihuo is stopping`, and nothing was started. In `paihuo.py` it is `502`, as if the agent had failed.
 - Of `~name/...`, in a config or as a `folder`, only the user's own name is known.
 - On a Mac, a `folder` that is named by its number (`/.vol/...`) is always refused: nobody can tell whether it is in paihuo's own folder.
 - Node reads variables only as UTF-8. If a value is something else, the agents get U+FFFD in it, and a variable with such a name does not reach them.
@@ -143,15 +157,19 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 
 ### 现在能做什么
 
-打开一个 paihuo 目录，把任务派给 `cli:` 目标，用词和 `paihuo.py` 一样：
+打开一个 paihuo 目录，把任务派给 `acp:` 目标、`cli:` 目标和插件，用词和 `paihuo.py` 一样：
 
 - `POST /start`、`/send`、`/stop`，用于 `cli-targets.json` 里的命令，主 README「CLI 配置」一节写的都支持：接着说、`extract`、`error`、`timeout`，以及 `folder` 和 `PAIHUO_FOLDERS` 的规则。最多同时运行四个
+- `acp-targets.json` 里的 agent 也一样，它们在两轮之间不退出：支持 `permission`、`timeout`；agent 退出以后，只要它自己能重新打开对话，就还能接着说。最多同时开四个会话，空闲 15 分钟会结束。别人需要位置时会更早结束，但只限于能重新打开的、上一轮失败的，或者属于一批任务的会话
+- 插件也一样，[docs/plugins.md](../docs/plugins.md) 里写的都支持：清单和 `plugins.json` 以及所有检查、`accepts`、`multi_turn`、`concurrent`、`env`，还有插件交回的文件。插件和 `acp:` 目标合用那四个位置
+- `node ts/src/main.ts --check-plugin <目录> [--target <目标>] [--prompt <文本>]`，说的和 `paihuo.py --check-plugin` 一样。它看的 `plugins/` 和 token 变量，是运行它时所在目录里的
+- 一次派多个任务：`POST /start` 带 `tasks`、`max_concurrent`、`task_timeout` 和 `wait`，规则见 [SPEC.md](../SPEC.md)。没有空位的任务会排队等
 - `GET /health`、`/targets`、`/sessions`、`/pending`、`/show`（包括 `extract=result`），以及 `POST /archive`
 - `GET /wait`，可以用 `sid`、`sids` 或 `run`，以及 `summary` 和 `timeout`
 - `POST /mcp`，工具都在。还没写好的部分会照实说，算作工具报错
 - 密钥、`Origin`、请求体大小、写错的请求，都按 [SPEC.md](../SPEC.md) 处理
 - 启动时收拾上次停止或崩溃留下的会话，并清理旧会话（`PAIHUO_KEEP_DAYS`）
-- 退出时结束所有命令，连同它们启动的进程。被 `kill -9` 时命令会继续跑，下一个 paihuo 在它们做完之前不会往这些会话里发消息
+- 退出时结束所有 agent，连同它们启动的进程。被 `kill -9` 时命令会继续跑，`acp:` 目标的 agent 和插件也可能把这一轮做完。在它们结束之前，下一个 paihuo 不会往这些会话里发消息
 
 还有一件 `paihuo.py` 做不到的事：
 
@@ -159,9 +177,9 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 
 ### 还不能做什么
 
-- 只有 `cli:` 目标能接任务。`acp:` 和 `a2a:` 目标、插件、其他机器和 Vibe Island 的 `/start`、`/send`、`/stop` 回答 `501`，`/a2a` 也是。在各个列表里，除了 `acp:` 和 `a2a:` 目标，其他几种都算作没有配置。
-- 一次只能派一个任务。`tasks` 里可以有一个，因为 `paihuo run` 就是这样发的；多于一个，或者给单个任务写了时限，回答是 `501`。同时跑的命令已有四个时，第五个马上得到 `429`，不会排队。
-- 没有自己的命令行。Python 版的命令可以配合它用：`run`（一次一个目标）、`wait`、`show`、`send`、`cancel`、`sessions`、`targets` 和 `status`。
+- `a2a:` 目标、其他机器和 Vibe Island 还不能接任务：`/start`、`/send`、`/stop` 回答 `501`，`/a2a` 也是。一次派多个任务时，只有这种任务失败，写的是同一句话。在各个列表里，其他机器和 Vibe Island 都算作没有配置。
+- 没有 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop`：它们会改成插件。在那之前，派给它们的任务回答 `400`。
+- 没有自己的命令行。Python 版的命令可以配合它用：`run`、`wait`、`show`、`send`、`cancel`、`sessions`、`targets` 和 `status`。
 - 用 `nohup` 启动，终端关掉时它还是会退出。
 - 不支持 Windows，会直接拒绝启动。
 
@@ -213,11 +231,11 @@ jq -r '.turns[] | .role as $role | .text as $text | (.parts // [{type: "text"}])
 
 ```bash
 mkdir /tmp/paihuo-ts
-cp ~/.paihuo/cli-targets.json /tmp/paihuo-ts/
+cp ~/.paihuo/acp-targets.json ~/.paihuo/cli-targets.json /tmp/paihuo-ts/
 PAIHUO_PORT=18977 node ts/src/main.ts /tmp/paihuo-ts
 ```
 
-然后在另一个终端里，同样在仓库根目录：
+这两个文件里不以 `/` 或 `~` 开头的路径，例如 `examples/mock_acp.py`，从新目录算起。要试你的插件，把 `plugins.json` 和 `plugins/` 目录也复制过去。然后在另一个终端里，同样在仓库根目录：
 
 ```bash
 export PAIHUO_HOME=/tmp/paihuo-ts PAIHUO_PORT=18977
@@ -231,14 +249,14 @@ python3 paihuo_cli.py sessions
 ### 测试
 
 ```bash
-cd ts && node --test 'test/*.test.ts'   # 不到一分钟；需要 python3 和仓库里的其他文件
+cd ts && node --test 'test/*.test.ts'   # 大约一分钟；需要 python3 和仓库里的其他文件
 python3 -m unittest tests.test_ts       # 在仓库根目录跑，和 CI 一样，还会检查对照数据，并用 Python 版的测试来测这个版本
 # 只跑其中一个：
 PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 ```
 
-- `test/side.test.ts` 把大约 1500 个请求同时发给 `paihuo.py` 和这个版本；`test/side-cli.test.ts` 让两边把同样的任务派给各种假 agent：快的、慢的、不出声的、话特别多的、失败的、叫不停的。回答、`registry.json` 和日志都必须一样。不一样的地方，原因写在各自的 `DIFFERENT` 里；它们测不到的写在下面。
-- `test/*_vectors.json` 是 `paihuo.py` 对各种难处理的输入给出的结果。改了 `paihuo.py` 之后要重新生成：`python3 ts/test/vectors.py > ts/test/vectors.json`，`cli_vectors`、`core_vectors` 和 `http_vectors` 也一样。
+- `test/side.test.ts` 把大约 1500 个请求同时发给 `paihuo.py` 和这个版本；`test/side-cli.test.ts`、`test/side-acp.test.ts` 和 `test/side-plugins.test.ts` 让两边把同样的任务派给各种假 agent：快的、慢的、不出声的、话特别多的、失败的、叫不停的；`test/side-batches.test.ts` 则一次派好几个；`test/check.test.ts` 让两边检查同样的插件。回答、`registry.json` 和日志都必须一样。不一样的地方，原因写在各自的 `DIFFERENT` 里；它们测不到的写在下面。
+- `test/*_vectors.json` 是 `paihuo.py` 对各种难处理的输入给出的结果。改了 `paihuo.py` 之后要重新生成：`python3 ts/test/vectors.py > ts/test/vectors.json`，`acp_vectors`、`cli_vectors`、`core_vectors`、`http_vectors` 和 `plugin_vectors` 也一样。
 - 设了 `PAIHUO_TEST_SERVER`，基于 `ServerCase` 的测试就会启动那个服务，而不是 `paihuo.py`；其他测试测的仍然是 `paihuo.py`。要用到 `paihuo.py` 模块内部的测试会跳过，并说明原因（见 [tests/outside.py](../tests/outside.py)）。`tests/test_ts.py` 里列了一批能通过的；`ts/test` 本来就在和 `paihuo.py` 对照的内容，那里只留了几个。
 - `npm run check` 检查类型。它需要 `typescript` 和 `@types/node`，这个目录目前还没有带上。
 
@@ -253,8 +271,18 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 - 日志只读最后 32 MB，更早的 `RESULT:` 行找不到。如果光是最后一行就超过这个长度，读的是这一行开头的 32 MB。另外会读日志开头的 1 MB，用来找对话的编号和预览。
 - 所以一整段超过 32 MB 的 JSON 读不了：这一轮以 `FAIL extract` 结束；如果对话的编号别处都没有，下一次 `/send` 会得到 `410`。
 - 结论最多 2,000,000 个字符，取开头的部分。`paihuo.py` 会把 100 MB 的最后一行原样留下，之后每个列表里都有它。
-- 磁盘写不进一批任务的开头时，回答是 `500`，和单个任务一样，标签也还能再用。`paihuo.py` 会回 `200`，里面的任务标为失败。
+- 空出来的位置给排队最久的任务。只要有任务在排队，单独的 `/start` 或 `/send` 就会得到 `429`；`paihuo.py` 则是谁碰巧问到谁先得。
 - 一轮的耗时从记下它的那一刻算起，比命令启动早一点点。超时的时候算到命令本身结束为止，不算它启动的其他进程。
+- `acp:` 目标的 agent 或插件因为超时被要求停下时，和 `/stop` 一样最多有三秒。用 `paihuo.py` 时，哪怕 agent 早就停了，也总要等满三秒。
+- 这种 agent 的进程在两轮之间退出、而它启动的东西还占着它的输出时，会话一秒后就结束。`paihuo.py` 要到下一条消息才发现。
+- 这种 agent 回答了提示，这一轮就结束。它如果紧接着还说话，会写进日志，但不影响结论。在 `paihuo.py` 里可能会影响。
+- 这种 agent 的回答如果用列表或对象当 `id`，会被跳过，和其他没人问过的回答一样。在 `paihuo.py` 里，这一轮会失败。
+- 这种 agent 的一条消息如果嵌套超过 1000 层，这一轮以 `FAIL acp message nested too deeply` 结束。`paihuo.py` 能读多少层取决于 Python：3.9 大约 980 层，3.14 多得多。
+- `plugins.json` 或 `plugin.json` 不是 JSON 时，哪里不对用的是我们自己的话，带行号和列号。`paihuo.py` 用的是 Python 的原话，每个 Python 版本都不一样。超过 50 MB 的文件不读。
+- 插件回答了提示之后才交回的文件不会列出，stderr 里会写一行。`paihuo.py` 通常也不列出，但什么都不说。
+- 插件会多得到一个 `SHLVL=1`，虽然它不在插件能拿到的变量清单里；`acp:` 目标的 agent 只在 paihuo 自己没有这个变量时才会得到。这里它们的输入是 socket，不这样做，`bash` 会当成是从别的电脑登录，去读 `~/.bashrc`。
+- 只有带 `--check-plugin` 的命令行才按 `paihuo.py` 的方式解读。其他情况下只能写一个词，就是 paihuo 的目录；以 `-` 开头的一律拒绝，退出码 `2`，`--help` 也是。
+- paihuo 退出时打断的 `/start` 得到 `503` 和 `paihuo is stopping`，什么都没有启动。`paihuo.py` 回 `502`，好像是 agent 出了错。
 - 配置里或者 `folder` 写的 `~名字/...`，只认当前用户自己的名字。
 - 在 Mac 上，用编号写的 `folder`（`/.vol/...`）一律拒绝：没法判断它是不是在 paihuo 自己的目录里。
 - Node 只按 UTF-8 读环境变量。值不是 UTF-8 时，agent 拿到的里面会有 U+FFFD；名字不是 UTF-8 的变量，agent 拿不到。

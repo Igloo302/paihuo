@@ -70,10 +70,9 @@ class FilesCase(PluginCase):
     @contextlib.contextmanager
     def refused(self, sid, count):
         """Inside, paihuo says that of so many files, and nothing else on stderr."""
-        with contextlib.redirect_stderr(io.StringIO()) as said:
+        with self.stderr() as said:
             yield
-        said = [line for line in said.getvalue().splitlines() if " HTTP/1.1" not in line]
-        self.assertEqual(said, ["%s: a file of the plugin is not listed" % sid] * count)
+        self.assertEqual(said(), ["%s: a file of the plugin is not listed" % sid] * count)
 
 
 class ListedTest(FilesCase):

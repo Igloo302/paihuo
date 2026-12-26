@@ -15,6 +15,7 @@ import time
 import unittest
 from unittest import mock
 
+from tests import outside
 from tests.harness import MISSING, ROOT, STUB_PLUGIN, PluginCase, is_running
 
 EXAMPLE = os.path.join(ROOT, "examples", "plugin-echo")
@@ -42,8 +43,9 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 def run_check(folder, *args):
     """Run the command in this folder; returns (exit code, stdout, stderr)."""
+    command = outside.command() or [sys.executable, "-B", os.path.join(folder, "paihuo.py")]
     done = subprocess.run(
-        [sys.executable, "-B", os.path.join(folder, "paihuo.py")] + list(args),
+        command + list(args),
         cwd=folder,
         # If the server started by mistake, it would refuse this port and end.
         env=dict(os.environ, PAIHUO_PORT="0"),

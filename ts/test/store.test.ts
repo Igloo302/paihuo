@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { describe, test } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 import type { Change } from "../src/core/bus.ts";
 import { Store } from "../src/core/store.ts";
@@ -69,6 +71,25 @@ describe("a session", () => {
     }
     assert.equal(shown(store.get("a")), '{"x": 1}');
   });
+});
+
+test("a short text in an entry does not keep the long one in memory that it was cut out of", async (t) => {
+  const { store } = await handStore(t);
+  setFlagsFromString("--expose-gc");
+  const collect = runInNewContext("gc") as () => void;
+  const used = (): number => {
+    collect();
+    const { heapUsed, external } = process.memoryUsage();
+    return heapUsed + external;
+  };
+  const before = used();
+  for (let n = 0; n < 50; n += 1) {
+    const log = `RESULT: the task with the number ${n} is done\n${"x".repeat(4_000_000)}`;
+    store.change(`cli-${n}`, "begin", { result: log.slice(8, 48), files: [log.slice(0, 40)] });
+  }
+  assert.ok(used() - before < 20_000_000, `${used() - before}`); // Of 200 MB.
+  assert.match(String(store.get("cli-49")?.get("result")), /^the task with the number 49 /);
+  assert.equal(store.change("cli-1", "progress", { half: "\ud83d and more words" })?.get("half"), "\ud83d and more words");
 });
 
 describe("a run", () => {
@@ -360,6 +381,36 @@ test("the time of a turn counts from its begin to its end", async (t) => {
   assert.deepEqual([store.spent("a"), store.stopClock("a"), store.stopClock("none")], [null, null, null]);
   store.change("a", "begin", { activity: "processing" });
   assert.equal(store.spent("a"), 0);
+  await disk.end();
+});
+
+test("a session that is about to have a next turn counts as running, and its entry stays as it was", async (t) => {
+  const { store, clock, disk } = await handStore(t, { sessions: { a: { activity: "done" } } });
+  const seen: string[] = [];
+  store.on(({ sid, why, before, after }) => void seen.push(`${sid} ${why} ${before === after}`));
+  const entry = store.get("a");
+  const callOff = store.prepare("a");
+  await clock.advance(1500);
+  assert.deepEqual([store.isPreparing("a"), store.isRunning("a"), store.spent("a"), store.turnOf("a")], [true, true, 1500, 0]);
+  callOff();
+  assert.deepEqual([store.isPreparing("a"), store.isRunning("a"), store.get("a")], [false, false, entry]);
+  callOff();
+  assert.deepEqual(seen, ["a progress true"]); // Whoever waits for the session has to look again.
+  assert.equal(disk.isBusy, false);
+  const late = store.prepare("a");
+  await clock.advance(1000);
+  store.change("a", "begin", { activity: "processing" });
+  late(); // Its turn has begun, so there is nothing to call off.
+  assert.deepEqual([store.isPreparing("a"), store.isRunning("a"), store.spent("a"), seen.length], [false, true, 0, 2]);
+  store.change("a", "end", { activity: "done" });
+  assert.equal(store.isRunning("a"), false);
+  const old = store.prepare("a");
+  old();
+  store.prepare("a");
+  old(); // It is not about this one.
+  assert.equal(store.isPreparing("a"), true);
+  store.remove(new Set(["a"]));
+  assert.equal(store.isRunning("a"), false);
   await disk.end();
 });
 

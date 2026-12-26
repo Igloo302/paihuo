@@ -53,9 +53,9 @@ describe("a config file", () => {
     assert.deepEqual(await targets.counts(), { acp: 0, cli: 0, a2a: 0 });
     assert.deepEqual(fs.readdirSync(folder).sort(), ["cli-targets.json", "logs"], "anybody can ask for the counts");
     assert.deepEqual(await targets.rows(), []);
-    const names = ["a2a-targets.json", "acp-targets.json", "cli-targets.json"];
+    const names = ["a2a-targets.json", "acp-targets.json", "cli-targets.json", "nodes.json"];
     assert.deepEqual(fs.readdirSync(folder).filter((name) => name !== "logs").sort(), names);
-    assert.deepEqual(names.map((name) => fs.readFileSync(join(folder, name), "utf8")), ["[]\n", "[]\n", "broken"]);
+    assert.deepEqual(names.map((name) => fs.readFileSync(join(folder, name), "utf8")), ["[]\n", "[]\n", "broken", "[]\n"]);
     assert.equal(fs.statSync(join(folder, "acp-targets.json")).mode & 0o777, 0o600);
   });
 

@@ -18,14 +18,15 @@ import type { Command, RunParts } from "./cli-run.ts";
 import { PREVIEW_MAX, argumentsOf, sessionIdIn } from "./cli-words.ts";
 import type { Folders } from "./folders.ts";
 import type { Entry } from "./frozen.ts";
-import { inboundTurns, withInbound } from "./inbound.ts";
+import { inboundTurns, recordNextTurn, withInbound } from "./inbound.ts";
+import type { Line } from "./places.ts";
 import { isKind } from "./session.ts";
 import type { CliTarget } from "./targets.ts";
 import type { Turn, Turns } from "./turns.ts";
 
-const STAYS = "the conversation stays: send continues it";
+export const STAYS = "the conversation stays: send continues it";
 export const RUNS_ON = "the command still runs since before paihuo restarted; it cannot be stopped here";
-const DONE = { exit_code: 0, stdout: "", stderr: "" };
+export const DONE = { exit_code: 0, stdout: "", stderr: "" };
 
 export interface CliParts extends RunParts {
   readonly folders: Folders;
@@ -42,6 +43,12 @@ export interface NewTask {
   readonly folder: string | null;
 }
 
+/** What a new task needs before it can have a place. */
+interface Ready {
+  readonly target: CliTarget;
+  readonly folder: string;
+}
+
 export class Cli {
   readonly #parts: CliParts;
 
@@ -49,30 +56,46 @@ export class Cli {
     this.#parts = parts;
   }
 
-  /** Answers as soon as the session is on the disk. Whether its command can start shows in the session. */
-  async start({ name, text, run, folder: named }: NewTask): Promise<Answer> {
-    const { store, targets, folders, turns, queue, clock } = this.#parts;
-    const target = await targets.cliTarget(name);
-    if (target === undefined) return refusal(400, "unknown cli target");
-    const place = await folders.forTask(named);
-    if (place.refusal !== null) return place.refusal;
-    const { conversation, extract } = target;
+  /**
+   * Answers as soon as the session is on the disk. Whether its command can start shows in the
+   * session. If there is no place for it, it is refused, or with `line` waits there for one.
+   */
+  async start(task: NewTask, line: Line | null = null): Promise<Answer> {
+    const { store, turns, queue, clock } = this.#parts;
+    const { name, text, run } = task;
     const sid = `cli-${crypto.randomUUID()}`;
+    let ready = await this.#checked(task); // What is wrong with it shows at once.
+    if ("status" in ready) return ready;
+    const { turn, refusal: full } = await turns.take(sid, line);
+    if (turn === null) return full;
+    if (line !== null) ready = await this.#recorded(turn, () => this.#checked(task)); // It may not be so any more.
+    if ("status" in ready) {
+      this.#giveUp(turn);
+      return ready;
+    }
+    const { target, folder } = ready;
+    const { conversation, extract } = target;
     // The id of the conversation. If the agent makes it, it is empty until the output says it.
     const session = conversation !== null && conversation.idPath === null ? crypto.randomUUID() : "";
-    const { turn, refusal: full } = turns.take(sid);
-    if (turn === null) return full;
     const entry = {
-      ...{ target: `cli:${name}`, run, at: utcStamp(clock.date()), kind: "cli", folder: place.folder },
+      ...{ target: `cli:${name}`, run, at: utcStamp(clock.date()), kind: "cli", folder },
       ...{ activity: "processing", result: "", preview: firstCharacters(text, PREVIEW_MAX), expired: false, extract },
       ...(conversation === null ? {} : { session }),
     };
     // In the queue too: somebody may see it in the list and stop it before we have answered.
     await this.#recorded(turn, () => queue.run(sid, () => store.record(sid, "begin", entry)));
     const args = argumentsOf(target, "first", session, text);
-    void this.#run(turn, { target, args, folder: place.folder, isFirst: conversation !== null });
+    void this.#run(turn, { target, args, folder, isFirst: conversation !== null });
     const body = { ...DONE, stdout: writeJson({ sid }), sid };
     return { status: 200, body: run === null ? body : { ...body, run } };
+  }
+
+  /** The target and the folder of a new task as they are now, or why it cannot begin. */
+  async #checked({ name, folder: named }: NewTask): Promise<Ready | Answer> {
+    const target = await this.#parts.targets.cliTarget(name);
+    if (target === undefined) return refusal(400, "unknown cli target");
+    const { folder, refusal: refused } = await this.#parts.folders.forTask(named);
+    return refused === null ? { target, folder } : refused;
   }
 
   /** The next turn of a session. A refusal leaves all of the last one as it was. */
@@ -80,7 +103,7 @@ export class Cli {
     const { store, turns, queue } = this.#parts;
     const target = await this.#targetOf(store.get(sid));
     if (target === undefined || target.conversation === null) return refusal(400, "cli session cannot send");
-    const { turn, refusal: full } = turns.take(sid);
+    const { turn, refusal: full } = await turns.take(sid);
     if (turn === null) return full;
     const next = await this.#recorded(turn, () => queue.run(sid, () => this.#begin(sid, target, text)));
     if ("status" in next) {
@@ -164,7 +187,7 @@ export class Cli {
 
   /** Records the next turn of a session, or says why there is none. */
   async #begin(sid: string, target: CliTarget, text: string): Promise<Command | Answer> {
-    const { store, logs, folders, clock } = this.#parts;
+    const { store, logs, folders } = this.#parts;
     if (await isLocked(logs.output(sid))) return refusal(409, "cli turn in progress");
     const session = await this.#conversationOf(sid, store.get(sid), target);
     if (session === null) return refusal(410, "cli session expired");
@@ -172,23 +195,14 @@ export class Cli {
     if (place.refusal !== null) return place.refusal;
     let entry = store.get(sid);
     if (entry === undefined || isTruthy(entry.get("removed"))) return refusal(404, "sid not found");
-    const number = inboundTurns(entry).length;
     // The log is about to get another name. After a crash nobody would look there for the id.
-    if (number > 0 && entry.get("session") !== session) entry = (await store.record(sid, "progress", { session })) ?? entry;
+    if (inboundTurns(entry).length > 0 && entry.get("session") !== session) entry = (await store.record(sid, "progress", { session })) ?? entry;
     const fields = {
       ...{ session, activity: "processing", expired: false, result: "", settled: false },
       ...{ duration_sec: null, process_exit_code: null, files: [] },
       ...{ extract: target.extract, preview: firstCharacters(text, PREVIEW_MAX) },
     };
-    await logs.prepare();
-    // Before the entry has the next turn: after a crash in between, nobody would find it any more.
-    const isKept = number > 0 && (await logs.keep(sid, number));
-    try {
-      await store.record(sid, "begin", await withInbound(sid, entry, fields, logs, clock));
-    } catch (error) {
-      if (isKept) await logs.putBack(sid, number);
-      throw error;
-    }
+    await recordNextTurn(this.#parts, sid, entry, fields);
     // The old output is gone before anybody hears of the new turn.
     const fault = await logs.clear(sid).then(() => undefined, (error: unknown) => ({ error }));
     const args = argumentsOf(target, "later", session, text);

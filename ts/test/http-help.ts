@@ -153,6 +153,8 @@ export interface Program {
   readonly pid: number;
   /** Everything on stdout and stderr so far. */
   said(): string;
+  /** The same of stderr only. */
+  complained(): string;
   /** Nobody reads that any more. */
   deafen(): void;
   kill(signal: NodeJS.Signals): void;
@@ -183,9 +185,12 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false }
   const all = { PATH: process.env["PATH"] ?? "", ...none, ...env };
   const [name = "", ...words] = [...command, ...args];
   const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
-  let said = "";
+  let [said, complaints] = ["", ""];
   for (const stream of [child.stdout, child.stderr]) {
-    stream.setEncoding("utf8").on("data", (piece: string) => (said += piece));
+    stream.setEncoding("utf8").on("data", (piece: string) => {
+      said += piece;
+      if (stream === child.stderr) complaints += piece;
+    });
   }
   const over = new Promise<number | string | null>((resolve, reject) => {
     child.on("close", (code, signal) => resolve(code ?? signal));
@@ -196,7 +201,7 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false }
     await over;
   });
   const deafen = (): void => [child.stdout, child.stderr].forEach((stream) => stream.destroy());
-  return { pid: child.pid ?? 0, said: () => said, deafen, kill: (signal) => void child.kill(signal), over };
+  return { pid: child.pid ?? 0, said: () => said, complained: () => complaints, deafen, kill: (signal) => void child.kill(signal), over };
 }
 
 export interface Server extends Program {

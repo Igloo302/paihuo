@@ -1,5 +1,5 @@
 /**
- * The turns that run here, of one kind of agent: so many at a time, and one for each session.
+ * The turns that run here, of a kind of agent that begins and ends with each of them.
  *
  * A turn has its place from the moment somebody asks for it. It gives the place back as soon as its
  * end is in the Store: who is told that it is over must find room for the next one.
@@ -8,8 +8,9 @@
 import { within } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import type { Agent } from "../os/process.ts";
-import { refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
+import { Places } from "./places.ts";
+import type { Line } from "./places.ts";
 
 /** So long somebody who stops a turn waits for what comes before and after the end of its agent. */
 export const STOP_MS = 3000;
@@ -19,42 +20,34 @@ export type Taken =
   | { readonly turn: null; readonly refusal: Answer };
 
 export class Turns {
-  readonly #kind: string;
-  readonly #most: number;
   readonly #clock: Clock;
-  readonly #live = new Map<string, Turn>();
-  #isStopping = false;
+  readonly #places: Places<Turn>;
 
   constructor(kind: string, most: number, clock: Clock) {
-    this.#kind = kind;
-    this.#most = most;
     this.#clock = clock;
+    this.#places = new Places({ kind, most, clock });
   }
 
   get(sid: string): Turn | undefined {
-    return this.#live.get(sid);
+    return this.#places.get(sid);
   }
 
-  /** A place for the next turn of a session, or why there is none. */
-  take(sid: string): Taken {
-    const no = (status: number, error: string): Taken => ({ turn: null, refusal: refusal(status, error) });
-    if (this.#live.has(sid)) return no(409, `${this.#kind} turn in progress`);
-    if (this.#isStopping) return no(503, "paihuo is stopping");
-    if (this.#live.size >= this.#most) return no(429, `${this.#kind} concurrency limit`);
+  /** A place for the next turn of a session, or why there is none. With `line`, a new one waits for it. */
+  async take(sid: string, line: Line | null = null): Promise<Taken> {
     const turn = new Turn(sid, this.#clock);
-    this.#live.set(sid, turn);
-    return { turn, refusal: null };
+    const refusal = await this.#places.take(turn, { line });
+    return refusal === null ? { turn, refusal } : { turn: null, refusal };
   }
 
   /** The next one may begin now. Call it together with the change that ends this turn. */
   free(turn: Turn): void {
-    if (this.#live.get(turn.sid) === turn) this.#live.delete(turn.sid);
+    this.#places.free(turn);
   }
 
   /** Ends all of them side by side, and gives nobody a place any more. */
   async endAll(reason: string): Promise<void> {
-    this.#isStopping = true;
-    await Promise.all([...this.#live.values()].map((turn) => turn.stop(reason)));
+    this.#places.close();
+    await Promise.all(this.#places.all().map((turn) => turn.stop(reason)));
   }
 }
 

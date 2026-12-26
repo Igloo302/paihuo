@@ -119,7 +119,7 @@ function refused(status: number, error: string): Place {
 }
 
 /** The names that lead from a folder to a path in it; none if both are the same, null if it is elsewhere. */
-async function namesBelow(folder: string, path: string): Promise<readonly string[] | null> {
+export async function namesBelow(folder: string, path: string): Promise<readonly string[] | null> {
   const wanted = await statOf(folder);
   const names: string[] = [];
   for (let at = path; !areSame(wanted, await statOf(at)); at = dirname(at)) {
@@ -129,7 +129,7 @@ async function namesBelow(folder: string, path: string): Promise<readonly string
   return names;
 }
 
-async function isSameFile(path: string, other: string): Promise<boolean> {
+export async function isSameFile(path: string, other: string): Promise<boolean> {
   return areSame(await statOf(path), await statOf(other));
 }
 
@@ -147,7 +147,8 @@ async function isFolder(path: string): Promise<boolean> {
   return (await statOf(path))?.isDirectory() ?? false;
 }
 
-async function hasLink(path: string): Promise<boolean> {
+/** Whether a part of a path is a link. realPath() leaves one only if nobody may read it. */
+export async function hasLink(path: string): Promise<boolean> {
   for (let at = path; at !== "/"; at = dirname(at)) {
     if ((await lstat(at).catch(() => null))?.isSymbolicLink()) return true;
   }

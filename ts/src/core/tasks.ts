@@ -1,11 +1,14 @@
 /** Which agent gets a task or a message: how its name begins says so. */
 
 import type { Queue } from "../os/queue.ts";
-import { laterAnswer, refusal } from "./answer.ts";
+import type { Acp } from "./acp.ts";
+import { laterAnswer, refusal, withIgnored } from "./answer.ts";
 import type { Answer } from "./answer.ts";
 import type { Cli } from "./cli.ts";
 import { withReport } from "./cli-words.ts";
 import type { Island } from "./island.ts";
+import type { Line } from "./places.ts";
+import type { Plugins } from "./plugins.ts";
 import { sessionOf, sidProblem } from "./session.ts";
 import type { Store } from "./store.ts";
 import type { Targets } from "./targets.ts";
@@ -27,23 +30,36 @@ export interface StartQuestion {
 export interface TaskParts {
   readonly store: Store;
   readonly targets: Targets;
+  readonly plugins: Plugins;
+  readonly acp: Acp;
   readonly cli: Cli;
   readonly island: Island;
   readonly queue: Queue;
 }
 
-export async function startTask({ targets, cli, island }: TaskParts, question: StartQuestion): Promise<Answer> {
+/**
+ * Starts a task, or says why not. With `line` it is one of a batch: if its target has no free
+ * place, it waits there and is not refused. An agent that stays after its turn has to offer its
+ * place then (see Places), because whoever has sent a batch does not end its sessions. A kind
+ * without places calls `joined` as soon as it no longer matters who comes first.
+ */
+export async function startTask(
+  { targets, plugins, acp, cli, island }: TaskParts,
+  question: StartQuestion,
+  line: Line | null = null,
+): Promise<Answer> {
   const { target, run, folder } = question;
   const text = question.report ? withReport(question.text) : question.text;
   const colon = Math.max(0, target.indexOf(":"));
   const [kind, name] = [target.slice(0, colon), target.slice(colon + 1)];
   switch (kind) {
-    case "cli":
-      return withIgnored(await cli.start({ name, text, run, folder }), question, ["model", "effort"]);
     case "acp":
+      return acp.start({ ...question, kind, name, text }, line);
+    case "cli":
+      return withIgnored(await cli.start({ name, text, run, folder }, line), question, ["model", "effort"]);
     case "a2a": {
-      const isThere = (await targets[kind]()).some((one) => one.name === name);
-      return isThere ? laterAnswer(`/start for ${kind}: targets`) : refusal(400, `unknown ${kind} target`);
+      const isThere = (await targets.a2a()).some((one) => one.name === name);
+      return isThere ? laterAnswer("/start for a2a: targets") : refusal(400, "unknown a2a target");
     }
     case "grokbot":
     case "gemini":
@@ -51,28 +67,23 @@ export async function startTask({ targets, cli, island }: TaskParts, question: S
       return refusal(400, `unknown ${kind} target`);
   }
   const [node = ""] = target.split("/", 1);
-  if (node !== target && (await targets.isNamed("nodes", node))) return laterAnswer("/start on another machine");
-  if (kind !== "" && (await targets.isNamed("plugins", kind))) return laterAnswer("/start for plugins");
+  if (node !== target && (await targets.hasNode(node))) return laterAnswer("/start on another machine");
+  if (kind !== "" && (await plugins.find(kind)) !== undefined) return acp.start({ ...question, kind, name, text }, line);
   return island.act("/start");
 }
 
-/** Tells which options the target does not use, if it has the task. */
-function withIgnored(answer: Answer, question: StartQuestion, unused: readonly ("model" | "effort")[]): Answer {
-  const ignored = unused.filter((name) => question[name] !== null);
-  if (ignored.length === 0 || !("sid" in answer.body)) return answer;
-  return { status: answer.status, body: { ...answer.body, ignored } };
-}
-
-export async function sendText({ store, cli, island }: TaskParts, sid: string, text: string): Promise<Answer> {
+export async function sendText({ store, acp, cli, island }: TaskParts, sid: string, text: string): Promise<Answer> {
   const found = sessionOf(store, sid);
   if (found === null) return sidProblem(store, sid) ?? island.act("/send");
+  if (found.kind === "acp") return acp.send(found.sid, text);
   return found.kind === "cli" ? cli.send(found.sid, text) : laterAnswer(`/send for ${found.kind}: sessions`);
 }
 
-export async function stopSession({ store, cli, island }: TaskParts, sid: string): Promise<Answer> {
+export async function stopSession({ store, acp, cli, island }: TaskParts, sid: string): Promise<Answer> {
   const problem = sidProblem(store, sid);
   if (problem !== null) return problem;
   const found = sessionOf(store, sid);
   if (found === null) return island.act("/stop");
+  if (found.kind === "acp") return acp.stop(found.sid);
   return found.kind === "cli" ? cli.stop(found.sid) : laterAnswer(`/stop for ${found.kind}: sessions`);
 }

@@ -14,7 +14,7 @@ import { ClaudeCode, Codex, ID, claudePath, codexPath } from "./transcript-help.
 
 const root = process.getuid?.() === 0;
 const AT = "2020-01-01T00:00:00Z";
-const FILES = "a2a-targets.json acp-targets.json api-key.txt cli-targets.json logs paihuo.lock registry.json".split(" ");
+const FILES = "a2a-targets.json acp-targets.json api-key.txt cli-targets.json logs nodes.json paihuo.lock plugins.json registry.json".split(" ");
 const ENTRY = { target: "cli:x", kind: "cli", at: AT, activity: "done", result: "fine", expired: true, settled: true };
 
 function names(place: string): string[] {
@@ -101,8 +101,8 @@ describe("a start that fails says why in one line", () => {
     ] as const) {
       assert.equal(await refusal(t, { folder: place, env }), line);
     }
-    for (const args of [["--help"], ["-x"], [""], [place, "more"], ["--check-plugin", "x"]]) {
-      assert.equal(await refusal(t, { folder: place, args }, 2), "usage: node main.ts [folder]");
+    for (const args of [["--help"], ["-x"], [""], [place, "more"], ["--check-plugins", "x"]]) {
+      assert.match(await refusal(t, { folder: place, args }, 2), /^usage: node main\.ts \[folder\], or node main\.ts --check-plugin <folder> /);
     }
     assert.deepEqual(names(place), []);
   });

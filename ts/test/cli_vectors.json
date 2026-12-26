@@ -8001,85 +8001,105 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": true}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": false}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": false,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": false,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": 1}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": 0}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": false,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": false,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8096,51 +8116,63 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": \"yes\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": \" TRUE \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"report\": \"no\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": false,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": false,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8172,17 +8204,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"run\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8199,17 +8235,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"run\": \" r \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": "r",
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8236,17 +8276,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"folder\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8258,34 +8302,42 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"folder\": \" \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": " ",
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": " ",
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"folder\": \" /x \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": " /x ",
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": " /x ",
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8302,17 +8354,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"model\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8324,34 +8380,42 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"model\": \" \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": " ",
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": " ",
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"model\": \"m\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": "m",
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": "m",
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8368,17 +8432,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"effort\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8390,17 +8458,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"effort\": \"high\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": "high",
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": "high",
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8417,17 +8489,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"text\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8444,34 +8520,42 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"text\": \" \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"target\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8488,68 +8572,84 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"wait\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"wait\": true}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": 120
+    "timeout": 120,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"wait\": false}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"wait\": \"yes\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": 120
+    "timeout": 120,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8571,34 +8671,42 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": \"\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8610,51 +8718,63 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": 1}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": 601}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": \" 7 \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8676,17 +8796,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"max_concurrent\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8703,34 +8827,42 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"max_concurrent\": 1}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 1,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"max_concurrent\": 16}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 16,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8742,17 +8874,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"max_concurrent\": \" 7 \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 7,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8779,17 +8915,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"task_timeout\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8801,34 +8941,42 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"task_timeout\": 1}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": 1,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": 1
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"task_timeout\": 86400}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": 86400,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": 86400
+     }
+    ]
    },
    "error": null
   },
@@ -8840,17 +8988,21 @@
   {
    "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"task_timeout\": \"60\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": 60,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": 60
+     }
+    ]
    },
    "error": null
   },
@@ -8862,34 +9014,42 @@
   {
    "json": "{\"wait\": 1, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": null}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": 120
+    "timeout": 120,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"wait\": 1, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": \"\"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": 120
+    "timeout": 120,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8901,51 +9061,63 @@
   {
    "json": "{\"wait\": 1, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": 1}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": 1
+    "timeout": 1,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"wait\": 1, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": 601}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": 600
+    "timeout": 600,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"wait\": 1, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}], \"timeout\": \" 7 \"}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "t",
-    "folder": null,
-    "model": null,
-    "effort": null,
-    "report": null,
-    "timeout": 7
+    "timeout": 7,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -8987,17 +9159,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"target\": \" cli:x \"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9009,17 +9185,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"text\": null}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9036,17 +9216,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"text\": \" \"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": " ",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": " ",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9058,119 +9242,147 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"\\ud83d\"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "\ufffd",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "\ufffd",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"a \\n\"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "a \n",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "a \n",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": null}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": true}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": false}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": false,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": false,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": 1}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": 0}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": false,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": false,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9187,51 +9399,63 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": \"yes\"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": \" TRUE \"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"report\": \"no\"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": false,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": false,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9263,17 +9487,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"folder\": null}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9285,34 +9513,42 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"folder\": \" \"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": " ",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": " ",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"folder\": \" /x \"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": " /x ",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": " /x ",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9329,17 +9565,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"model\": null}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9351,34 +9591,42 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"model\": \" \"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": " ",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": " ",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"model\": \"m\"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "m",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "m",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9395,17 +9643,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"effort\": null}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9417,17 +9669,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"effort\": \"high\"}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "high",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "high",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9444,17 +9700,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"id\": null}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9466,17 +9726,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"id\": \" a \"}]}",
    "asked": {
-    "id": "a",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "a",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9488,17 +9752,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"id\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]}",
    "asked": {
-    "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9510,17 +9778,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"timeout\": null}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": null,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": null
+     }
+    ]
    },
    "error": null
   },
@@ -9532,17 +9804,21 @@
   {
    "json": "{\"text\": \"c\", \"folder\": \"/c\", \"model\": \"c\", \"effort\": \"c\", \"report\": true, \"tasks\": [{\"target\": \"cli:x\", \"timeout\": 1}]}",
    "asked": {
-    "id": "t1",
-    "target": "cli:x",
     "run": null,
-    "limit": 1,
     "most": 4,
-    "text": "c",
-    "folder": "/c",
-    "model": "c",
-    "effort": "c",
-    "report": true,
-    "timeout": null
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": "/c",
+      "model": "c",
+      "effort": "c",
+      "report": true,
+      "id": "t1",
+      "limit": 1
+     }
+    ]
    },
    "error": null
   },
@@ -9570,6 +9846,663 @@
    "json": "{\"tasks\": [{\"target\": 5, \"id\": 5}], \"timeout\": 0}",
    "asked": null,
    "error": "timeout must be >= 1"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}]}",
+   "asked": {
+    "run": null,
+    "most": 4,
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t2",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t3",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t4",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t5",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t6",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t7",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t8",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t9",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t10",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t11",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t12",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t13",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t14",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t15",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t16",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t17",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t18",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t19",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t20",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t21",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t22",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t23",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t24",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t25",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t26",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t27",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t28",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t29",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t30",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t31",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t32",
+      "limit": null
+     }
+    ]
+   },
+   "error": null
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}]}",
+   "asked": null,
+   "error": "at most 32 tasks allowed"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"t2\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\"}]}",
+   "asked": {
+    "run": null,
+    "most": 4,
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t2",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t3",
+      "limit": null
+     }
+    ]
+   },
+   "error": null
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"t1\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"t3\"}, {\"target\": \"cli:x\", \"text\": \"t\"}]}",
+   "asked": {
+    "run": null,
+    "most": 4,
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t2",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t4",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t3",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t5",
+      "limit": null
+     }
+    ]
+   },
+   "error": null
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}]}",
+   "asked": null,
+   "error": "duplicate task id: a"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \" a \"}]}",
+   "asked": null,
+   "error": "duplicate task id: a"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"t1\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"T1\"}, {\"target\": \"cli:x\", \"text\": \"t\"}]}",
+   "asked": {
+    "run": null,
+    "most": 4,
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "T1",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": null,
+      "id": "t2",
+      "limit": null
+     }
+    ]
+   },
+   "error": null
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"\\u0661\"}, {\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}]}",
+   "asked": null,
+   "error": "task id too long"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": 5}]}",
+   "asked": null,
+   "error": "duplicate task id: a"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": 5}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}]}",
+   "asked": null,
+   "error": "task id must be a non-empty string"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}]}",
+   "asked": null,
+   "error": "task id must be a non-empty string"
+  },
+  {
+   "json": "{\"text\": \"c\", \"task_timeout\": 9, \"report\": 1, \"tasks\": [{\"target\": \"a:b\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"timeout\": 5, \"report\": 0}, {\"target\": \"cli:x\", \"text\": null, \"timeout\": null}]}",
+   "asked": {
+    "run": null,
+    "most": 4,
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "a:b",
+      "text": "c",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": true,
+      "id": "t1",
+      "limit": 9
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": false,
+      "id": "t2",
+      "limit": 5
+     },
+     {
+      "target": "cli:x",
+      "text": "c",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": true,
+      "id": "t3",
+      "limit": 9
+     }
+    ]
+   },
+   "error": null
+  },
+  {
+   "json": "{\"folder\": \"/c\", \"model\": \"c\", \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"folder\": \"/x\", \"effort\": \"e\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"folder\": null, \"model\": null}]}",
+   "asked": {
+    "run": null,
+    "most": 4,
+    "timeout": null,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": "/c",
+      "model": "c",
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": "/x",
+      "model": "c",
+      "effort": "e",
+      "report": null,
+      "id": "t2",
+      "limit": null
+     },
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": "/c",
+      "model": "c",
+      "effort": null,
+      "report": null,
+      "id": "t3",
+      "limit": null
+     }
+    ]
+   },
+   "error": null
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}, {\"target\": \"cli:x\"}]}",
+   "asked": null,
+   "error": "task text required"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}, {\"text\": \"t\"}]}",
+   "asked": null,
+   "error": "task target required"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\"}, 5]}",
+   "asked": null,
+   "error": "each task must be an object"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": 5}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}]}",
+   "asked": null,
+   "error": "duplicate task id: a"
+  },
+  {
+   "json": "{\"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"timeout\": 0}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"\"}]}",
+   "asked": null,
+   "error": "task id must be a non-empty string"
+  },
+  {
+   "json": "{\"max_concurrent\": 0, \"tasks\": [5]}",
+   "asked": null,
+   "error": "max_concurrent must be between 1 and 16"
+  },
+  {
+   "json": "{\"timeout\": 0, \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}, {\"target\": \"cli:x\", \"text\": \"t\", \"id\": \"a\"}]}",
+   "asked": null,
+   "error": "timeout must be >= 1"
+  },
+  {
+   "json": "{\"wait\": true, \"max_concurrent\": \"16\", \"run\": \"r\", \"tasks\": [{\"target\": \"cli:x\", \"text\": \"t\", \"model\": \"m\"}, {\"target\": \" cli:y \", \"text\": \"t\", \"report\": \"yes\"}]}",
+   "asked": {
+    "run": "r",
+    "most": 16,
+    "timeout": 120,
+    "tasks": [
+     {
+      "target": "cli:x",
+      "text": "t",
+      "folder": null,
+      "model": "m",
+      "effort": null,
+      "report": null,
+      "id": "t1",
+      "limit": null
+     },
+     {
+      "target": "cli:y",
+      "text": "t",
+      "folder": null,
+      "model": null,
+      "effort": null,
+      "report": true,
+      "id": "t2",
+      "limit": null
+     }
+    ]
+   },
+   "error": null
   }
  ],
  "sends": [

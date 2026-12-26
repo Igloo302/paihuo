@@ -113,6 +113,8 @@ describe("the log of a session", () => {
     fs.closeSync(fd);
     assert.deepEqual([await logs.has("cli-x"), fs.readdirSync(log(""))], [false, []]);
     await logs.clear("cli-x"); // Nothing there is fine, too.
+    await logs.checkOutput("cli-x");
+    assert.deepEqual(fs.readdirSync(log("")), []); // That was only a look.
   });
 
   test("a sid is put before the ending as it is, as in Python", (t) => {

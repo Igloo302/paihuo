@@ -1,133 +1,201 @@
 /**
- * A batch of one task, which is what `paihuo run` sends for a single target.
+ * One batch: several tasks that begin in the order given, so many of them at a time.
  *
- * With one task there is nothing to schedule. It is started like any other, and only its answers
- * have the form of a batch, also later. Those with more tasks come with a step of their own, and
- * with them the line in which a task waits for a free place: until then it is refused, like a
- * single one.
+ * Each task has a row, and what happens to one harms no other. The row tells what its session does
+ * until the turn of the task is over, and from then on it stays as it is: the next message in that
+ * session is none of the batch. No call ends a batch, and it goes on if nobody waits for it.
  */
 
+import { spentSeconds, within } from "../os/clock.ts";
+import type { Clock } from "../os/clock.ts";
+import { describeError, errorCode, traceOf } from "../os/errors.ts";
+import { Float } from "../os/json.ts";
+import type { JsonValue } from "../os/json.ts";
 import { oneLine } from "../os/text.ts";
 import { refusal } from "./answer.ts";
-import type { Answer, Caller } from "./answer.ts";
-import type { Store } from "./store.ts";
-import { conclusionIn, countsOf, summaryOf } from "./summary.ts";
+import type { Answer } from "./answer.ts";
+import { conclusionIn } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
-import { startTask } from "./tasks.ts";
+import { startTask, stopSession } from "./tasks.ts";
 import type { StartQuestion, TaskParts } from "./tasks.ts";
-import { isRowOver, rowNow, untilOver } from "./wait.ts";
-import type { WaitParts, WaitQuestion } from "./wait.ts";
+import { isRowOver, rowNow } from "./wait.ts";
 
-export interface BatchQuestion {
+/** Seconds in line for a place, for a task that has no limit of its own. */
+const LINE_SEC = 60;
+/** So long the next task waits until the one before it has a place or stands in line. */
+const JOIN_MS = 1000;
+
+export interface BatchTask {
   /** Its name in the batch. */
   readonly id: string;
-  /** `run` is the label of the batch. Without one it gets a new one. */
-  readonly task: StartQuestion;
-  /** Seconds to wait for the end of the turn; null for an answer at once. */
-  readonly timeout: number | null;
-  /** So many tasks may run at the same time. With one it is only repeated. */
-  readonly most: number;
-}
-
-/** So many are remembered, in memory only. After that, or after a restart, a label stands for the sessions. */
-const KEPT_MAX = 64;
-const TAKEN = 409;
-/** With these the whole call is refused. With any other only its task has failed. */
-const REFUSED: readonly number[] = [TAKEN, 429, 501, 503];
-
-interface Batch {
-  readonly run: string;
-  readonly most: number;
-  /** The sessions that were started. */
-  readonly sids: readonly string[];
-  readonly rows: () => readonly WaitRow[];
+  /** Its label is that of the batch. */
+  readonly task: Omit<StartQuestion, "run">;
+  /** Seconds for its turn, and before that for its time in line. Null if it has no limit of its own. */
+  readonly limit: number | null;
 }
 
 export interface BatchParts extends TaskParts {
-  readonly batches: Batches;
+  readonly clock: Clock;
+  readonly say: (line: string) => void;
 }
 
-export class Batches {
-  /** By their labels, the oldest first. */
-  readonly #kept = new Map<string, Batch>();
+export class Batch {
+  readonly run: string;
+  /** So many tasks may run at the same time. */
+  readonly most: number;
+  /** Settles when all tasks are over. It never fails. */
+  readonly over: Promise<void>;
+  readonly #parts: BatchParts;
+  /** What there is to say about each task at this moment. */
+  readonly #rows: (() => WaitRow)[];
+  readonly #wakes = new Set<() => void>();
+  /** Why no more tasks begin. */
+  #ended: string | null = null;
 
-  get(run: string): Batch | undefined {
-    return this.#kept.get(run);
+  constructor(parts: BatchParts, run: string, most: number, tasks: readonly BatchTask[]) {
+    this.run = run;
+    this.most = most;
+    this.#parts = parts;
+    this.#rows = tasks.map((task) => {
+      const row = rowOf(task, { activity: "queued", status: "queued" });
+      return () => row;
+    });
+    this.over = this.#work(tasks);
   }
 
-  /** Makes room among those that are over. */
-  keep(batch: Batch): void {
-    const over = [...this.#kept.values()].filter(({ rows }) => rows().every(isRowOver));
-    for (const { run } of over.slice(0, Math.max(0, this.#kept.size + 1 - KEPT_MAX))) this.#kept.delete(run);
-    this.#kept.set(batch.run, batch);
+  rows(): WaitRow[] {
+    return this.#rows.map((now) => now());
+  }
+
+  get isOver(): boolean {
+    return this.rows().every(isRowOver);
+  }
+
+  /** Calls `wake` whenever a task is over. Returns a function that ends that. */
+  on(wake: () => void): () => void {
+    this.#wakes.add(wake);
+    return () => void this.#wakes.delete(wake);
+  }
+
+  /** Begins no more tasks: they have failed for this reason. Those that run are for others to end. */
+  end(reason: string): void {
+    this.#ended ??= reason;
+  }
+
+  async #work(tasks: readonly BatchTask[]): Promise<void> {
+    const running = new Set<Promise<void>>();
+    for (const [n, task] of tasks.entries()) {
+      while (running.size >= this.most) await Promise.race(running);
+      const { promise: joined, resolve } = Promise.withResolvers<void>();
+      const work = this.#do(n, task, resolve).finally(() => running.delete(work));
+      running.add(work);
+      // The next one comes behind it, even if its files are read faster. But it does not wait for a disk that hangs.
+      await within(this.#parts.clock, JOIN_MS, Promise.race([joined, work]));
+    }
+    await Promise.all(running);
+  }
+
+  /** A task from its start to its end. `joined` is called as soon as the next one may come behind it. */
+  async #do(n: number, task: BatchTask, joined: () => void): Promise<void> {
+    let sid: JsonValue = null;
+    try {
+      const answer = await this.#start(task, joined);
+      joined();
+      const { sid: found, ignored } = answer.body;
+      if (typeof found !== "string" || found === "") return this.#settle(n, this.#refusedRow(task, answer));
+      sid = found;
+      await this.#follow(n, task, found, ignored as WaitRow[string]);
+    } catch (error) {
+      if (errorCode(error) === "") this.#parts.say(traceOf(error)); // It is not a full disk but a mistake of ours.
+      this.#settle(n, { ...failedRow(task, `internal error: ${describeError(error)}`), sid });
+    }
+  }
+
+  async #start({ task, limit }: BatchTask, joined: () => void): Promise<Answer> {
+    if (this.#ended !== null) return refusal(503, this.#ended);
+    return startTask(this.#parts, { ...task, run: this.run }, { ms: (limit ?? LINE_SEC) * 1000, joined });
+  }
+
+  /** For a task that has no session. That is no reason to refuse the batch. */
+  #refusedRow(task: BatchTask, answer: Answer): WaitRow {
+    const { status, body } = answer;
+    if (status === 503 && this.#ended !== null) return failedRow(task, this.#ended);
+    if (status !== 429) return failedRow(task, reasonOf(answer), body["stderr"]);
+    const row = failedRow(task, `concurrency limit timeout: ${wordsOf(body["error"]) || "concurrency limit"}`);
+    return task.limit === null ? row : { ...row, status: "timed_out" };
+  }
+
+  /** Until the turn of the task is over, or its time. */
+  async #follow(n: number, task: BatchTask, sid: string, ignored: WaitRow[string]): Promise<void> {
+    const { store, clock } = this.#parts;
+    const { limit } = task;
+    const began = clock.now();
+    const now = (): WaitRow => rowOf(task, { ...rowNow(store, sid), ignored });
+    const { promise: over, resolve } = Promise.withResolvers<void>();
+    let held: WaitRow | null = null;
+    /** From this moment on the row stays as it is. Not a moment later: the next turn may begin right away. */
+    const hold = (): void => {
+      unlisten();
+      callOff();
+      held = now();
+      this.#settle(n, held);
+    };
+    const look = (): void => {
+      if (held !== null || !isRowOver(now())) return;
+      hold();
+      resolve();
+    };
+    const unlisten = store.on((change) => {
+      if (change.sid === sid) look();
+    });
+    const late = (): void => {
+      hold(); // As long as its agent has not ended, it still runs.
+      resolve(this.#stop(sid)); // At once, so that it is the turn of this task that ends.
+    };
+    const callOff = limit === null ? (): void => undefined : clock.after(limit * 1000, late);
+    this.#rows[n] = now;
+    look();
+    await over;
+    if (isRowOver(held ?? {})) return;
+    const row = failedRow(task, `task timeout after ${limit}s`);
+    const exit = store.get(sid)?.get("process_exit_code") ?? null;
+    const spent = new Float(spentSeconds(clock.now() - began));
+    this.#settle(n, { ...row, sid, status: "timed_out", duration_sec: spent, process_exit_code: exit, ignored });
+  }
+
+  /** As /stop does it. */
+  async #stop(sid: string): Promise<void> {
+    try {
+      await stopSession(this.#parts, sid);
+    } catch (error) {
+      this.#parts.say(`batch stop ${sid} failed: ${describeError(error)}`);
+    }
+  }
+
+  #settle(n: number, row: WaitRow): void {
+    this.#rows[n] = () => row;
+    for (const wake of this.#wakes) wake();
   }
 }
 
-/** `wait` is that of the Core. */
-export async function startBatch(
-  parts: BatchParts,
-  caller: Caller,
-  { id, task, timeout, most }: BatchQuestion,
-  wait: (caller: Caller, question: WaitQuestion) => Promise<Answer>,
-): Promise<Answer> {
-  const { store, batches, queue } = parts;
-  const run = task.run ?? `run-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  // One after the other: of two with the same label, the second one has to see the first.
-  const { status, body } = await queue.run(`run ${run}`, async () => {
-    if (batches.get(run) !== undefined || store.run(run).length > 0) return refusal(TAKEN, "run already exists");
-    const answer = await startTask(parts, { ...task, run });
-    if (!REFUSED.includes(answer.status)) batches.keep({ run, most, ...rowsOf(store, id, task.target, answer.body) });
-    return answer;
-  });
-  if (REFUSED.includes(status)) return { status, body };
-  if (timeout !== null) return wait(caller, { run, timeout, summary: true });
-  const rows = batches.get(run)?.rows() ?? [];
-  const tasks = rows.map(({ id, target, sid, status, error }) => ({ id, target, sid, status, error }));
-  return { status: 200, body: { run, max_concurrent: most, counts: countsOf(rows), tasks } };
+/** The fields of a row in their order. Those that are undefined are not there. */
+function rowOf({ id, task: { target } }: BatchTask, { sid = null, activity, status, ...more }: WaitRow): WaitRow {
+  const { result = "", duration_sec = null, process_exit_code = null, attention, error, stderr, ignored } = more;
+  return { id, sid, target, activity, status, result, duration_sec, process_exit_code, attention, error, stderr, ignored };
 }
 
-/** The wait for a batch that is remembered. Its rows are there with or without a summary. */
-export function waitForBatch(
-  parts: WaitParts,
-  caller: Caller,
-  { run, most, sids, rows }: Batch,
-  question: WaitQuestion,
-): Promise<Answer> {
-  const wantsNone = "summary" in question && question.summary === false;
-  return untilOver(parts, caller, sids, question.timeout, () => {
-    const sessions = rows();
-    const isOver = sessions.every(isRowOver);
-    const words = wantsNone ? {} : { counts: countsOf(sessions), summary: summaryOf(sessions) };
-    const body = { run, max_concurrent: most, sessions, timed_out: !isOver, ...words };
-    return { isOver, answer: () => ({ status: 200, body }) };
-  });
+function failedRow(task: BatchTask, reason: string, stderr?: Answer["body"][string]): WaitRow {
+  const error = oneLine(reason) || "failed";
+  const more = stderr ? String(stderr) : undefined;
+  return rowOf(task, { activity: "failed", status: "failed", result: conclusionIn(`FAIL ${error}`), error, stderr: more });
 }
 
-/** What there is to say about the only task, from what came of its start. */
-function rowsOf(store: Store, id: string, target: string, body: Answer["body"]): Pick<Batch, "sids" | "rows"> {
-  const { sid, ignored } = body;
-  if (typeof sid !== "string") {
-    const row = failedRow(id, target, body);
-    return { sids: [], rows: () => [row] };
-  }
-  const look = (): WaitRow => {
-    const { sid: _sid, activity, status, result, duration_sec, process_exit_code, target: _target, ...more } = rowNow(store, sid);
-    return { id, sid, target, activity, status, result, duration_sec, process_exit_code, ...more, ignored: ignored as WaitRow[string] };
-  };
-  // With the end of its turn the row is settled: the next message in the session is none of the batch.
-  let last: WaitRow | null = null;
-  const unlisten = store.on((change) => {
-    if (change.sid !== sid || !isRowOver(look())) return;
-    last = look();
-    unlisten();
-  });
-  return { sids: [sid], rows: () => [last ?? look()] };
+/** Why a task has no session. Vibe Island may have failed, and that is a 200 as well. */
+function reasonOf({ status, body: { error, stderr, stdout } }: Answer): string {
+  const words = status === 200 ? [stderr, stdout, error, "start failed"] : [error, stderr, `start failed (HTTP ${status})`];
+  return words.map(wordsOf).find((word) => word !== "") ?? "";
 }
 
-/** For a task that could not even start: that is no reason to refuse the batch. */
-function failedRow(id: string, target: string, { error, stderr }: Answer["body"]): WaitRow {
-  const [reason, more] = [oneLine(String(error || stderr || "")) || "start failed", String(stderr ?? "")];
-  const state = { activity: "failed", status: "failed", result: conclusionIn(`FAIL ${reason}`) };
-  const numbers = { duration_sec: null, process_exit_code: null };
-  return { id, sid: null, target, ...state, ...numbers, error: reason, stderr: more || undefined };
+function wordsOf(value: Answer["body"][string]): string {
+  return value ? oneLine(String(value)) : "";
 }

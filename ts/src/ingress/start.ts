@@ -1,6 +1,6 @@
 /** What a /start asks for: one task, or a batch if it has `tasks`. */
 
-import { SIDS_MAX, WAIT_MAX_SEC, laterAnswer } from "../core/core.ts";
+import { SIDS_MAX, WAIT_MAX_SEC } from "../core/core.ts";
 import type { Answer, BatchQuestion, Caller, Core, StartQuestion } from "../core/core.ts";
 import { Float, isJsonList, isJsonObject } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
@@ -17,8 +17,7 @@ const ID_MAX = 64;
 /** `usual` is the time of a wait, in seconds, if the batch wants one and names none. */
 export async function start(core: Core, caller: Caller, fields: Fields, usual: number): Promise<Answer> {
   if (fields("tasks") === undefined) return core.start(caller, startQuestion(fields));
-  const question = batchQuestion(fields, usual);
-  return typeof question === "string" ? laterAnswer(`/start with ${question}`) : core.startBatch(caller, question);
+  return core.startBatch(caller, batchQuestion(fields, usual));
 }
 
 export function startQuestion(fields: Fields): StartQuestion {
@@ -42,20 +41,38 @@ function runIn(fields: Fields): string | null {
   return run && strip(run);
 }
 
-/** A batch with one task. For one that nobody can run yet, it is what comes later. */
-export function batchQuestion(fields: Fields, usual: number): BatchQuestion | string {
+/** What is wrong with one task is wrong with the whole call: then none of them begins. */
+export function batchQuestion(fields: Fields, usual: number): BatchQuestion {
   if ((fields("target") ?? null) !== null) throw new WrongValue("provide target or tasks, not both");
   const tasks = fields("tasks");
   if (!isJsonList(tasks) || tasks.length === 0) throw new WrongValue("tasks must be a non-empty list");
   if (tasks.length > SIDS_MAX) throw new WrongValue(`at most ${SIDS_MAX} tasks allowed`);
-  const [task, ...others] = tasks;
-  if (others.length > 0) return "more than one task";
   const common = commonFields(fields);
-  if (!isJsonObject(task)) throw new WrongValue("each task must be an object");
-  const id = idIn(task.get("id") ?? null);
-  const { limit, ...own } = ownFields(task, common);
-  if (limit !== null) return "a timeout for a task";
-  return { id, task: { ...own, run: common.run }, timeout: common.isWaiting ? (common.timeout ?? usual) : null, most: common.most };
+  const { run, most, isWaiting, timeout } = common;
+  const named = namedTasks(tasks).map(({ id, item }) => {
+    const { limit, ...task } = ownFields(item, common);
+    return { id, task, limit };
+  });
+  return { run, most, tasks: named, timeout: isWaiting ? (timeout ?? usual) : null };
+}
+
+/** The tasks with their names. Those without one get the first of t1, t2, ... that nobody has. */
+function namedTasks(tasks: readonly JsonValue[]): { readonly id: string; readonly item: JsonObject }[] {
+  const used = new Set<string>();
+  const found = tasks.map((item) => {
+    if (!isJsonObject(item)) throw new WrongValue("each task must be an object");
+    const id = idIn(item.get("id") ?? null);
+    if (id !== null && used.has(id)) throw new WrongValue(`duplicate task id: ${id}`);
+    if (id !== null) used.add(id);
+    return { id, item };
+  });
+  let number = 0;
+  const free = (): string => {
+    do number += 1;
+    while (used.has(`t${number}`));
+    return `t${number}`;
+  };
+  return found.map(({ id, item }) => ({ id: id ?? free(), item }));
 }
 
 /** The fields next to `tasks`: they count for all of them. */
@@ -98,9 +115,9 @@ function within(value: JsonValue | undefined, name: string, most: number): numbe
   return number;
 }
 
-/** The name of the only task in its batch. */
-function idIn(id: JsonValue): string {
-  if (id === null) return "t1";
+/** The name of a task in its batch, or null if nobody has given it one. */
+function idIn(id: JsonValue): string | null {
+  if (id === null) return null;
   if (typeof id !== "string" || strip(id) === "") throw new WrongValue("task id must be a non-empty string");
   if (countCharacters(strip(id)) > ID_MAX) throw new WrongValue("task id too long");
   return strip(id);

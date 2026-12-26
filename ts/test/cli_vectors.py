@@ -155,19 +155,36 @@ BATCHES = [
     '{"text": "c", "folder": "/c", "model": "c", "effort": "c", "report": true, "tasks": [{"target": "cli:x", "%s": %s}]}' % (name, value)
     for name, values in OWN.items() for value in values
 ] + ['{"text": "", "folder": 5, "tasks": [5]}', '{"report": 5, "run": 5, "tasks": [{"target": 5}]}', '{"tasks": [{"target": 5, "id": 5}], "timeout": 0}']
+X = {"target": "cli:x", "text": "t"}
+# Lists of names, with null for a task that has none, and calls in which more than one thing is wrong.
+NAMES = [
+    [None] * 32, [None] * 33, ["t2", None, None], [None, "t1", None, "t3", None], ["a", "a"], ["a", None, " a "], ["t1", "T1", None],
+    ["\u0661", None, "x" * 64, "x" * 65], ["a", "a", 5], ["a", 5, "a"], ["", "a", "a"],
+]
+BATCHES += [json.dumps({"tasks": [dict(X, id=name) if name is not None else X for name in names]}) for names in NAMES] + [
+    json.dumps(dict(common, tasks=tasks))
+    for common, tasks in (
+        ({"text": "c", "task_timeout": 9, "report": 1}, [{"target": "a:b"}, dict(X, timeout=5, report=0), dict(X, text=None, timeout=None)]),
+        ({"folder": "/c", "model": "c"}, [X, dict(X, folder="/x", effort="e"), dict(X, folder=None, model=None)]),
+        ({}, [X, {"target": "cli:x"}]), ({}, [X, {"text": "t"}]), ({}, [X, 5]), ({}, [{"target": 5}, dict(X, id="a"), dict(X, id="a")]),
+        ({}, [dict(X, timeout=0), dict(X, id="")]), ({"max_concurrent": 0}, [5]), ({"timeout": 0}, [dict(X, id="a"), dict(X, id="a")]),
+        ({"wait": True, "max_concurrent": "16", "run": "r"}, [dict(X, model="m"), dict(X, target=" cli:y ", report="yes")]),
+    )
+]
 
 
 def batch_vector(mod, text):
-    """What a batch of one task asks for, or with what words it is refused."""
+    """What a batch asks for, or with what words it is refused."""
     # As for a tool. In a body, paihuo.py leaves half a character in a task as it is.
     found, refusal = mod._validate_batch_spec(mod.map_strings(json.loads(text), mod.clean_text), 120)
     if refusal:
         return {"json": text, "asked": None, "error": refusal[1]["error"]}
-    [spec] = found["specs"]
-    names = ("text", "folder", "model", "effort", "report")
-    asked = {"id": spec["id"], "target": spec["target"], "run": found["run"], "limit": spec["timeout"], "most": found["max_concurrent"]}
-    asked.update({name: spec["body"].get(name) for name in names}, timeout=found["timeout"] if found["wait"] else None)
-    return {"json": text, "asked": asked, "error": None}
+    names = ("target", "text", "folder", "model", "effort", "report")
+    tasks = [
+        dict({name: spec["body"].get(name) for name in names}, id=spec["id"], limit=spec["timeout"]) for spec in found["specs"]
+    ]
+    asked = {"run": found["run"], "most": found["max_concurrent"], "timeout": found["timeout"] if found["wait"] else None}
+    return {"json": text, "asked": dict(asked, tasks=tasks), "error": None}
 
 
 def start_vector(mod, text):

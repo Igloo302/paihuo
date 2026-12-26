@@ -14,6 +14,7 @@ import { withFields } from "./frozen.ts";
 import type { Entry, Fields } from "./frozen.ts";
 import type { Logs } from "./logs.ts";
 import { isKind } from "./session.ts";
+import type { Store } from "./store.ts";
 
 const WORKING = "working";
 
@@ -43,6 +44,28 @@ export async function withInbound(
   if (!isJsonObject(last) || last.get("state") !== WORKING) return fields;
   const ended = { ...turn, size: await logs.size(sid), extract: after.get("extract") ?? null };
   return { ...fields, inbound: withTurns(inbound, [...turns.slice(0, -1), asObject(ended)]) };
+}
+
+/**
+ * Records the begin of the next turn. For an A2A client the log of the last one is kept under
+ * another name; if the disk refuses the turn, all is as before.
+ */
+export async function recordNextTurn(
+  { store, logs, clock }: { readonly store: Store; readonly logs: Logs; readonly clock: Clock },
+  sid: string,
+  entry: Entry,
+  fields: Fields,
+): Promise<void> {
+  const number = inboundTurns(entry).length;
+  await logs.prepare();
+  // Before the entry has the next turn: after a crash in between, nobody would find it any more.
+  const isKept = number > 0 && (await logs.keep(sid, number));
+  try {
+    await store.record(sid, "begin", await withInbound(sid, entry, fields, logs, clock));
+  } catch (error) {
+    if (isKept) await logs.putBack(sid, number);
+    throw error;
+  }
 }
 
 /** What the change says about the latest turn, in the words of A2A. */

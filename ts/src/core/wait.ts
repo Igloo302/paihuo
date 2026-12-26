@@ -68,7 +68,7 @@ async function waitForOne(parts: WaitParts, caller: Caller, asked: string, timeo
   if (problem !== null) return problem;
   const sid = sidOf(store, asked);
   if (sid === null) return island.sessions();
-  return untilOver(parts, caller, [sid], timeout, () => {
+  return untilOver(parts, caller, changesOf(store, [sid]), timeout, () => {
     const entry = entryNow(store, sid);
     if (entry === undefined) return { isOver: true, answer: () => refusal(404, NOT_FOUND) };
     const { activity } = stateOf(entry);
@@ -97,7 +97,7 @@ async function waitForRun(
     return { sid: asked, activity: entry === undefined ? MISSING : stateOf(entry).activity, ...detailsOf(entry) };
   };
   const ours = places.flatMap(({ sid }) => sid ?? []);
-  return untilOver(parts, caller, ours, timeout, () => {
+  return untilOver(parts, caller, changesOf(store, ours), timeout, () => {
     const sessions = places.map(rowNow);
     const isOver = sessions.every(isRowOver);
     return { isOver, answer: () => ({ status: 200, body: { run, sessions, timed_out: !isOver } }) };
@@ -115,7 +115,7 @@ async function waitForSeveral(
   if (asked.length > SIDS_MAX) return refusal(400, `at most ${SIDS_MAX} sids allowed`);
   const places = [...new Set(asked)].map((sid) => placeOf(parts, sid));
   const ours = places.flatMap(({ sid }) => sid ?? []);
-  return untilOver(parts, caller, ours, timeout, () => {
+  return untilOver(parts, caller, changesOf(parts.store, ours), timeout, () => {
     const rows = places.map(({ rowNow }) => rowNow());
     const isOver = rows.every(isRowOver);
     const answer = (): Answer => {
@@ -170,14 +170,24 @@ function rowWithConclusion(sid: string, entry: Entry): WaitRow {
   return { sid, activity, ...numbers, target: agentOf(entry), attention, result: line, status: statusOf(activity, line, "") };
 }
 
+/** Calls `wake` whenever something has happened that may end a wait. Returns a function that ends that. */
+export type Listen = (wake: () => void) => () => void;
+
+function changesOf(store: Store, sids: readonly string[]): Listen {
+  const all = new Set(sids);
+  return (wake) => store.on(({ sid }) => {
+    if (all.has(sid)) wake();
+  });
+}
+
 /**
- * Looks now, and again whenever something happens to one of the sessions, until they are over or
- * the time is up. Each look and its answer are of one moment.
+ * Looks now, and again whenever there is news, until all is over or the time is up. Each look and
+ * its answer are of one moment.
  */
 export async function untilOver(
   parts: WaitParts,
   { gone }: Caller,
-  sids: readonly string[],
+  listen: Listen,
   timeout: number,
   look: () => Look,
 ): Promise<Answer> {
@@ -192,29 +202,22 @@ export async function untilOver(
     gone.throwIfAborted(); // Not earlier: from here on to news() nothing can come in between.
     if (seen.isOver || clock.now() >= end) return seen.answer();
     if (ending.aborted) return refusal(503, "paihuo is stopping");
-    await news(parts, gone, new Set(sids), end - clock.now());
+    await news(clock, listen, [gone, ending], end - clock.now());
   }
 }
 
-/** Until one of the sessions has changed, the time is up, or there is no reason to wait any more. */
-async function news(
-  { store, clock, ending }: WaitParts,
-  gone: AbortSignal,
-  sids: ReadonlySet<string>,
-  ms: number,
-): Promise<void> {
+/** Until there is something new, the time is up, or there is no reason to wait any more. */
+async function news(clock: Clock, listen: Listen, ends: readonly AbortSignal[], ms: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const wake = (): void => resolve();
-  const unlisten = store.on(({ sid }) => {
-    if (sids.has(sid)) wake();
-  });
+  const unlisten = listen(wake);
   const callOff = clock.after(ms, wake);
-  for (const signal of [gone, ending]) signal.addEventListener("abort", wake);
+  for (const signal of ends) signal.addEventListener("abort", wake);
   try {
     await promise;
   } finally {
     unlisten();
     callOff();
-    for (const signal of [gone, ending]) signal.removeEventListener("abort", wake);
+    for (const signal of ends) signal.removeEventListener("abort", wake);
   }
 }

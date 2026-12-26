@@ -67,22 +67,14 @@ test("what a /start asks for", () => {
   }
 });
 
-test("what a batch of one task asks for", () => {
-  let later = 0;
+test("what a batch asks for", () => {
   for (const { json, asked, error } of cliVectors.batches) {
     const { given, error: refused } = outcome(() => batchQuestion(fieldsOf(json), 120));
-    assert.equal(refused, error, json);
-    if (given === null || asked === null) continue;
-    const { limit, ...others } = asked;
-    if (typeof given === "string") {
-      later += 1;
-      assert.deepEqual([given, limit === null], ["a timeout for a task", false], json);
-      continue;
-    }
-    const { id, task, timeout, most } = given;
-    assert.deepEqual({ id, ...task, timeout, most }, { ...others, report: others.report ?? false }, json);
+    // Here it is a no if nobody says whether the agent is asked for its conclusion.
+    const tasks = asked?.tasks.map((task) => ({ ...task, report: task.report ?? false }));
+    const found = given && { ...given, tasks: given.tasks.map(({ id, task, limit }) => ({ id, limit, ...task })) };
+    assert.deepEqual([found, refused], [asked && { ...asked, tasks }, error], json);
   }
-  assert.equal(later, 4);
 });
 
 test("what a /send asks for", () => {

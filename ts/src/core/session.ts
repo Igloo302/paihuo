@@ -98,8 +98,11 @@ export function nodeProblem(store: Store, sid: string): Answer | null {
 export function entryNow(store: Store, sid: string): Entry | undefined {
   const entry = store.get(sid);
   const spent = store.spent(sid);
-  if (entry === undefined || spent === null || (entry.get("duration_sec") ?? null) !== null) return entry;
-  return withFields(entry, { duration_sec: new Float(spentSeconds(spent)) });
+  if (entry === undefined || spent === null) return entry;
+  const time = { duration_sec: new Float(spentSeconds(spent)) };
+  // What the entry says is still from its last turn.
+  if (store.isPreparing(sid)) return withFields(entry, { activity: "processing", process_exit_code: null, ...time });
+  return (entry.get("duration_sec") ?? null) === null ? withFields(entry, time) : entry;
 }
 
 /** What a session is doing. Its conclusion is null as long as there is none. */

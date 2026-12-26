@@ -9,6 +9,7 @@ import {
   isTruthy,
   parseJson,
   parsePythonJson,
+  pythonJsonIn,
   pythonStr,
   writeJson,
 } from "../src/os/json.ts";
@@ -96,6 +97,10 @@ test("how deep a value may be can be said", () => {
   assert.doesNotThrow(() => parseJson(nested(100), 100));
   assert.throws(() => parseJson(nested(101), 100), JsonError);
   assert.throws(() => parseJson(`{"a":${nested(100)}}`, 100), JsonError);
+  // Of what an agent prints, such a text counts as no JSON, unless somebody names a limit and so wants to know.
+  assert.deepEqual([pythonJsonIn(nested(501)), pythonJsonIn("[", 900)], [undefined, undefined]);
+  assert.ok(Array.isArray(pythonJsonIn(nested(900), 900)));
+  assert.throws(() => pythonJsonIn(nested(901), 900), JsonError);
 });
 
 test("plain objects can be written too", () => {

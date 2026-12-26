@@ -1,7 +1,9 @@
 """Run a private copy of paihuo on a random port with its own state directory."""
 
+import contextlib
 import http.client
 import importlib.util
+import io
 import json
 import os
 import random
@@ -204,6 +206,12 @@ class ServerCase(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
         self.mod.stop_all("test over")
+
+    @contextlib.contextmanager
+    def stderr(self):
+        """Keeps what paihuo says there meanwhile, but not its lines about requests. Gives a function that returns the lines."""
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            yield lambda: [line for line in said.getvalue().splitlines() if " HTTP/1.1" not in line]
 
     def fake_island(self, script):
         path = os.path.join(self.dir, "fake-island")

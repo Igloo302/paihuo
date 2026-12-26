@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import type { Caller, Core } from "../src/core/core.ts";
 import { writeJson } from "../src/os/json.ts";
 import { httpVectors } from "./http-help.ts";
+import { enable, writePlugin } from "./plugin-help.ts";
 import { KEY, bodyOf, refusal, request, routesOf, served, spy } from "./route-help.ts";
 
 test("without the key there is /health, and nothing else", async (t) => {
@@ -122,22 +125,43 @@ describe("routes", () => {
   });
 
   test("say what comes later", async (t) => {
-    const ask = await served(t);
+    const ask = await served(t, { "a2a-1": { target: "a2a:far", kind: "a2a", activity: "done" } });
+    writeFileSync(join(ask.folder, "a2a-targets.json"), '[{"name": "far", "url": "http://127.0.0.1:1/"}]');
     const words = (what: string) => [501, `${what} is not in the TypeScript version of paihuo yet`];
     const start = (fields: object) => refusal(ask("POST", "/start", { body: JSON.stringify({ text: "x", ...fields }) }));
-    assert.deepEqual(await start({ target: "acp:mock" }), words("/start for acp: targets"));
-    const task = { target: "cli:a/b" };
-    assert.deepEqual(await start({ tasks: [task, task] }), words("/start with more than one task"));
-    for (const more of [{ tasks: [{ ...task, timeout: 5 }] }, { tasks: [task], task_timeout: 5 }]) {
-      assert.deepEqual(await start(more), words("/start with a timeout for a task"));
-    }
+    assert.deepEqual(await start({ target: "a2a:far" }), words("/start for a2a: targets"));
+    // In a batch only its own task has failed.
+    const both = await ask("POST", "/start", { body: JSON.stringify({ wait: true, text: "x", tasks: [{ target: "a2a:far" }, { target: "x" }] }) });
+    const { sessions } = JSON.parse(both.text ?? "") as { sessions: { status: string; error: string }[] };
+    assert.deepEqual([both.status, sessions.map(({ status }) => status), sessions[0]?.error], [200, ["failed", "failed"], words("/start for a2a: targets")[1]]);
     for (const path of ["/send", "/stop"]) {
-      const body = '{"sid": "acp-1", "text": "x"}';
-      assert.deepEqual(await refusal(ask("POST", path, { body })), words(`${path} for acp: sessions`));
+      const body = '{"sid": "a2a-1", "text": "x"}';
+      assert.deepEqual(await refusal(ask("POST", path, { body })), words(`${path} for a2a: sessions`));
     }
     assert.deepEqual(await refusal(ask("GET", "/a2a/acp:mock/", { key: null })), words("/a2a"));
     assert.deepEqual(await refusal(ask("POST", "/a2a/acp:mock/", { body: "{}" })), words("/a2a"));
   });
+});
+
+test("/targets, its tool and /health tell of plugins", async (t) => {
+  const ask = await served(t);
+  const count = async (): Promise<unknown> => (bodyOf(await ask("GET", "/health", { key: null }))["targets"] as Record<string, unknown>)["plugins"];
+  assert.deepEqual([bodyOf(await ask("GET", "/targets"))["plugins"], await count()], [undefined, 0]);
+  writePlugin(ask.folder, "echo");
+  enable(ask.folder, "echo", "2026");
+  const states = { echo: "ok", 2026: `name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first` };
+  const { text } = await ask("GET", "/targets");
+  const { stdout, ...others } = JSON.parse(text ?? "") as { stdout: string };
+  assert.deepEqual(others, { exit_code: 0, stderr: "", island: "missing", plugins: states });
+  assert.match(text ?? "", /"plugins": \{"echo": "ok", "2026"/); // In the order of the file.
+  const ids = (JSON.parse(stdout) as { targets: { id: string }[] }).targets.map(({ id }) => id);
+  assert.deepEqual([ids.slice(-2), await count()], [["echo:one", "echo:two"], 2]);
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "targets", arguments: {} } };
+  const { result } = bodyOf(await ask("POST", "/mcp", { headers: { "Content-Type": "application/json" }, body: JSON.stringify(call) })) as { result: { content: { text: string }[] } };
+  const told = JSON.parse(result.content[0]?.text ?? "") as { targets: { id: string }[]; plugins: object };
+  assert.deepEqual([told.plugins, told.targets.map(({ id }) => id)], [states, ids]);
+  // Nobody can ask for them over A2A.
+  assert.equal((await ask("GET", "/a2a/echo:one/.well-known/agent-card.json", { key: null })).status, 404);
 });
 
 test("the numbers in a query", async (t) => {

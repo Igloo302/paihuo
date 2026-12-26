@@ -8,6 +8,8 @@
 
 import { isIPv6 } from "node:net";
 
+import { strictText } from "./text.ts";
+
 const PRINTABLE = /^[!-~]+$/;
 /** The scheme, then a name or an address in brackets, the port, and what follows. */
 const HTTP_URL = /^https?:\/\/(?:\[([^\]]*)\]|[^:/?@[\]]+)(?::([0-9]*))?(?:[/?]|$)/i;
@@ -58,8 +60,32 @@ export function queryFields(query: string, keepEmpty = false): ReadonlyMap<strin
 
 /** With the characters that "%E6%B4%BE" stands for. What is no UTF-8 becomes U+FFFD, and "%zz" stays. */
 export function unquote(text: string): string {
+  return unquoted(text, (bytes) => bytes.toString("utf8"));
+}
+
+function unquoted(text: string, decode: (bytes: Buffer) => string): string {
   if (!text.includes("%")) return text;
   const bytesOf = (run: string): string =>
     run.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-  return text.replace(/[\0-\x7f]+/g, (run) => Buffer.from(bytesOf(run), "latin1").toString("utf8"));
+  return text.replace(/[\0-\x7f]+/g, (run) => decode(Buffer.from(bytesOf(run), "latin1")));
+}
+
+/**
+ * The path that a file: address of this machine stands for, as urlsplit() and unquote() find it.
+ * Null if it is none, if there is more in it than a path, or if that is no UTF-8.
+ */
+export function pathOfFile(address: string): string | null {
+  // Both spaces at the start and the ends of lines in it do not count.
+  const plain = address.replace(/^[\0- ]+/, "").replace(/[\t\n\r]/g, "");
+  const [, rest = null] = /^file:(.*)$/is.exec(plain) ?? [];
+  if (rest === null) return null;
+  const [, host = "", path = "", more = ""] = /^(?:\/\/([^/?#]*))?([^?#]*)(.*)$/s.exec(rest) ?? [];
+  if ((host !== "" && host !== "localhost") || !/^\??#?$/.test(more)) return null;
+  let isText = true;
+  const found = unquoted(path, (bytes) => {
+    const text = strictText(bytes);
+    isText &&= text !== null;
+    return text ?? "";
+  });
+  return isText ? found : null;
 }

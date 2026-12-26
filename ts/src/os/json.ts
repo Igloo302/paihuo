@@ -55,6 +55,8 @@ export function isJsonList(value: JsonValue | undefined): value is readonly Json
 
 /** Thrown where nobody asks why: to make an error with its stack takes ten times as long as to read a short line. */
 const NO_JSON = new JsonError("no JSON");
+/** The same for a text that may well be JSON. */
+const TOO_DEEP = new JsonError("nested too deeply");
 
 /** The same value with U+FFFD for each half of a character in its texts and names. */
 export function wellFormed(value: JsonValue): JsonValue {
@@ -101,12 +103,15 @@ export function parsePythonJson(text: string): JsonValue {
   return new Parser(text, DEPTH_MAX, true, false).whole();
 }
 
-/** The same, or undefined if there is none: of what an agent prints, millions of lines may be something else. */
-export function pythonJsonIn(text: string): JsonValue | undefined {
+/**
+ * The same, or undefined if there is none: of what an agent prints, millions of lines may be
+ * something else. Whoever names a `depthMax` gets a JsonError if the text goes deeper than that.
+ */
+export function pythonJsonIn(text: string, depthMax?: number): JsonValue | undefined {
   try {
-    return new Parser(text, DEPTH_MAX, true, true).whole();
+    return new Parser(text, depthMax ?? DEPTH_MAX, true, true).whole();
   } catch (error) {
-    if (error === NO_JSON) return undefined;
+    if (error === NO_JSON || (error === TOO_DEEP && depthMax === undefined)) return undefined;
     throw error;
   }
 }
@@ -142,7 +147,7 @@ class Parser {
 
   #value(depth: number): JsonValue {
     const char = this.#next();
-    if (depth >= this.#depthMax) throw this.#error("nested too deeply");
+    if (depth >= this.#depthMax) throw this.#isQuiet ? TOO_DEEP : this.#error(TOO_DEEP.message);
     if (char === '"') return this.#string();
     if (char === "{" || char === "[") {
       this.#at += 1;
