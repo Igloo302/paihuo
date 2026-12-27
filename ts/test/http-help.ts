@@ -2,8 +2,9 @@
 
 import { spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { copyFileSync, readFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -135,10 +136,16 @@ export function takenApart(all: string): Raw {
   return { status, headers: new Map(headers), body: all.slice(end + 4), all };
 }
 
-/** A port on which nobody listens. The system gives none of these to a connection in the meantime. */
+/**
+ * A port for a server that starts soon. The system gives none of these to a connection in the meantime,
+ * and no other test chooses it: there is a file with its number, as in free_port() of tests/harness.py.
+ */
 export async function freePort(): Promise<number> {
+  const chosen = join(tmpdir(), "paihuo-test-ports");
+  mkdirSync(chosen, { recursive: true });
   for (;;) {
     const port = randomInt(20_000, 32_000);
+    if (!isOurs(join(chosen, String(port)))) continue;
     const server = createServer();
     const isFree = await new Promise<boolean>((resolve) => {
       server.on("error", () => resolve(false)).listen(port, "127.0.0.1", () => resolve(true));
@@ -146,6 +153,18 @@ export async function freePort(): Promise<number> {
     if (!isFree) continue;
     await new Promise((resolve) => server.close(resolve));
     return port;
+  }
+}
+
+/** Makes the file for a port. False if another test has made it in the last five minutes. */
+function isOurs(path: string): boolean {
+  const made = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+  if (made !== undefined && Date.now() - made > 300_000) rmSync(path, { force: true });
+  try {
+    closeSync(openSync(path, "wx"));
+    return true;
+  } catch {
+    return false;
   }
 }
 
