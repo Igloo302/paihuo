@@ -1,9 +1,12 @@
 /** What the sessions have said and made: the files in logs/, by the names that Python gives them. */
 
-import { lstat, rename, stat } from "node:fs/promises";
+import { closeSync } from "node:fs";
+import { lstat, mkdir, rename, stat } from "node:fs/promises";
+import { join } from "node:path";
 
 import { describeError, unlessGone } from "../os/errors.ts";
-import { addLastLine, ensurePrivateFolder, readEnd, readStart } from "../os/files.ts";
+import { addLastLine, ensurePrivateFolder, openPrivate, readEnd, readStart } from "../os/files.ts";
+import { realPath } from "../os/paths.ts";
 import { removeFile, removeFolder } from "../os/remove.ts";
 import { logText, strip } from "../os/text.ts";
 
@@ -14,6 +17,7 @@ import { logText, strip } from "../os/text.ts";
 export const LOG_READ_MAX = 32_000_000;
 /** Of one that is longer than that, this much of its start is looked at too. */
 const START_MAX = 1_000_000;
+const OWNER_ONLY = 0o700;
 
 /** Of most logs both are all of it. */
 export interface Said {
@@ -41,6 +45,26 @@ export class Logs {
 
   errors(sid: string): string {
     return this.#path(`${sid}.stderr.log`);
+  }
+
+  /** The folder in which a session with a plugin has the files that it hands back. */
+  files(sid: string): string {
+    return this.#path(`files/${sid}`);
+  }
+
+  async prepareFiles(sid: string): Promise<void> {
+    await mkdir(this.files(sid), { recursive: true, mode: OWNER_ONLY });
+  }
+
+  /** For a session that has not begun: nobody has its sid, so no clean-up would find it. Returns why it is still there, or null. */
+  async removeFiles(sid: string): Promise<string | null> {
+    try {
+      // Also if the user keeps the files of all sessions elsewhere.
+      await unlessGone(removeFolder(join(await realPath(this.#path("files")), sid)));
+      return null;
+    } catch (error) {
+      return `cannot remove old files: ${describeError(error)}`;
+    }
   }
 
   /** What the latest turn has said so far; "" if there is no log. */
@@ -76,6 +100,11 @@ export class Logs {
   async clear(sid: string): Promise<void> {
     await removeFile(this.output(sid));
     await removeFile(this.errors(sid));
+  }
+
+  /** Fails if the output of the latest turn cannot be written to: then it could not be emptied for the next one. */
+  async checkOutput(sid: string): Promise<void> {
+    if (await this.has(sid)) closeSync(openPrivate(this.output(sid), "append"));
   }
 
   /** Sets the output of the turn with this number aside. False if there is none, or it is there already. */
@@ -123,7 +152,7 @@ export class Logs {
       await removeFile(path).catch((error: unknown) => problems.push(`cannot remove old log: ${describeError(error)}`));
     }
     // images: what gemini:web has downloaded.
-    for (const path of [this.#path(`files/${sid}`), this.#path(`images/${sid}`)]) {
+    for (const path of [this.files(sid), this.#path(`images/${sid}`)]) {
       await unlessGone(removeFolder(path)).catch((error: unknown) =>
         problems.push(`cannot remove old files: ${describeError(error)}`),
       );

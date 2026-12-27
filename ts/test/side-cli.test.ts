@@ -13,7 +13,6 @@ import { Pair } from "./side-cli-help.ts";
 /** The questions with other answers, and why. That of a log only the last 32 MB count is in ts/README.md. */
 const DIFFERENT: Readonly<Record<string, string>> = {
   'POST /start {"target":"gemini:web","text":"x","run":"r"}': "the bridges come later; paihuo.py says that they are switched off",
-  'POST /start {"tasks":[{"target":"cli:nope"},{"target":"cli:nope"}],"text":"x"}': "batches with more than one task come later",
 };
 const QUICK = "echo silent half fail dies terminal reads where names leaves brief field json argv none slow".split(" ");
 const TALKS = ["ours", "theirs", "talks"];
@@ -66,7 +65,6 @@ test("requests that start nothing", async (t) => {
   for (const target of [...targets, "claude", "box/cli:x", "x:y", ":", "派活"]) await post("/start", { target, text: "x", run: "r" });
   const folders = ["relative", "/", "/nope", "~", "~/x", `${pair.project}/nope`, `${pair.project}\0`, "x".repeat(5000)];
   for (const folder of folders) await post("/start", { target: "cli:echo", text: "x", folder });
-  await post("/start", { tasks: [{ target: "cli:nope" }, { target: "cli:nope" }], text: "x" });
   assert.deepEqual([...pair.seen].toSorted(), Object.keys(DIFFERENT).toSorted());
   const sids = ["cli-nope", "cli-", "acp-nope", "nope", "box/cli-1", "$done", " $talk ", "cli", "x".repeat(5000)];
   for (const path of ["/stop", "/archive", "/send"]) {

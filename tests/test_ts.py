@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 
 from tests import outside
-from tests.conformance.lifecycle import checks
+from tests.conformance.lifecycle.checks import CHECKS
 from tests.conformance.lifecycle.command import visit
 from tests.harness import ROOT, ServerCase, free_port, is_running
 from tests.test_installer import _isolated_env
@@ -23,16 +23,25 @@ from tests.test_installer import _isolated_env
 TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
 # Each is a script that prints what is in the file next to it.
-VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors")
-LIMIT = 240  # Seconds for one file. The slowest takes half a minute.
+VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "plugin_vectors")
+LIMIT = 240  # Seconds for one file. The slowest takes less than a minute.
 TEST_LIMIT = 200  # For one test. The slowest takes 15 seconds, and a minute on slow processors.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
+# Those files of ts/test that take longest. The first ones ask paihuo.py the same, side by side.
+WITH_BOTH = ("side", "side-acp", "side-batches", "side-cli", "side-plugins")
+WITH_SERVERS = ("check", "cli-rough", "conformance")
 # Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
 # Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
 # Of what ts/test compares with paihuo.py itself (requests, prompts, outcomes, spellings of folders) there are only a few.
 OUTSIDE = {
     "test_acp_only.AcpOnlyTest": """
-        targets_lists_acp_without_island""",
+        sessions_and_pending_work_without_island targets_lists_acp_without_island""",
+    "test_acp_reopen.AcpRestartTest": """
+        a_conversation_goes_on_after_a_restart_and_a_crash""",
+    "test_acp_reopen.RefusalTest": """
+        the_config_as_it_is_now_counts the_folder_is_checked_again what_the_agent_says""",
+    "test_acp_reopen.TurnTest": """
+        a_program_that_the_agent_leaves_behind it_goes_on_after_every_end_but_archive""",
     "test_cli.CliTest": """
         a_failing_command_is_reported a_timeout_ends_the_command_and_keeps_its_output archive_ends_and_hides_a_job
         commands_do_not_run_next_to_the_key_file concurrent_starts_respect_the_limit long_output_stays_valid_json
@@ -62,23 +71,30 @@ OUTSIDE = {
         only_a_first_turn_that_never_began_leaves_no_conversation the_agent_behind_a_wrapper_has_time_too
         three_turns_with_the_same_rights""",
     "test_cli_tasks.CancelTest": """
-        without_a_word_the_service_goes_on""",
+        a_label_with_tasks_in_line without_a_word_the_service_goes_on""",
     "test_cli_tasks.ListTest": """
         no_targets sessions targets the_time_is_that_of_this_computer""",
+    "test_cli_tasks.PluginTaskTest": """
+        among_other_targets our_default_folder_is_not_reported_as_unused""",
     "test_cli_tasks.RunTest": """
-        a_folder_that_is_not_allowed no_wait_and_no_start one_target_prints_only_its_conclusion the_folder_we_stand_in_is_gone""",
+        a_finished_acp_session_does_not_keep_its_slot a_folder_that_is_not_allowed a_task_that_has_not_begun failed_tasks
+        no_conclusion no_wait_and_no_start no_wait_for_a_free_slot one_target_prints_only_its_conclusion several_targets
+        the_folder_of_a_task the_folder_we_stand_in_is_gone""",
     "test_cli_tasks.ShowTest": """
         a_line_that_is_too_long a_reader_that_leaves a_task_that_goes_on failed_and_unknown""",
     "test_cli_tasks.WaitTest": """
-        what_nobody_knows what_was_given""",
+        send what_nobody_knows what_was_given""",
     "test_cli_tasks.WordsTest": """
         a_target_with_an_unusual_name a_text_that_is_an_option a_text_that_is_too_long a_text_without_quotes_starts_nothing help
         options_may_stand_anywhere the_text_from_standard_input""",
+    "test_details.AcpDetailsTest": """
+        an_agent_that_exits_after_its_turn each_turn_has_its_own_time the_exit_code_of_an_agent_that_ends_by_itself""",
     "test_details.CliDetailsTest": """
         a_timeout_keeps_the_exit_code_of_the_process the_time_and_the_exit_code_of_a_command the_time_so_far_while_it_runs""",
     "test_details.EveryTargetTest": """
         show_keeps_the_numbers_out_of_the_content""",
     "test_fanout.FanoutTest": """
+        async_batch_and_wait_via_http_and_mcp backpressure_and_acp_batch_yield batch_start_failure_and_timeout_isolation
         legacy_run_unchanged_and_summary_opt_in multi_sid_wait_window_timeout_returns_completed_results""",
     "test_folder.DefaultFolderTest": """
         a_link_is_followed_before_the_task_starts a_task_runs_in_the_folder_it_names
@@ -89,23 +105,28 @@ OUTSIDE = {
     "test_http.HttpTest": """
         a_large_request_with_a_wrong_key_still_sees_its_401 a_readable_key_file_is_tightened
         a_wrong_key_is_refused_before_the_body_is_there health_needs_no_key_and_everything_else_does""",
+    "test_lifecycle.LifecycleTest": """
+        a_session_whose_agent_exits_gives_its_slot_back concurrent_starts_respect_the_limit
+        failed_starts_give_their_slot_back_and_say_why stop_also_ends_children_that_ignore_sigterm""",
     "test_limits.TimeoutTest": """
-        a_cli_target_can_have_a_shorter_limit a_long_limit_does_not_keep_a_stopped_job an_entry_with_a_bad_timeout_is_skipped""",
+        a_cli_target_can_have_a_shorter_limit a_long_limit_does_not_keep_a_stopped_job
+        a_short_limit_also_covers_a_blocked_write an_entry_with_a_bad_timeout_is_skipped""",
     "test_mcp.McpTest": """
         a_body_may_come_in_chunks initialize_ping_and_tools_list notifications_and_batches""",
     "test_mcp_routes.RouteTest": """
         every_route_has_a_tool without_island""",
+    "test_plugin_check.DocsTest": """
+        every_message_of_the_session_is_the_real_one""",
+    "test_plugin_check.ExampleTest": """
+        it_uses_the_model_and_remembers_its_turns""",
     "test_restart.RestartTest": """
-        a_half_written_result_is_not_a_result_after_a_crash""",
+        a_half_written_result_is_not_a_result_after_a_crash a_signal_ends_the_agents_and_paihuo_exits_cleanly
+        the_time_and_the_exit_code_survive_a_restart""",
     "test_sessions.ResultTest": """
-        a_command a_command_that_is_ended lines_written_after_the_end_do_not_change_it""",
+        a_command a_command_that_is_ended an_agent lines_written_after_the_end_do_not_change_it""",
+    "test_webhook_plugin.TaskTest": """
+        a_failure a_task check_plugin no_secret_is_left_on_the_disk readonly_posts_nothing the_last_line_as_conclusion""",
 }
-# The checks of a router's own folder with cli: targets alone. The other kinds have no step yet.
-ONLY_CLI = {
-    "EVERY": ("cli:plain",), "HASTY": ("cli:hasty",), "HELD": ("cli:plain",), "IDLE": (), "TALKS": ("cli:plain", "cli:own-id"),
-    "TURNS": (("cli:plain", "fail"), ("cli:plain", "hello")),
-}
-NOT_YET = ("readonly",)  # No command asks for a permission.
 # What the shell of a developer may have, and what would change the tests.
 NOT_FOR_NODE = ("NODE_OPTIONS", "NODE_TEST_CONTEXT", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")
 
@@ -125,7 +146,20 @@ def runs_typescript(version):
     return (22, 18) <= version < (23,) or version >= (23, 6)
 
 
-def find_node(oldest=sys.version_info < (3, 10)):
+OLD_PYTHON = sys.version_info < (3, 10)
+SHARED = "the other job for macOS runs them: all of them would take longer than a job may"
+
+
+def runs_here(with_old_python, platform=sys.platform, in_ci=bool(os.environ.get("CI")), old_python=OLD_PYTHON):
+    """Whether this job runs a long class. The Macs of GitHub are slow, so its two jobs there share them.
+
+    The one with the old Python takes half as long again for the same, so it has only one of them.
+    Everywhere else, also in both jobs for Linux, all of them run.
+    """
+    return platform != "darwin" or not in_ci or with_old_python == old_python
+
+
+def find_node(oldest=OLD_PYTHON):
     """(path, version) of a Node that can run the tests, or (None, why there is none).
 
     The runners of GitHub have several, and not always a new one on the PATH. The
@@ -176,6 +210,16 @@ signal.pause()
 """
 
 
+class ShareTest(unittest.TestCase):
+    def test_each_long_class_runs_in_one_job_for_macos_and_everywhere_else(self):
+        for kind in (True, False):
+            jobs = [runs_here(kind, "darwin", True, old) for old in (True, False)]
+            self.assertEqual(sorted(jobs), [False, True])
+            for old in (True, False):
+                self.assertTrue(runs_here(kind, "linux", True, old))
+                self.assertTrue(runs_here(kind, "darwin", False, old))
+
+
 class OutsideTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="paihuo-ts-outside-")
@@ -206,10 +250,21 @@ class OutsideTest(unittest.TestCase):
         self.assertIsNone(early.proc)
 
 
-# This class and the next two take a minute or two each. They are three so that they run side by side:
-# tests/side_by_side.py has a time limit for each class.
-class NodeTest(unittest.TestCase):
-    def test_the_tests_of_the_typescript_version(self):
+class CachedCase(unittest.TestCase):
+    LONG = True  # tests/side_by_side.py begins with these.
+
+    def setUp(self):
+        """Node keeps what it has compiled, so all starts but the first take a quarter of the time."""
+        cache = tempfile.mkdtemp(prefix="paihuo-ts-cache-")
+        self.addCleanup(shutil.rmtree, cache, True)
+        patch = mock.patch.dict(os.environ, NODE_COMPILE_CACHE=cache)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class NodeCase(CachedCase):
+    def run_files(self, is_wanted):
+        """Runs those files of ts/test whose names are wanted, and returns how many there are."""
         node, version = find_node()
         if node is None:
             self.skipTest(version)
@@ -218,12 +273,32 @@ class NodeTest(unittest.TestCase):
         env = {name: value for name, value in os.environ.items() if name not in NOT_FOR_NODE}
         env["PYTHON"] = sys.executable
 
-        files = sorted(glob.glob(os.path.join(glob.escape(TESTS), "*.test.ts")))
-        self.assertGreaterEqual(len(files), 20)
+        paths = sorted(glob.glob(os.path.join(glob.escape(TESTS), "*.test.ts")))
+        paths = [path for path in paths if is_wanted(os.path.basename(path)[: -len(".test.ts")])]
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-            for path, said in zip(files, pool.map(lambda path: run_file(node, path, env), files)):
+            for path, said in zip(paths, pool.map(lambda path: run_file(node, path, env), paths)):
                 with self.subTest(os.path.basename(path)):
                     self.assertIsNone(said, said)
+        return len(paths)
+
+
+# This class and the next four take a minute or two each. They are five so that they run side by side:
+# tests/side_by_side.py has a time limit for each class.
+@unittest.skipUnless(runs_here(with_old_python=True), SHARED)
+class BothNodeTest(NodeCase):
+    def test_the_tests_with_both_versions(self):
+        self.assertEqual(self.run_files(lambda name: name in WITH_BOTH), len(WITH_BOTH))
+
+
+@unittest.skipUnless(runs_here(with_old_python=False), SHARED)
+class ServerNodeTest(NodeCase):
+    def test_the_tests_with_whole_servers(self):
+        self.assertEqual(self.run_files(lambda name: name in WITH_SERVERS), len(WITH_SERVERS))
+
+
+class NodeTest(NodeCase):
+    def test_all_other_tests_of_the_typescript_version(self):
+        self.assertGreaterEqual(self.run_files(lambda name: name not in WITH_BOTH + WITH_SERVERS), 20)
 
     def test_a_node_that_can_run_them_is_found(self):
         folder = tempfile.mkdtemp(prefix="paihuo-ts-node-")
@@ -291,7 +366,8 @@ class NodeTest(unittest.TestCase):
             self.assertFalse(runs_typescript(version), version)
 
 
-class ReferenceTest(unittest.TestCase):
+@unittest.skipUnless(runs_here(with_old_python=False), SHARED)
+class ReferenceTest(CachedCase):
     def test_the_tests_of_the_python_version(self):
         """Those that need nothing but the server, against this one. A skipped one would prove nothing."""
         node, version = find_node()
@@ -312,16 +388,16 @@ class ReferenceTest(unittest.TestCase):
                     self.assertRegex(said, r"Ran %d tests? in \S+\n\nOK\n$" % count)
 
 
-class LifecycleTest(unittest.TestCase):
-    def test_the_lifecycle_checks_with_cli_targets(self):
-        """As tests/conformance/lifecycle --copy ts node ts/src/main.ts, but without ACP agents and plugins."""
+@unittest.skipUnless(runs_here(with_old_python=False), SHARED)
+class LifecycleTest(CachedCase):
+    def test_the_lifecycle_checks(self):
+        """As tests/conformance/lifecycle --copy ts node ts/src/main.ts."""
         node, version = find_node()
         if node is None:
             self.skipTest(version)
-        items = [item for item in checks.CHECKS if item.name not in NOT_YET]
-        self.assertGreater(len(items), 10)
-        with mock.patch.multiple(checks, **ONLY_CLI), concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-            rows = list(pool.map(lambda item: visit(item, [node, "ts/src/main.ts"], [TS]), items))
+        self.assertGreater(len(CHECKS), 10)
+        with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+            rows = list(pool.map(lambda item: visit(item, [node, "ts/src/main.ts"], [TS]), CHECKS))
         self.assertEqual([row for row in rows if row["status"] != "ok"], [])
 
 

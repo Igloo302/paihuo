@@ -97,8 +97,7 @@ export async function livedIn(t: TestContext): Promise<string> {
   server.kill("SIGKILL");
   await server.over;
   addOdd(place);
-  // No node and no plugin has a step yet, so no version may have one here.
-  for (const name of ["plugins.json", "nodes.json"]) writeFileSync(join(place, name), "[]");
+  writeFileSync(join(place, "nodes.json"), "[]"); // No node has a step yet, so no version may have one here.
   return place;
 }
 

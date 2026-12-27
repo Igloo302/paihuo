@@ -24,6 +24,7 @@ import type { Coverage, Handoffs, Source, Written } from "./handoffs.ts";
 import { textIn } from "./json-lines.ts";
 import { readLatestTurn } from "./latest-turn.ts";
 import type { Logs } from "./logs.ts";
+import type { Plugins } from "./plugins.ts";
 import { kindOf } from "./session.ts";
 import { filesOf } from "./show.ts";
 import { SpokenTurns } from "./spoken-turns.ts";
@@ -40,6 +41,7 @@ const FIELDS = ["sid", "target", "native_id"];
 export interface TranscriptParts {
   readonly logs: Logs;
   readonly targets: Targets;
+  readonly plugins: Plugins;
   readonly handoffs: Handoffs;
   readonly programs: Programs;
   readonly clock: Clock;
@@ -111,7 +113,8 @@ export class Transcripts {
 
   /** The program that keeps the conversations of a target, or why nobody can ask for one by its id. */
   async #programFor(target: string): Promise<Program | Answer> {
-    const isOurs = ["acp:", "a2a:"].some((kind) => target.startsWith(kind));
+    const [kind = ""] = target.split(":", 1);
+    const isOurs = ["acp", "a2a"].includes(kind) || (await this.#parts.plugins.find(kind)) !== undefined;
     if (!isOurs && !target.startsWith(CLI)) return cannotReadYet("of this target");
     const found = isOurs ? undefined : await this.#commandOf(target);
     if (!isOurs && found === undefined) return refusal(400, "unknown cli target");

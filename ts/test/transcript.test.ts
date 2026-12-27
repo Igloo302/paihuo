@@ -7,9 +7,11 @@ import type { TestContext } from "node:test";
 import { Core } from "../src/core/core.ts";
 import { Handoffs } from "../src/core/handoffs.ts";
 import { Logs } from "../src/core/logs.ts";
+import { Plugins } from "../src/core/plugins.ts";
 import { Targets } from "../src/core/targets.ts";
 import { Transcripts } from "../src/core/transcript.ts";
 import { entryOf } from "./core-help.ts";
+import { enable } from "./plugin-help.ts";
 import { ClaudeCode, Codex, FULL, ID, OTHER_ID, beforeRead, claudePath, codexPath, cover, installed, me, words } from "./transcript-help.ts";
 import type { Given, Installed } from "./transcript-help.ts";
 
@@ -306,6 +308,7 @@ describe("what is refused", () => {
       "box/cli-1": { ...old, node: "box", target: "box/cli:claude" },
     };
     const place = await installed(t, sessions);
+    enable(place.folder, "echo");
     const [later, native] = ["are not in the TypeScript version of paihuo yet", { native_id: ID }];
     const only = "native_id works only for cli: targets that run Claude Code or Codex";
     for (const [fields, status, error] of [
@@ -329,6 +332,7 @@ describe("what is refused", () => {
       [{ target: "cli:other", ...native }, 400, only],
       [{ target: "acp:mock", ...native }, 400, only],
       [{ target: "a2a:far", ...native }, 400, only],
+      [{ target: "echo:one", ...native }, 400, only],
       [{ target: "gemini:web", ...native }, 501, `conversations of this target ${later}`],
       [{ target: "codex-1", ...native }, 501, `conversations of this target ${later}`],
       [{ target: "box/cli:claude", ...native }, 501, `conversations on other machines ${later}`],
@@ -497,7 +501,8 @@ describe("the latest turn", () => {
   test("is another one if it still runs, or if somebody has asked something else", async (t) => {
     const place = await installed(t, {}, { "acp-1.md": "one\n" });
     const { folder, clock, say } = place;
-    const parts = { logs: new Logs(folder), targets: new Targets(folder, folder, say), handoffs: new Handoffs(folder), clock };
+    const sources = { logs: new Logs(folder), targets: new Targets(folder, folder, say), plugins: new Plugins(folder, folder, say) };
+    const parts = { ...sources, handoffs: new Handoffs(folder), clock };
     const transcripts = new Transcripts({ ...parts, programs: { claude: folder, codex: folder } });
     const entry = (preview: string) => entryOf({ ...ENTRY, target: "gemini:web", kind: "gemini", preview });
     const why = `${LOG_ONLY}: paihuo cannot read the conversations of this target yet`;

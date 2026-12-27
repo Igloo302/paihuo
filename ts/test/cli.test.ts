@@ -11,7 +11,7 @@ import { replaceFile } from "../src/os/files.ts";
 import { Float } from "../src/os/json.ts";
 import type { JsonValue } from "../src/os/json.ts";
 import { lockLog } from "../src/os/lock.ts";
-import { cliVectors, runner, shell, talker, writeTargets } from "./cli-help.ts";
+import { cliVectors, nobody, runner, shell, talker, writeTargets } from "./cli-help.ts";
 import type { Runner } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
 import { HandDisk, full, turn } from "./store-help.ts";
@@ -253,8 +253,8 @@ describe("a stop", () => {
     const place = await runner(t, [shell("hangs", HANGS)], { disk });
     const sid = await place.start("hangs");
     await said(place, sid);
-    const { store, queue, logs, clock, say } = place.parts;
-    const parts = { store, queue, logs, clock, say, cli: place.cli };
+    const { store, queue, logs, say } = place.parts;
+    const parts = { store, queue, logs, say, acp: nobody, cli: place.cli };
     isFull = true;
     await assert.rejects(archive(parts, sid), { code: "ENOSPC" });
     assert.deepEqual([place.cli.runs(sid), place.field(sid, "result"), place.field(sid, "archived")], [false, "FAIL stopped", undefined]);
@@ -286,8 +286,8 @@ describe("a stop", () => {
     const started = place.start("talks");
     await until("it is being written", () => disk.isBusy);
     const [sid = ""] = place.store.sids(); // Somebody has seen it in the list.
-    const { store, queue, logs, clock, say } = place.parts;
-    const archived = archive({ store, queue, logs, clock, say, cli: place.cli }, sid);
+    const { store, queue, logs, say } = place.parts;
+    const archived = archive({ store, queue, logs, say, acp: nobody, cli: place.cli }, sid);
     await turn();
     const refused = assert.rejects(started, { code: "ENOSPC" });
     await disk.end(full());
@@ -362,6 +362,42 @@ test("four run at the same time, and a place is free as soon as a turn is over",
   await until("each has gone on", () => free.length >= 4);
   assert.deepEqual(free.slice(0, 4), [200, 200, 200, 200]);
   await place.parts.turns.endAll("enough");
+});
+
+test("a task that stands in line begins as soon as it may, and only if it still may", async (t) => {
+  const echo = shell("echo", 'echo "RESULT: $1"');
+  const targets = [echo, shell("waits", "n=0; while [ ! -e ../go ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done")];
+  const place = await runner(t, targets, { most: 1 });
+  const first = await place.start("waits");
+  const ask = (name: string) => {
+    const line = { ms: 60_000, joined: () => (asked.hasJoined = true) };
+    const asked = { hasJoined: false, answer: place.cli.start({ name, text: "x", run: null, folder: null }, line) };
+    return asked;
+  };
+  // What is wrong with it anyway shows at once, and it stands in nobody's way.
+  const none = ask("none");
+  assert.deepEqual([await none.answer, none.hasJoined], [{ status: 400, body: { error: "unknown cli target" } }, false]);
+  const [one, two] = [ask("echo"), ask("echo")];
+  await until("both stand in line", () => one.hasJoined && two.hasJoined);
+  assert.equal(place.store.sids().length, 1); // Nobody has heard of them yet.
+  fs.writeFileSync(join(place.folder, "go"), "");
+  const { status, body } = await one.answer;
+  assert.equal(status, 200);
+  assert.equal((await place.over(String(body["sid"])))["result"], "x");
+  assert.equal((await two.answer).status, 200);
+
+  // Rights that are taken away while it waits stay away, and the place is free again.
+  await until("the place is free", () => place.store.sids().every((sid) => !place.cli.runs(sid)));
+  fs.unlinkSync(join(place.folder, "go"));
+  const again = await place.start("waits");
+  const late = ask("echo");
+  await until("it stands in line", () => late.hasJoined);
+  writeTargets(place.folder, [targets[1] ?? echo]);
+  await place.cli.stop(again);
+  assert.deepEqual(await late.answer, { status: 400, body: { error: "unknown cli target" } });
+  writeTargets(place.folder, targets);
+  assert.equal((await place.over(await place.start("echo")))["result"], "hello");
+  assert.deepEqual([place.field(first, "activity"), place.field(again, "result")], ["failed", "FAIL stopped"]);
 });
 
 describe("the next message", () => {

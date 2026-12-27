@@ -4,11 +4,12 @@
 
 The server is a process of its own in the folder of the test, and a test reaches it over HTTP and
 through its files only. One that wants more of the module of paihuo.py is skipped and says what.
-What the module only reads is still that of paihuo.py, so its texts and limits count. Three things
-that tests change in it have another way in: the usual time limit of a command, the folders that are
-allowed, and HOME.
+What the module only reads is still that of paihuo.py, so its texts and limits count. Four things
+that tests change in it have another way in: the usual time limit of a turn, the end of idle
+sessions, the folders that are allowed, and HOME. And check_plugin() runs the command for that.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -28,7 +29,7 @@ END_SEC = 15
 READS = ("acp_log_path", "acp_stderr_path", "created_sec", "files_folder", "load_registry", "log_size", "read_acp_log")
 READS += ("read_folder_roots", "registry_session", "run_sids")
 HOME = os.environ.get("HOME")
-KINDS = ("cli",)  # Of the agents of this machine that the other server can start. Each step makes it longer.
+KINDS = ("acp", "cli")  # Of the agents of this machine that the other server can start. Each step makes it longer.
 LISTENS = re.compile(r"^paihuo listening on http://127\.0\.0\.1:(\d+)$", re.M)
 
 
@@ -54,22 +55,27 @@ def only(targets):
 
 
 class Live(dict):
-    """The sessions whose turn runs, by sid. What the module has of each of them nobody outside knows."""
+    """The sessions that have a place, by sid. What the module has of each of them nobody outside knows."""
 
     def __getitem__(self, sid):
-        raise unittest.SkipTest("it needs the job of a turn")
+        raise unittest.SkipTest("it needs what the module has of a session")
 
 
 class Module(object):
     """Stands for the module of paihuo.py, but serves only what can be known from outside."""
 
-    def __init__(self, module, server, island):
-        self.__dict__.update(_module=module, _server=server, ISLAND=island)
+    def __init__(self, module, server, island, stop):
+        self.__dict__.update(_module=module, _server=server, _stop=stop, _idle_ends=False, ISLAND=island)
 
     def __getattr__(self, name):
-        if name == "CLI_LIVE":
+        if name in ("ACP_LIVE", "CLI_LIVE"):
             entries = self._module.load_registry()["sessions"].items()
-            return Live((sid, None) for sid, entry in entries if entry.get("activity") == "processing")
+            kind = name[:3].lower()  # A command has a place only during its turn, an agent until its session is over.
+            return Live((sid, None) for sid, entry in entries if entry.get("kind") == kind and not entry.get("expired"))
+        if name == "reap_acp_idle" and self._idle_ends:
+            return self._end_idle
+        if name == "check_plugin":
+            return self._check_plugin
         if name == "lock_folder":
             return lambda: open(os.devnull, encoding="utf-8")  # The server has the lock itself.
         value = getattr(self._module, name)
@@ -78,11 +84,34 @@ class Module(object):
             return value
         raise unittest.SkipTest("it needs %s of the module" % name)
 
+    def _check_plugin(self, folder, target=None, prompt=None):
+        """The same by the command line of the other version."""
+        more = [word for name, value in (("--target", target), ("--prompt", prompt)) if value is not None for word in (name, value)]
+        streams = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "timeout": 90}
+        done = subprocess.run(command() + ["--check-plugin", folder] + more, cwd=self._server.folder, **streams)
+        sys.stdout.write(done.stdout.decode("utf-8"))
+        sys.stderr.write(done.stderr.decode("utf-8"))
+        return done.returncode
+
+    def _end_idle(self):
+        """The end of an idle session is that of a /stop, but that one comes after a quarter of an hour."""
+        for sid, entry in self._module.load_registry()["sessions"].items():
+            if entry.get("kind") == "acp" and not entry.get("expired") and entry.get("activity") != "processing":
+                self._stop(sid)
+
+    def __delattr__(self, name):
+        """mock.patch does that at its end, also if it could not even change it."""
+        if name != "ACP_IDLE_TTL_SEC":
+            raise unittest.SkipTest("it changes %s in the module" % name)
+        self.__dict__["_idle_ends"] = False
+
     def __setattr__(self, name, value):
-        if name == "FOLDER_ROOTS":
+        if name == "ACP_IDLE_TTL_SEC" and value in (0, self._module.ACP_IDLE_TTL_SEC):
+            self.__dict__["_idle_ends"] = value == 0
+        elif name == "FOLDER_ROOTS":
             self._server.allow(value)
-        elif name == "CLI_TURN_HARD_SEC" and isinstance(value, int) and value > 0:
-            path = self._module.CLI_TARGETS_PATH
+        elif name in ("ACP_TURN_HARD_SEC", "CLI_TURN_HARD_SEC") and isinstance(value, int) and value > 0:
+            path = getattr(self._module, name[:3] + "_TARGETS_PATH")
             with open(path, encoding="utf-8") as fh:
                 targets = [dict({"timeout": value}, **target) for target in json.load(fh)]
             with open(path, "w", encoding="utf-8") as fh:
@@ -178,13 +207,21 @@ def take_over(case, harness):
         harness.write_state_dir(self.dir)
         module = harness.load_module(self.dir)  # It makes the key.
         self.outside = Server(self.dir, harness.free_port())
-        self.mod = Module(module, self.outside, os.path.join(self.dir, "home", ".vibe-island", "bin", "island"))
+        island = os.path.join(self.dir, "home", ".vibe-island", "bin", "island")
+        self.mod = Module(module, self.outside, island, lambda sid: self.call("POST", "/stop", {"sid": sid}))
         module.ensure_logs_dir()
         self.addCleanup(self.outside.end)
 
     def no_island(_self, _script):
         raise unittest.SkipTest("it needs a stand-in for Vibe Island")
 
+    @contextlib.contextmanager
+    def stderr(self):
+        self.outside.port()  # Else its first line would be among them.
+        before = len(self.outside.said())
+        yield lambda: [line for line in self.outside.said()[before:].splitlines() if " HTTP/1.1" not in line]
+
     case.setUp = set_up
     case.fake_island = no_island
+    case.stderr = stderr
     case.port = property(lambda self: self.outside.port())

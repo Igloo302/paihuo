@@ -2,8 +2,9 @@
 
 import { spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { copyFileSync, readFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -135,10 +136,16 @@ export function takenApart(all: string): Raw {
   return { status, headers: new Map(headers), body: all.slice(end + 4), all };
 }
 
-/** A port on which nobody listens. The system gives none of these to a connection in the meantime. */
+/**
+ * A port for a server that starts soon. The system gives none of these to a connection in the meantime,
+ * and no other test chooses it: there is a file with its number, as in free_port() of tests/harness.py.
+ */
 export async function freePort(): Promise<number> {
+  const chosen = join(tmpdir(), "paihuo-test-ports");
+  mkdirSync(chosen, { recursive: true });
   for (;;) {
     const port = randomInt(20_000, 32_000);
+    if (!isOurs(join(chosen, String(port)))) continue;
     const server = createServer();
     const isFree = await new Promise<boolean>((resolve) => {
       server.on("error", () => resolve(false)).listen(port, "127.0.0.1", () => resolve(true));
@@ -149,10 +156,24 @@ export async function freePort(): Promise<number> {
   }
 }
 
+/** Makes the file for a port. False if another test has made it in the last five minutes. */
+function isOurs(path: string): boolean {
+  const made = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+  if (made !== undefined && Date.now() - made > 300_000) rmSync(path, { force: true });
+  try {
+    closeSync(openSync(path, "wx"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface Program {
   readonly pid: number;
   /** Everything on stdout and stderr so far. */
   said(): string;
+  /** The same of stderr only. */
+  complained(): string;
   /** Nobody reads that any more. */
   deafen(): void;
   kill(signal: NodeJS.Signals): void;
@@ -180,12 +201,18 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false }
   // Nothing of the user's own paihuo. The bridges would look for apps and browsers, and some
   // versions of Node say on stderr that they can run TypeScript.
   const none = { HOME: "/nonexistent/home", PAIHUO_EXPERIMENTAL: "0", NODE_NO_WARNINGS: "1" };
-  const all = { PATH: process.env["PATH"] ?? "", ...none, ...env };
+  // With it a start of this version takes a quarter of the processor time.
+  const cache = old ? undefined : process.env["NODE_COMPILE_CACHE"];
+  const quick = cache === undefined ? {} : { NODE_COMPILE_CACHE: cache };
+  const all = { PATH: process.env["PATH"] ?? "", ...none, ...quick, ...env };
   const [name = "", ...words] = [...command, ...args];
   const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
-  let said = "";
+  let [said, complaints] = ["", ""];
   for (const stream of [child.stdout, child.stderr]) {
-    stream.setEncoding("utf8").on("data", (piece: string) => (said += piece));
+    stream.setEncoding("utf8").on("data", (piece: string) => {
+      said += piece;
+      if (stream === child.stderr) complaints += piece;
+    });
   }
   const over = new Promise<number | string | null>((resolve, reject) => {
     child.on("close", (code, signal) => resolve(code ?? signal));
@@ -196,7 +223,7 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false }
     await over;
   });
   const deafen = (): void => [child.stdout, child.stderr].forEach((stream) => stream.destroy());
-  return { pid: child.pid ?? 0, said: () => said, deafen, kill: (signal) => void child.kill(signal), over };
+  return { pid: child.pid ?? 0, said: () => said, complained: () => complaints, deafen, kill: (signal) => void child.kill(signal), over };
 }
 
 export interface Server extends Program {

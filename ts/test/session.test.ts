@@ -62,6 +62,18 @@ test("while a turn runs, its time counts, until somebody says how long it has ta
   await disk.end();
 });
 
+test("while a session is about to have a next turn, everybody is told that it is at work", async (t) => {
+  const old = { kind: "acp", target: "acp:x", activity: "done", result: "fine", settled: true, expired: true, duration_sec: 2.5, process_exit_code: 9 };
+  const { store, clock } = await handStore(t, { sessions: { "acp-1": old } });
+  const callOff = store.prepare("acp-1");
+  await clock.advance(1500);
+  const [row] = rowsOf(store);
+  assert.deepEqual([row?.["activity"], row?.["result"], row?.["process_exit_code"]], ["processing", "", null]);
+  assert.deepEqual(row?.["duration_sec"], new Float(1.5));
+  callOff();
+  assert.deepEqual(rowsOf(store).map(({ activity, result }) => [activity, result]), [["done", "fine"]]);
+});
+
 test("the project is the last name in the folder, and an odd folder does not take minutes", () => {
   const project = (folder: string): unknown => rowOf("acp-1", entryOf({ kind: "acp", folder }))["project"];
   assert.deepEqual(["/a/b", "/a/b//", "b", "/", "", "a/ b "].map(project), ["b", "b", "b", "", "", " b "]);

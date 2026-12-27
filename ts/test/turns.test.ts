@@ -8,8 +8,8 @@ import type { Agent, HowEnded } from "../src/os/process.ts";
 import { cliVectors } from "./cli-help.ts";
 import { turn as moment } from "./store-help.ts";
 
-function taken(turns: Turns, sid: string): Turn {
-  const { turn, refusal } = turns.take(sid);
+async function taken(turns: Turns, sid: string): Promise<Turn> {
+  const { turn, refusal } = await turns.take(sid);
   assert.ok(turn !== null, JSON.stringify(refusal));
   return turn;
 }
@@ -32,21 +32,23 @@ async function isOpen(promise: Promise<unknown>): Promise<boolean> {
   return (await Promise.race([promise, Promise.resolve(open)])) === open;
 }
 
-test("so many places, one for each session, and each is free again at once", () => {
+// Who gets a place, and who has to wait for one, is in places.test.ts.
+test("each turn has a place of its own, and a session only one turn", async () => {
   const turns = new Turns("cli", 2, new HandClock());
-  const [one] = [taken(turns, "a"), taken(turns, "b")];
-  assert.deepEqual(turns.take("a").refusal, { status: 409, body: { error: "cli turn in progress" } });
-  assert.deepEqual(turns.take("c").refusal, { status: 429, body: { error: "cli concurrency limit" } });
+  const both = [turns.take("a"), turns.take("b")];
+  const [one] = [turns.get("a")]; // Whoever wants to stop it finds it at once.
+  assert.deepEqual((await Promise.all(both)).map(({ turn }) => turn?.sid), ["a", "b"]);
+  assert.ok(one !== undefined);
+  assert.deepEqual((await turns.take("a")).refusal, { status: 409, body: { error: "cli turn in progress" } });
+  assert.deepEqual((await turns.take("c")).refusal, { status: 429, body: { error: "cli concurrency limit" } });
+  const next = turns.take("c", { ms: 1000, joined: () => undefined });
   turns.free(one);
-  assert.equal(turns.get("a"), undefined);
-  const next = taken(turns, "a");
-  turns.free(one); // The late end of an earlier turn takes no place away.
-  assert.equal(turns.get("a"), next);
+  assert.deepEqual([turns.get("a"), turns.get("c")?.sid, (await next).refusal], [undefined, "c", null]);
 });
 
 test("a stop waits for the agent, and then for the end to be recorded", async () => {
   const clock = new HandClock();
-  const turn = taken(new Turns("cli", 1, clock), "a");
+  const turn = await taken(new Turns("cli", 1, clock), "a");
   const { agent, ended, asked } = slowAgent();
   turn.begin(agent);
   assert.equal(turn.stopped, null);
@@ -63,7 +65,7 @@ test("a stop waits for the agent, and then for the end to be recorded", async ()
 test("a stop does not wait for ever for a disk that hangs", async () => {
   assert.equal(STOP_MS, cliVectors.limits.CLI_STOP_WAIT_SEC * 1000);
   const clock = new HandClock();
-  const turn = taken(new Turns("cli", 1, clock), "a");
+  const turn = await taken(new Turns("cli", 1, clock), "a");
   const stop = turn.stop("");
   await clock.advance(2 * STOP_MS - 1);
   assert.ok(await isOpen(stop));
@@ -72,7 +74,7 @@ test("a stop does not wait for ever for a disk that hangs", async () => {
 });
 
 test("one that is stopped as its agent begins ends that agent", async () => {
-  const turn = taken(new Turns("cli", 1, new HandClock()), "a");
+  const turn = await taken(new Turns("cli", 1, new HandClock()), "a");
   const { agent, ended, asked } = slowAgent();
   const stop = turn.stop("");
   turn.begin(agent);
@@ -85,16 +87,16 @@ test("one that is stopped as its agent begins ends that agent", async () => {
 
 test("the end of all is side by side, with the reason, and nobody gets a place any more", async () => {
   const turns = new Turns("cli", 3, new HandClock());
-  const agents = ["a", "b"].map((sid) => {
-    const [turn, agent] = [taken(turns, sid), slowAgent()];
+  const agents = await Promise.all(["a", "b"].map(async (sid) => {
+    const [turn, agent] = [await taken(turns, sid), slowAgent()];
     turn.begin(agent.agent);
     return { turn, ...agent };
-  });
+  }));
   const end = turns.endAll("paihuo stopped");
   await moment();
   assert.deepEqual(agents.map(({ asked, turn }) => [asked(), turn.stopped]), [[1, "paihuo stopped"], [1, "paihuo stopped"]]);
-  assert.deepEqual(turns.take("c").refusal, { status: 503, body: { error: "paihuo is stopping" } });
-  assert.equal(turns.take("a").refusal?.status, 409);
+  assert.deepEqual((await turns.take("c")).refusal, { status: 503, body: { error: "paihuo is stopping" } });
+  assert.equal((await turns.take("a")).refusal?.status, 409);
   for (const { ended, turn } of agents) {
     assert.ok(await isOpen(end));
     ended();

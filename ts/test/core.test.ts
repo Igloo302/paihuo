@@ -12,7 +12,7 @@ import { Store } from "../src/core/store.ts";
 import { writeJson } from "../src/os/json.ts";
 import { lockLog } from "../src/os/lock.ts";
 import { Queue } from "../src/os/queue.ts";
-import { idleCli, shell, writeTargets } from "./cli-help.ts";
+import { idleCli, nobody, shell, writeTargets } from "./cli-help.ts";
 import { coreVectors, installation, logFiles } from "./core-help.ts";
 import type { FolderVector } from "./core-help.ts";
 import { like, python, until } from "./help.ts";
@@ -91,13 +91,13 @@ describe("the start", () => {
     const { folder } = installation(t, null);
     fs.rmdirSync(join(folder, "logs"));
     const core = await Core.prepare({ folder, home: HOME, keepDays: 0 });
-    const names = ["a2a-targets.json", "acp-targets.json", "cli-targets.json", "logs"];
+    const names = ["a2a-targets.json", "acp-targets.json", "cli-targets.json", "logs", "nodes.json", "plugins.json"];
     assert.deepEqual(fs.readdirSync(folder).sort(), names); // No session is touched before the port is ours.
     await core.begin();
     await core.end();
     assert.deepEqual(fs.readdirSync(folder).sort(), [...names, "registry.json"].sort());
     const modes = fs.readdirSync(folder).map((name) => fs.statSync(join(folder, name)).mode & 0o777);
-    assert.deepEqual(modes, [0o600, 0o600, 0o600, 0o700, 0o600]);
+    assert.deepEqual(modes, [0o600, 0o600, 0o600, 0o700, 0o600, 0o600, 0o600]);
   });
 
   test("tells of a token that is in the wrong place", async (t) => {
@@ -113,7 +113,7 @@ describe("the start", () => {
     const core = await Core.prepare({ folder, home: HOME, keepDays: 0, clock, say });
     let answered = false;
     const early = core.sessions(me).finally(() => (answered = true));
-    assert.deepEqual(await core.counts(), { acp: 0, cli: 0, a2a: 0 }); // For /health, which does not wait.
+    assert.deepEqual(await core.counts(), { acp: 0, cli: 0, a2a: 0, plugins: 0 }); // For /health, which does not wait.
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(answered, false);
     await core.begin();
@@ -186,6 +186,39 @@ test("every answer has the time that a running turn has taken so far", async (t)
   fs.writeFileSync(join(folder, "go"), ""); // It has to end by itself: the clock does not move for a signal.
   const { body } = await core.wait(me, { sid, timeout: 1 });
   assert.match(writeJson(body), /"activity": "done", .*"duration_sec": 1\.3,/);
+});
+
+test("nobody is told of the end of a turn as long as a crash could still undo it", async (t) => {
+  let [writes, isFull, wait] = [0, false, Promise.resolve()];
+  const disk = async (): Promise<void> => {
+    writes += 1;
+    await wait;
+    if (isFull) throw full();
+  };
+  const { core, folder } = await begun(t, null, {}, { environment: process.env, disk });
+  writeTargets(folder, [shell("waits", "while [ ! -e ../go ]; do sleep 0.02; done; rm ../go; echo over")]);
+  const task = { target: "cli:waits", text: "x", report: false, run: null, folder: null, model: null, effort: null };
+  // If the disk refuses it, there is nothing to wait for.
+  for (const isRefused of [false, true]) {
+    const sid = String((await core.start(me, task)).body["sid"]);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const before = writes;
+    [wait, isFull] = [promise, isRefused];
+    fs.writeFileSync(join(folder, "go"), "");
+    await until("the end is being written", () => writes > before);
+    const page = { sid, limit: null, offset: 0 };
+    const asked = [core.sessions(me), core.pending(me), ...["", "result"].map((extract) => core.show(me, { ...page, extract }))];
+    let told = 0;
+    for (const answer of asked) void answer.then(() => (told += 1));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const early = told;
+    resolve();
+    const [sessions, , , conclusion] = await Promise.all(asked);
+    isFull = false;
+    assert.equal(early, 0);
+    assert.match(String(sessions?.body["stdout"]), /"activity": "done"/);
+    assert.equal(conclusion?.body["result"], "over");
+  }
 });
 
 test("only a caller who may do everything gets an answer", async (t) => {
@@ -331,7 +364,7 @@ describe("archive", () => {
     const { registry, folder, clock, say } = place;
     const store = await Store.open(registry, { clock, say });
     const queue = new Queue();
-    const parts = { store, logs: new Logs(folder), cli: idleCli(place, store, queue), queue, clock, say };
+    const parts = { store, logs: new Logs(folder), acp: nobody, cli: idleCli(place, store, queue), queue, say };
     const before = queue.run("cli-2", async () => store.remove(new Set(["cli-2"]))); // Such as the clean-up.
     assert.deepEqual(await archive(parts, "cli-2"), { status: 404, body: { error: "sid not found" } });
     await before;

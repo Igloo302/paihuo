@@ -34,8 +34,14 @@ class FrozenObject extends Map<string, JsonValue> {
   }
 }
 
-/** The same value, but nobody can change it. RangeError if it is in no JSON. */
+/**
+ * The same value, but nobody can change it. RangeError if it is in no JSON.
+ *
+ * Its texts are copies. A short one that was cut out of a log is only a look at a part of it, and
+ * would keep all of it in memory for as long as there is the session.
+ */
 export function frozen(value: JsonValue): JsonValue {
+  if (typeof value === "string") return JSON.parse(JSON.stringify(value)) as string; // This keeps half a character, too.
   if (value instanceof FrozenObject) return value;
   if (value instanceof Map) return new FrozenObject([...value].map(([name, item]) => [name, frozen(item)]));
   if (isJsonList(value)) return Object.freeze(value.map(frozen));

@@ -7,24 +7,23 @@
 
 import { join, resolve } from "node:path";
 
-import { createPrivate, readStart } from "../os/files.ts";
-import { JsonError, isJsonList, isJsonObject, parsePythonJson } from "../os/json.ts";
+import { createPrivate } from "../os/files.ts";
+import { isJsonList, isJsonObject } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import { expandUser } from "../os/paths.ts";
-import { pythonRepr, strictText, strip } from "../os/text.ts";
+import { pythonRepr, strip } from "../os/text.ts";
 import { isHttpUrl } from "../os/url.ts";
 import { extractOf } from "./conclusion.ts";
+import { readConfig } from "./config-file.ts";
 import type { Row } from "./session.ts";
 
-const TIMEOUT_SEC = 600;
-const TIMEOUT_MAX_SEC = 86_400;
-const CONFIG_MAX = 50_000_000;
+export const TIMEOUT_SEC = 600;
+export const TIMEOUT_MAX_SEC = 86_400;
 const FILES = {
   acp: "acp-targets.json",
   cli: "cli-targets.json",
   a2a: "a2a-targets.json",
   nodes: "nodes.json",
-  plugins: "plugins.json",
 } as const;
 const SCRIPT = /\.(?:py|js|mjs|cjs|sh)$/;
 // Permission rules such as Bash(./test.sh) or mcp__*,Edit(src/**), also after --name=.
@@ -95,7 +94,7 @@ export class Targets {
 
   /** Makes the files that are missing, so that nobody has to guess their names. */
   async prepare(): Promise<void> {
-    for (const kind of ["acp", "cli", "a2a"] as const) await createPrivate(this.#path(kind), "[]\n");
+    for (const kind of ["acp", "cli", "a2a", "nodes"] as const) await createPrivate(this.#path(kind), "[]\n");
   }
 
   async acp(): Promise<AcpTarget[]> {
@@ -117,7 +116,12 @@ export class Targets {
     return found;
   }
 
-  /** The first `cli:` target with this name, as the file has it now: rights that are taken away stay away. */
+  /** The first `acp:` target with this name, as the file has it now: rights that are taken away stay away. */
+  async acpTarget(name: string): Promise<AcpTarget | undefined> {
+    return (await this.acp()).find((target) => target.name === name);
+  }
+
+  /** The same for a `cli:` target. */
   async cliTarget(name: string): Promise<CliTarget | undefined> {
     return (await this.cli()).find((target) => target.name === name);
   }
@@ -132,9 +136,9 @@ export class Targets {
     return this.#tokenNames;
   }
 
-  /** Whether plugins.json, or nodes.json, has an entry with this name. */
-  async isNamed(file: "plugins" | "nodes", name: string): Promise<boolean> {
-    return (await this.#entries(file)).some((item) => nameIn(item) === name);
+  /** Whether nodes.json has an entry with this name. */
+  async hasNode(name: string): Promise<boolean> {
+    return (await this.#entries("nodes")).some((item) => nameIn(item) === name);
   }
 
   /** The rows of all targets, in the order of the files. */
@@ -164,18 +168,11 @@ export class Targets {
 
   /** The entries of a file as they are, good or bad; none if it cannot be read. */
   async #entries(file: File): Promise<JsonObject[]> {
-    const start = await readStart(this.#path(file), CONFIG_MAX).catch(() => null); // `paihuo doctor` tells why.
-    const text = start === null || start.cut ? null : strictText(start.bytes);
-    try {
-      const all = text === null ? null : parsePythonJson(text);
-      const entries = isJsonList(all) ? all.filter(isJsonObject) : [];
-      const names = file === "a2a" || file === "nodes" ? entries.map((item) => item.get("token_env")) : [];
-      for (const name of names) if (typeof name === "string") this.#tokenNames.add(name);
-      return entries;
-    } catch (error) {
-      if (error instanceof JsonError) return []; // The same.
-      throw error;
-    }
+    const { data } = await readConfig(this.#path(file)); // `paihuo doctor` tells what is wrong with it.
+    const entries = isJsonList(data) ? data.filter(isJsonObject) : [];
+    const names = file === "a2a" || file === "nodes" ? entries.map((item) => item.get("token_env")) : [];
+    for (const name of names) if (typeof name === "string") this.#tokenNames.add(name);
+    return entries;
   }
 
   #warnOfToken(name: string): null {
@@ -188,14 +185,14 @@ export class Targets {
   }
 }
 
-function rowFor(kind: string): (target: { readonly name: string }) => Row {
+export function rowFor(kind: string): (target: { readonly name: string }) => Row {
   return ({ name }) => ({ id: `${kind}:${name}`, label: name, agent: kind, agentKey: kind, folder: null, tier: "standard" });
 }
 
 function acpTarget(item: JsonObject, place: Place): AcpTarget | null {
   const command = commandIn(item);
-  const permission = item.get("permission");
-  if (command === null || (permission !== "work" && permission !== "readonly")) return null;
+  const permission = permissionIn(item);
+  if (command === null || permission === null) return null;
   const { name, cmd, args, timeout } = command;
   const words = args.map((word) => commandWord(word, place));
   return { name, cmd: commandWord(cmd, place), args: words, permission, timeout };
@@ -252,13 +249,19 @@ function a2aTarget(item: JsonObject, name: string): A2aTarget | null {
   return { name, url, tokenEnv, tokenFile, allowHttp, timeout };
 }
 
-function nameIn(item: JsonObject): string | null {
+/** Null if the user has not decided about it. */
+export function permissionIn(item: JsonObject): AcpTarget["permission"] | null {
+  const permission = item.get("permission");
+  return permission === "work" || permission === "readonly" ? permission : null;
+}
+
+export function nameIn(item: JsonObject): string | null {
   const name = item.get("name");
   return typeof name === "string" && strip(name) !== "" ? strip(name) : null;
 }
 
 /** Whole seconds; null if that is bad. 60.0 is no whole number, as in Python. */
-function timeoutIn(item: JsonObject): number | null {
+export function timeoutIn(item: JsonObject): number | null {
   const value = item.get("timeout") ?? TIMEOUT_SEC;
   return typeof value === "number" && value >= 1 && value <= TIMEOUT_MAX_SEC ? value : null;
 }

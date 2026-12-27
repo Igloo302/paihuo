@@ -1,5 +1,6 @@
 /**
- * Starts paihuo in a folder: `node main.ts [folder]`, by default the one it is called in.
+ * Starts paihuo in a folder: `node main.ts [folder]`, by default the one it is called in. With
+ * --check-plugin it starts no paihuo but tries a plugin, see check.ts.
  *
  * What it says on stderr has the words of the Python version, because the `paihuo` command looks
  * for them in stderr.log to explain a start that has failed.
@@ -8,6 +9,8 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
+import { isCheck } from "./check-arguments.ts";
+import { check } from "./check.ts";
 import { Core } from "./core/core.ts";
 import { Key, readOrCreateKey, withoutKey } from "./ingress/admit.ts";
 import { routes } from "./ingress/http.ts";
@@ -16,7 +19,7 @@ import { StartError, UnsupportedSystemError, describeError, errorCode } from "./
 import { LockError, lockFolder } from "./os/lock.ts";
 import { agentEnvironment, readSettings } from "./settings.ts";
 
-const USAGE = "usage: node main.ts [folder]";
+const USAGE = "usage: node main.ts [folder], or node main.ts --check-plugin <folder> [--target <name>] [--prompt <text>]";
 const WRONG_USAGE = 2;
 const SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
 
@@ -61,7 +64,9 @@ function reasonOf(error: unknown): string {
 }
 
 process.stderr.on("error", () => undefined);
-const [folder = ".", ...others] = process.argv.slice(2);
+const words = process.argv.slice(2);
+if (isCheck(words)) process.exit(await check(words, SIGNALS, say));
+const [folder = ".", ...others] = words;
 if (others.length > 0 || folder === "" || folder.startsWith("-")) {
   // A mistake in typing must not start a server, and so make a new folder of paihuo.
   say(USAGE);

@@ -1,7 +1,7 @@
 /** Two servers that get the same tasks, one of them paihuo.py, and stand-ins for all kinds of agents. */
 
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -42,11 +42,56 @@ const TARGETS: readonly Target[] = [
   shell("field", "echo '{\"usage\": 1}'", { extract: "json-field:out.text" }),
   shell("json", 'printf "%s\\n" "$1"', { extract: "json-field:out.text" }), // The echo of some shells changes a backslash.
   shell("argv", 'echo "$# $*"', { args: ["--fixed", "x{prompt}", "{prompt}"] }),
-  talker("talks", `echo $$ > ../pid; echo "$1"; if [ "$3" = hang ]; then ${GOES_ON}; fi; echo "RESULT: $3"`),
+  // Without the trap it depends on the moment whether a shell ends with a SIGINT.
+  talker("talks", `trap 'exit 3' INT; echo $$ > ../pid; echo "$1"; if [ "$3" = hang ]; then ${GOES_ON}; fi; echo "RESULT: $3"`),
   { name: "none", cmd: "/nonexistent/agent", args: [], extract: "last-line" },
   memory({}),
   memory({ name: "theirs", new: undefined, session_id: "json-field:thread_id" }),
   { name: "bad", cmd: "x", args: ["{session}"], extract: "last-line", resume: ["x"] },
+];
+
+const python = (stub: string, ...args: string[]) => ({ cmd: PYTHON, args: [join(ROOT, `tests/${stub}.py`), ...args], permission: "work" });
+const AGENTS = (
+  "ok long wide emoji lone first-only slow-second tool-between message-ids same-message update-inside-text quiet-tool refusal " +
+  "permission big-permission v2 auth rpc-error wrapped-error result-then-error bad-text-error crash-in-turn exit-on-cancel exit-after " +
+  "exit-slowly cwd crash echo silent gives-up hang cancellable crash-with-child"
+).split(" ");
+
+/** Agents that speak ACP: those of the Python tests, and one that remembers its conversations. */
+const ACP_TARGETS: readonly object[] = [
+  ...AGENTS.map((name) => ({ name, ...python("stub_agent", name) })),
+  ...["resume", "load", "missing", "missing,load", "none"].map((ways) => ({ name: `ways-${ways.replace(",", "-")}`, ...python("stub_acp_memory", "./memory", ways) })),
+  { name: "mock", cmd: PYTHON, args: ["examples/mock_acp.py"], permission: "work" },
+  { name: "reads", ...python("stub_agent", "permission"), permission: "readonly" },
+  { name: "brief", ...python("stub_agent", "hang"), timeout: 1 },
+  // Everything that does not belong into an output, around a good answer.
+  { name: "garbage", ...python("stub_plugin", "./heard", "as-garbage") },
+  { name: "none", cmd: "/nonexistent/agent", permission: "work" },
+  { name: "bad", cmd: "x", permission: "all" },
+];
+
+/** Plugins: tests/stub_plugin.py does what the name of its target says, and some do it already at their start. */
+const TURNS = ["plain", "garbage", "ask", "where", "mute", "refusal", "files", "limit", "die", "odd", "hang", "env", "leave"];
+type Manifest = { readonly name: string; readonly [field: string]: unknown };
+export const stubPlugin = (name: string, start = "", more: object = {}): Manifest => {
+  const args = [join(ROOT, "tests/stub_plugin.py"), "./heard.txt", start];
+  return { api: 1, name, version: "0.1.0", cmd: PYTHON, args, targets: TURNS, ...more };
+};
+const PLUGINS: readonly Manifest[] = [
+  stubPlugin("stub", "", { accepts: ["folder", "model", "effort"], files: true, env: ["TEST_KEPT", "PAIHUO_FOLDERS"] }),
+  stubPlugin("once", "", { multi_turn: false, files: true, accepts: ["model"] }),
+  stubPlugin("one", "", { concurrent: 1 }),
+  stubPlugin("resumes", "resume", { concurrent: 2, accepts: ["effort"], files: true }),
+  stubPlugin("loads", "load", { files: true, accepts: ["folder"] }),
+  ...["crash", "v2", "no-session"].map((start) => stubPlugin(`start-${start}`, start, { concurrent: 1, files: true })),
+  stubPlugin("reads"), stubPlugin("brief"),
+  stubPlugin("nothing", "", { cmd: "./nothing-here" }),
+  stubPlugin("wrong", "", { api: 2, targets: [], env: [5] }),
+  stubPlugin("twice"),
+];
+const ENABLED: readonly unknown[] = [
+  ...["echo", "stub", "once", "one", "resumes", "loads", "start-crash", "start-v2", "start-no-session", "nothing", "wrong", "twice", "not-there"].map((name) => ({ name, permission: "work" })),
+  ...[{ name: "reads", permission: "readonly" }, { name: "brief", permission: "work", timeout: 1 }, { name: "twice", permission: "work" }, { name: "Bad", permission: "all", timeout: 0 }, 5],
 ];
 
 /** The scripts of the shell, in one folder for both servers. */
@@ -60,6 +105,8 @@ function scripts(place: string): object[] {
   });
 }
 
+const ID = /[0-9a-f]{8}-[0-9a-f-]{27}|run-[0-9a-f]{12}/;
+
 /** The answers and files without what cannot be the same: ids, times, the folder of a server. */
 class Plain {
   readonly #place: string;
@@ -69,8 +116,14 @@ class Plain {
     this.#place = place;
   }
 
+  /** The name of a file. That of a session that nobody has been told of is only "unknown". */
+  file(name: string): string {
+    const [id] = ID.exec(name) ?? [""];
+    return this.#names.has(id) ? this.of(name) : name.replace(id, "unknown");
+  }
+
   of(text: string): string {
-    const named = text.replaceAll(this.#place, "$BASE").replace(/[0-9a-f]{8}-[0-9a-f-]{27}|run-[0-9a-f]{12}/g, (id) => {
+    const named = text.replaceAll(this.#place, "$BASE").replace(new RegExp(ID, "g"), (id) => {
       const known = this.#names.get(id) ?? `#${this.#names.size + 1}`;
       this.#names.set(id, known);
       return known;
@@ -116,6 +169,19 @@ export class Pair {
     for (const place of this.#places) {
       mkdirSync(join(place, "memory"));
       writeFileSync(join(place, "cli-targets.json"), JSON.stringify(targets));
+      writeFileSync(join(place, "acp-targets.json"), JSON.stringify(ACP_TARGETS));
+      cpSync(join(ROOT, "examples"), join(place, "examples"), { recursive: true });
+      cpSync(join(ROOT, "examples/plugin-echo"), join(place, "plugins/echo"), { recursive: true });
+      for (const manifest of PLUGINS) this.install(manifest, place);
+      writeFileSync(join(place, "plugins.json"), JSON.stringify(ENABLED));
+    }
+  }
+
+  /** Writes the manifest of a plugin, by default for both. */
+  install(manifest: Manifest, ...places: readonly string[]): void {
+    for (const place of places.length > 0 ? places : this.#places) {
+      mkdirSync(join(place, "plugins", manifest.name), { recursive: true });
+      writeFileSync(join(place, "plugins", manifest.name, "plugin.json"), JSON.stringify(manifest));
     }
   }
 
@@ -134,7 +200,10 @@ export class Pair {
     for (const { server } of this.#sides) assert.equal(await server.over, signal === "SIGTERM" ? 0 : signal, server.said());
   }
 
-  /** Asks both the same and compares the answers. "$name" stands for the sid of a session. Returns the status. */
+  /**
+   * Asks both the same and compares the answers. Returns the status. In a question, "$name" stands
+   * for the sid that an answer with this name had, and "$name-t1" for that of a task in a batch.
+   */
   async ask(method: "GET" | "POST", target: string, body: string | object = "", name = ""): Promise<number> {
     const text = typeof body === "string" ? body : JSON.stringify(body);
     const question = `${method} ${target} ${text}`.trim();
@@ -142,8 +211,9 @@ export class Pair {
     const answers = await Promise.all(this.#sides.map(async ({ server, sids, plain }) => {
       const put = (words: string): string => words.replace(/\$([a-z][a-z0-9-]*)/g, (all, key: string) => sids.get(key) ?? all);
       const answer = await server.ask(method, put(target), put(text));
-      const sid = (JSON.parse(answer.body) as { sid?: string }).sid;
+      const { sid, sessions = [] } = JSON.parse(answer.body) as { sid?: string; sessions?: { id?: string; sid: string | null }[] };
       if (name !== "" && sid !== undefined) sids.set(name, sid);
+      for (const row of name === "" ? [] : sessions) sids.set(`${name}-${row.id ?? ""}`, row.sid ?? "none");
       return { status: answer.status, body: isKnown ? answer.body : plain.of(answer.body) };
     }));
     const [python, here] = answers;
@@ -161,12 +231,19 @@ export class Pair {
 
   /** Waits for the end of a turn on both sides, and compares all that there is to say about it. */
   async over(name: string): Promise<void> {
-    for (const { server, sids } of this.#sides) {
-      const path = `/wait?timeout=1&sid=${sids.get(name) ?? ""}`;
-      // Not one long wait: paihuo.py looks only every three seconds.
-      await until(`the end of ${name}`, async () => !(await server.ask("GET", path)).body.includes('"processing"'), 60_000);
-    }
+    // Not a wait: for that, paihuo.py looks only every three seconds.
+    await this.until(name, ({ activity }) => activity !== "processing");
     for (const path of ["/wait?sid=$", "/show?limit=3&sid=$", "/show?extract=result&sid=$", "/wait?sids=$"]) await this.ask("GET", `${path}${name}`);
+  }
+
+  /** Waits until the entry of a session is on both disks as somebody says. */
+  async until(name: string, is: (entry: { readonly [field: string]: unknown }) => boolean): Promise<void> {
+    for (const { place, sids } of this.#sides) {
+      await until(`${name} is as it should be`, () => {
+        const { sessions } = JSON.parse(readFileSync(join(place, "registry.json"), "utf8")) as { sessions: Record<string, object> };
+        return is({ ...sessions[sids.get(name) ?? ""] });
+      }, 60_000);
+    }
   }
 
   /** Waits until a session has said something on both sides. */
@@ -190,11 +267,12 @@ export class Pair {
   async compareFiles(): Promise<void> {
     const [python, here] = this.#sides.map(({ place, plain }) => {
       const registry = plain.of(readFileSync(join(place, "registry.json"), "utf8")).split("\n");
-      const logs = readdirSync(join(place, "logs")).map((file) => {
+      const all = readdirSync(join(place, "logs"), { recursive: true, encoding: "utf8" });
+      const logs = all.filter((file) => statSync(join(place, "logs", file)).isFile()).map((file) => {
         const text = readFileSync(join(place, "logs", file), "latin1");
-        return [plain.of(file), statSync(join(place, "logs", file)).mode & 0o777, text.length, plain.of(text.slice(0, 10_000))] as const;
+        return [plain.file(file), plain.of(text.slice(0, 10_000)), text.length, statSync(join(place, "logs", file)).mode & 0o777] as const;
       });
-      return { registry, logs: logs.toSorted(([one], [other]) => (one < other ? -1 : 1)) };
+      return { registry, logs: logs.toSorted((one, other) => (one.join() < other.join() ? -1 : 1)) };
     });
     assert.deepEqual(here, python);
   }

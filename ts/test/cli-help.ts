@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+import type { Runner as ArchiveRunner } from "../src/core/archive.ts";
 import { Cli } from "../src/core/cli.ts";
 import type { CliParts } from "../src/core/cli.ts";
 import { Folders } from "../src/core/folders.ts";
@@ -68,19 +69,21 @@ export interface CliVectors {
   readonly batches: readonly {
     readonly json: string;
     readonly asked: {
-      readonly id: string;
-      readonly target: string;
       readonly run: string | null;
-      readonly text: string;
-      readonly folder: string | null;
-      readonly model: string | null;
-      readonly effort: string | null;
-      readonly report: boolean | null;
-      /** Seconds for the turn of the task. */
-      readonly limit: number | null;
       readonly most: number;
       /** Seconds of the wait, if one is wanted. */
       readonly timeout: number | null;
+      readonly tasks: readonly {
+        readonly id: string;
+        readonly target: string;
+        readonly text: string;
+        readonly folder: string | null;
+        readonly model: string | null;
+        readonly effort: string | null;
+        readonly report: boolean | null;
+        /** Seconds for the turn of the task. */
+        readonly limit: number | null;
+      }[];
     } | null;
     readonly error: string | null;
   }[];
@@ -141,6 +144,8 @@ export interface RunnerOptions extends StoreParts {
 /** What core.ts puts together, on a Store and with processes of its own. The test ends all of them. */
 export async function runner(t: TestContext, targets: readonly Target[], options: RunnerOptions = {}): Promise<Runner> {
   const { registry = {}, environment = process.env, roots = null, most = 4, ...storeParts } = options;
+  let end = async (): Promise<void> => undefined;
+  t.after(() => end()); // Before the folder goes, or a last look at logs/ would bring it back.
   const place = installation(t, registry);
   const clock = storeParts.clock ?? systemClock;
   const { folder, say } = place;
@@ -152,11 +157,11 @@ export async function runner(t: TestContext, targets: readonly Target[], options
     ...{ folders: new Folders({ base: folder, home: folder, roots, environment }), turns, agents, environment },
   };
   const cli = new Cli(parts);
-  t.after(async () => {
+  end = async () => {
     await turns.endAll("test over");
     await agents.endAll();
     await store.end();
-  });
+  };
   const field = (sid: string, name: string): JsonValue | undefined => store.get(sid)?.get(name);
   return {
     ...{ ...place, store, cli, parts, field },
@@ -171,6 +176,9 @@ export async function runner(t: TestContext, targets: readonly Target[], options
     },
   };
 }
+
+/** Who runs nothing, for archive(). */
+export const nobody: ArchiveRunner = { runs: () => false, end: async () => false, runsOn: async () => false };
 
 /** A runner only for those who need one that runs nothing. */
 export function idleCli(place: Installation, store: Store, queue: Queue): Cli {

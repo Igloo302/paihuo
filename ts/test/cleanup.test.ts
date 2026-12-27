@@ -10,7 +10,7 @@ import { Logs } from "../src/core/logs.ts";
 import { Store } from "../src/core/store.ts";
 import { replaceFile } from "../src/os/files.ts";
 import { Queue } from "../src/os/queue.ts";
-import { idleCli } from "./cli-help.ts";
+import { idleCli, nobody } from "./cli-help.ts";
 import { NOW_MS, coreVectors, installation } from "./core-help.ts";
 import { until } from "./help.ts";
 
@@ -127,7 +127,7 @@ describe("sessions without activity for some days", () => {
     const pass = cleanUp.pass();
     const archives = entries.map(async ([sid], n) => {
       await new Promise((resolve) => setTimeout(resolve, n / 2)); // Before it, during it and after it.
-      return archive({ ...parts, cli }, sid);
+      return archive({ ...parts, acp: nobody, cli }, sid);
     });
     const answers = await Promise.all(archives);
     await pass;

@@ -16,6 +16,7 @@ import { Float } from "../os/json.ts";
 import { lockLog } from "../os/lock.ts";
 import type { Agent, Agents } from "../os/process.ts";
 import { firstCharacters } from "../os/text.ts";
+import { agentVariables } from "./agent-variables.ts";
 import { outcomeOf } from "./cli-words.ts";
 import type { Fields } from "./frozen.ts";
 import type { Logs, Said } from "./logs.ts";
@@ -95,7 +96,7 @@ async function ranCommand(parts: RunParts, turn: Turn, { target, args, folder, f
   const { store, logs, agents, clock, say } = parts;
   const { sid } = turn;
   if (fault !== undefined) throw fault.error;
-  const env = await environmentOf(parts);
+  const env = await agentVariables(parts);
   await logs.prepare();
   const lock = await lockLog(logs.output(sid));
   if (lock === null) throw new Error("another program has locked it");
@@ -132,10 +133,4 @@ async function untilExit(agent: Agent, ms: number, clock: Clock): Promise<boolea
   await agent.exited;
   callOff();
   return isLate;
-}
-
-/** Our own environment without the tokens for others: a command may print it, and then it is in the log. */
-async function environmentOf({ targets, environment }: RunParts): Promise<RunParts["environment"]> {
-  const tokens = await targets.tokenNames();
-  return Object.fromEntries(Object.entries(environment).filter(([name]) => !tokens.has(name)));
 }

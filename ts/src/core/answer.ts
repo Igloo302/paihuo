@@ -7,6 +7,9 @@
 
 import type { Writable } from "../os/json.ts";
 
+/** Characters of an error, for an answer or an entry. */
+export const WORDS_MAX = 6000;
+
 /** Who asks. Nobody behind this border ever sees what it was made from. */
 export interface Caller {
   /** Another paihuo asks. It gets only what is on this machine, and nothing is passed on. */
@@ -28,6 +31,13 @@ export type Body = { readonly [name: string]: Writable | undefined };
 
 export function refusal(status: number, error: string): Answer {
   return { status, body: { error } };
+}
+
+/** Tells which fields of a task are of no use to its target, if it has the task. */
+export function withIgnored<T extends string>(answer: Answer, task: Readonly<Record<T, string | null>>, unused: readonly T[]): Answer {
+  const ignored = unused.filter((name) => task[name] !== null);
+  if (ignored.length === 0 || !("sid" in answer.body)) return answer;
+  return { status: answer.status, body: { ...answer.body, ignored } };
 }
 
 /** Until the step comes that brings it. */

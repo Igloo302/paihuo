@@ -1,7 +1,9 @@
 """Run a private copy of paihuo on a random port with its own state directory."""
 
+import contextlib
 import http.client
 import importlib.util
+import io
 import json
 import os
 import random
@@ -140,15 +142,27 @@ def load_module(path):
     return module
 
 
+PORT_SEC = 300  # So long a port that was chosen belongs to its test, even if nobody listens there.
+
+
 def free_port():
-    """The system gives none of these to a connection in the meantime."""
+    """A port for a server that starts soon.
+
+    The system gives none of these to a connection in the meantime, and no other test
+    chooses it: there is a file with its number. freePort() in ts/test looks at it too.
+    """
+    chosen = os.path.join(tempfile.gettempdir(), "paihuo-test-ports")
+    os.makedirs(chosen, exist_ok=True)
     while True:
-        with socket.socket() as sock:
-            try:
-                sock.bind(("127.0.0.1", random.SystemRandom().randrange(20000, 32000)))
-            except OSError:
-                continue
-            return sock.getsockname()[1]
+        port = random.SystemRandom().randrange(20000, 32000)
+        path = os.path.join(chosen, str(port))
+        with contextlib.suppress(OSError):
+            if time.time() - os.stat(path).st_mtime > PORT_SEC:
+                os.unlink(path)
+        with contextlib.suppress(OSError), socket.socket() as sock:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL))
+            sock.bind(("127.0.0.1", port))
+            return port
 
 
 def is_running(pid):
@@ -204,6 +218,12 @@ class ServerCase(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
         self.mod.stop_all("test over")
+
+    @contextlib.contextmanager
+    def stderr(self):
+        """Keeps what paihuo says there meanwhile, but not its lines about requests. Gives a function that returns the lines."""
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            yield lambda: [line for line in said.getvalue().splitlines() if " HTTP/1.1" not in line]
 
     def fake_island(self, script):
         path = os.path.join(self.dir, "fake-island")
