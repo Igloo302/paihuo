@@ -65,7 +65,7 @@ interface Check {
   readonly place: string;
   /** Runs both with these words, and compares the exit codes and all that they say. */
   both(words: readonly string[], env?: Env): Promise<string>;
-  /** The same without main.ts around this version: most of a short check is the start of Node. */
+  /** The same without main.ts and check.ts around this version: most of a short check is the start of Node. */
   inside(words: readonly string[], env?: Env): Promise<string>;
   /** The same for a new plugin that is tests/stub_plugin.py: `start` and the target say what it does. */
   stub(start: string, target: string, prompt?: string | null, fields?: object): Promise<string>;
@@ -155,13 +155,15 @@ describe("a check says the same as paihuo.py", { concurrency: 4 }, () => {
     // It reads the first message. Python has other words if there is nobody to read it.
     const good = { api: 1, name: "echo", version: "1", cmd: "/bin/sh", args: ["-c", "read x"], targets: ["one"] };
     fs.writeFileSync(join(place, "nodes.json"), '[{"name": "box", "token_env": "BOX_KEY"}]');
+    // What is said of these depends on the folder, the home and the variables that check.ts hands on. inside() does not try that.
+    const whole: readonly string[] = ["plugins/other", "plugins/echo", "names"];
     for (const [path, manifest, ...more] of [
       ["plugins/other", good], ["my-repo", good], ["plugins/echo", { ...good, args: [...good.args, "--config=./x.json", "-u", "@a/b", " ./派.sh ", "~/none"] }],
       ["all", { api: 2, version: 5, targets: [], env: ["A B", "NOT_SET", 5, "BOX_KEY"], homepage: "x", "\u{1f600}": 1, "\uff5e": 2, Icon: "y" }],
       ["empty", "{}"], ["list", "[]"], ["names", { ...good, env: ["ECHO_TOKEN", "NOT_SET", "BOX_KEY", "PAIHUO_PORT", "BOX_KEY", "HOME"], about: `The key is ${SECRET}.` }],
       ["target", good, "--target", "two"], ["target", good, "--target", ""], ["target", good, "--target", SECRET],
     ] as const) {
-      await inside(["--check-plugin", write(path, manifest), ...more], mine);
+      await (whole.includes(path) ? both : inside)(["--check-plugin", write(path, manifest), ...more], mine);
     }
     await both(["--check-plugin", "plugins/../my-repo/"], mine);
   });

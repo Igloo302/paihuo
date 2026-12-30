@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import shutil
 import signal
 import subprocess
@@ -128,6 +129,15 @@ class QuickTest(unittest.TestCase):
         self.assertEqual((proc.wait(10), proc.poll(), proc.returncode), (-signal.SIGTERM,) * 3)
         proc.kill()  # It has ended, so nobody gets that.
 
+    def test_it_is_ready_as_soon_as_its_pid_is_known(self):
+        """As with Popen, a signal to it or to its group is not too early."""
+        path = self.write("goes-on.py", "import time\ntime.sleep(30)\n")
+        proc = quick.start([path], self.dir, None, session=True)
+        self.addCleanup(proc.kill)
+        self.assertEqual(os.getpgid(proc.pid), proc.pid)
+        proc.send_signal(signal.SIGINT)
+        self.assertEqual(proc.wait(10), -signal.SIGINT)
+
     def test_many_at_the_same_time(self):
         path = self.write("tells.py", "import sys, time\ntime.sleep(0.1)\nprint(sys.argv[1])\n")
         with ThreadPoolExecutor(8) as pool:
@@ -168,6 +178,17 @@ class StandInTest(unittest.TestCase):
             text = json.dumps(value)
             self.assertEqual(stub_json.dumps(value), text)
             self.assertEqual(stub_json.loads(" %s\n" % text), value)
+        # A line of paihuo that is not JSON ends a stand-in, as it would end a real agent.
+        for text in ("", " ", "x", "[1", '{"a": 1} }', '{"a": 1}{"b": 2}', "1 x", "\ufeff{}", "\u00a01", "1\x0c"):
+            for loads in (json.loads, stub_json.loads):
+                with self.subTest(text, loads=loads), self.assertRaises(ValueError):
+                    loads(text)
+
+    def test_a_python_with_another_json_in_c(self):
+        """Then the stand-ins take the usual module."""
+        for error in (AttributeError, TypeError):
+            with mock.patch("_json.make_scanner", side_effect=error):
+                self.assertIs(runpy.run_path(stub_json.__file__)["loads"], json.loads)
 
 
 if __name__ == "__main__":

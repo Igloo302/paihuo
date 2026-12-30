@@ -15,10 +15,17 @@ try:
     _write = make_encoder(None, None, encode_basestring_ascii, None, ": ", ", ", False, False, True)
 
     def loads(text):
-        return _read(text.strip(), 0)[0]
+        text = text.strip(" \t\n\r")
+        try:
+            value, end = _read(text, 0)
+        except StopIteration:
+            end = -1
+        if end != len(text):  # A line that is not JSON is a mistake of paihuo, and has to end the stand-in.
+            raise ValueError("not JSON: %r" % text)
+        return value
 
     def dumps(value):
         return "".join(_write(value, 0))
 
-except (ImportError, TypeError):  # Another Python may have them in another form.
+except (AttributeError, ImportError, TypeError):  # Another Python may have them in another form.
     from json import dumps, loads  # noqa: F401

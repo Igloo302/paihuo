@@ -32,8 +32,12 @@ def each_check(func, jobs):
     with ThreadPoolExecutor(jobs) as pool:
         first = sorted(CHECKS, key=lambda item: item.name not in LONG_ONES)
         works = {item.name: pool.submit(func, item) for item in first}
-        for item in CHECKS:
-            yield works[item.name].result()
+        try:
+            for item in CHECKS:
+                yield works[item.name].result()
+        finally:  # If nobody reads on, those that have not begun would take a while.
+            for work in works.values():
+                work.cancel()
 
 
 def visit(item, command, copies=()):

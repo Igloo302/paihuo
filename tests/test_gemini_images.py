@@ -469,25 +469,40 @@ class ImageDownloadStubTest(unittest.TestCase):
         self.assertEqual(len(fetch_data["files"]), 1)
         self.assertTrue(os.path.isfile(fetch_data["files"][0]))
 
-        # The rest is the same main() in this process, where the pauses for a real page are short.
-        def called(*args):
-            out = io.StringIO()
-            with contextlib.redirect_stdout(out):
-                code = gemini_web_images.main(list(args[:1]) + ["--out-dir", out_dir, "--port", str(self.stub.port)] + list(args[1:]))
-            return code, json.loads(out.getvalue())
-
         # All downloads failing -> exit 1
         self.stub.resources.clear()
         self.stub.images = ["https://lh3.googleusercontent.com/fail-only"]
-        code, failed = called("fetch", "--target-id", tab.id, "--tab-url", tab.url)
-        self.assertEqual((code, failed["status"]), (1, "error"))
+        p_fail = subprocess.run(
+            [
+                sys.executable,
+                SCRIPT_PATH,
+                "fetch",
+                "--target-id",
+                tab.id,
+                "--tab-url",
+                tab.url,
+                "--out-dir",
+                out_dir,
+                "--port",
+                str(self.stub.port),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(p_fail.returncode, 1)
+        self.assertEqual(json.loads(p_fail.stdout)["status"], "error")
 
         # run subcommand downloads generated image
         run_img = "https://lh3.googleusercontent.com/run-img"
         self.stub.images = [run_img]
         self.stub.resources[run_img] = PNG_BYTES
-        code, run_data = called("run", "--settle", "0.1", "draw a cat")
-        self.assertEqual(code, 0)
+        # In this process the pauses for a real page are short.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            words = ["run", "--out-dir", out_dir, "--settle", "0.1", "--port", str(self.stub.port), "draw a cat"]
+            self.assertEqual(gemini_web_images.main(words), 0)
+        run_data = json.loads(out.getvalue())
         self.assertEqual(run_data["status"], "done")
         self.assertEqual(len(run_data["files"]), 1)
         self.assertIn(run_data["files"][0], run_data["text"])

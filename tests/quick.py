@@ -36,6 +36,7 @@ import types
 # Python looks at these when it begins, and an answer about them would come too late.
 FIXED = re.compile(r"PYTHON(?!DONTWRITEBYTECODE$|PYCACHEPREFIX$)|LANG$|LC_")
 IMPORTS = re.compile(rb"^(?:import|from) ([\w.]+)", re.M)
+START_SEC = 60  # Until a program is there. It takes some milliseconds.
 
 
 def fixed(env):
@@ -98,10 +99,14 @@ def serve(known):
             code = None
         if os.fork():
             continue
+        ready, done = os.pipe()
         pid = os.fork()
         if pid == 0:
-            return request, code
+            os.close(ready)
+            return dict(request, done=done), code
         os.close(0)  # When the other one is gone, whoever writes to it has to see that.
+        os.close(done)
+        os.read(ready, 1)  # Until become() closes it. A signal, or the end of the other one, could come too early.
         say(id=request["id"], pid=pid)
         _pid, status = os.waitpid(pid, 0)
         say(id=request["id"], code=-os.WTERMSIG(status) if os.WIFSIGNALED(status) else os.WEXITSTATUS(status))
@@ -126,6 +131,7 @@ def become(request, code):
         usual = {"encoding": streams[number].encoding, "errors": streams[number].errors, "closefd": False}
         streams[number] = open(number, "w" if number else "r", 1 if number == 2 else -1, **usual)
     sys.stdin, sys.stdout, sys.stderr = sys.__stdin__, sys.__stdout__, sys.__stderr__ = streams
+    os.close(request["done"])  # From here on it has nothing of the process that was forked.
     ours = fixed(os.environ)  # Without a language, Python itself has put one in.
     os.environ.clear()
     os.environ.update(dict(ours, **request["env"]))
@@ -199,10 +205,13 @@ class Process(object):
 
     def __init__(self, **request):
         self.args, self.answers = request["args"], Forks.get().ask(**request)
-        self.pid, self.returncode = self.answer()["pid"], None
+        self.pid, self.returncode = self.answer(START_SEC)["pid"], None
 
-    def answer(self, timeout=None):
-        answer = self.answers.get(timeout=timeout)
+    def answer(self, timeout):
+        try:
+            answer = self.answers.get(timeout=timeout)
+        except queue.Empty:
+            raise subprocess.TimeoutExpired(self.args, timeout) from None
         if answer is None:
             raise ChildProcessError("tests/quick.py has ended")
         return answer
@@ -212,10 +221,7 @@ class Process(object):
 
     def wait(self, timeout=None):
         if self.returncode is None:
-            try:
-                self.returncode = self.answer(timeout)["code"]
-            except queue.Empty:
-                raise subprocess.TimeoutExpired(self.args, timeout) from None
+            self.returncode = self.answer(timeout)["code"]
         return self.returncode
 
     def send_signal(self, number):

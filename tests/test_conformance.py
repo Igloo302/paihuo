@@ -24,7 +24,7 @@ import threading
 import time
 import unittest
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -33,8 +33,9 @@ from tests.conformance import client, command  # First: this gives the checks th
 from tests.conformance.batches import is_summary
 from tests.conformance.client import CHECKS, TEXT
 from tests.conformance.lifecycle import checks as lifecycle
+from tests.conformance.lifecycle import command as lifecycle_command
 from tests.conformance.lifecycle import router
-from tests.conformance.lifecycle.command import LONG_ONES, visit
+from tests.conformance.lifecycle.command import LONG_ONES, each_check, visit
 from tests.harness import ROOT, PluginCase, free_port, load_module, write_state_dir
 from tests.test_cli_sessions import memory_targets
 
@@ -1675,6 +1676,16 @@ class LifecycleTest(LifecycleCase):
         self.assertEqual((code, json.loads(said)["ok"]), (2, False))
         self.assertEqual(len(os.listdir(os.path.dirname(in_use))), 2)  # It was not started.
 
+    def test_the_agents_keep_nothing_in_the_home_folder(self):
+        """One that has just started can outlive the folder. If it kept what it has compiled, it would make it again."""
+        with router.Router(self.command, [os.path.join(ROOT, "paihuo.py")]) as server:
+            server.up()
+            for target in ("cli:plain", "acp:plain", "acp:loads", "plain:agent"):
+                name = target.replace(":", "-")
+                self.assertEqual(server.told(target, "stay " + name), "heard stay " + name)
+                self.assertTrue(server.until(lambda: server.began(name + "-child")))
+            self.assertEqual(os.listdir(server.path("home")), [])
+
     def test_a_signal_ends_the_servers(self):
         for signals in ((signal.SIGHUP,), (signal.SIGINT,) * 3):
             code, _said, errors = self.run_it(*self.paihuo(), signals=signals)
@@ -1724,6 +1735,26 @@ class BrokenLifecycleTest(LifecycleCase):
                 self.assertEqual(row["status"], "FAIL", row)
                 self.assertIn(words, row["got"])
         self.assertEqual({name for name, _code, _words in WITHOUT}, set(checks))
+
+
+class EachCheckTest(unittest.TestCase):
+    def test_no_more_checks_begin_if_nobody_reads_on(self):
+        """As with `| head -1`: the rest would take a while."""
+        works = {}
+
+        def submit(_func, item):
+            work = works[item.name] = Future()
+            if item is lifecycle.CHECKS[0]:
+                work.set_result("a row")
+            return work
+
+        with mock.patch.object(lifecycle_command, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.submit = submit
+            rows = each_check(None, 1)
+            self.assertEqual(next(rows), "a row")
+            rows.close()
+        self.assertEqual(set(works), {check.name for check in lifecycle.CHECKS})
+        self.assertEqual([name for name, work in works.items() if not work.cancelled()], [lifecycle.CHECKS[0].name])
 
 
 class SpecTest(unittest.TestCase):

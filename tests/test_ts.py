@@ -36,6 +36,7 @@ WITH_SERVERS = ("check", "cli-rough", "conformance")
 # longest come first. All that are not named here share one, for most of a short test is the start of Node.
 ALONE = ("process", "acp", "acp-reopen", "listen", "http-client", "cli", "acp-agent", "batch", "command", "main", "lock")
 ALONE += ("transcript", "clock", "cli-loud")
+TOGETHER = 600  # At least so many tests are in the files that share a process.
 # Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
 # Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
 # Of what ts/test compares with paihuo.py itself (requests, prompts, outcomes, spellings of folders) there are only a few.
@@ -194,8 +195,11 @@ def skipped_in(said):
     return [line.strip() for line in re.findall(r"^ *(?:ok \d+ - .* # SKIP|\ufe63 .* # ).*$", said, re.M)]
 
 
-def run_files(node, paths, env):
-    """None if all tests of these files pass, else what they have said. CI hears which ones were skipped."""
+def run_files(node, paths, env, fewest=1):
+    """None if all tests of these files pass, and at least `fewest` have run. Else what they have said.
+
+    CI hears which ones were skipped.
+    """
     # A test that hangs ends by itself first, and so it can still clean up.
     command = [node, "--test", "--test-timeout=%d" % (TEST_LIMIT * 1000)]
     # They run in this process, one after the other. Else there would be one more for each file.
@@ -211,10 +215,15 @@ def run_files(node, paths, env):
             late = "no end after %g seconds\n" % LIMIT
     said = said.decode("utf-8", "replace")
     if proc.returncode == 0 and not late:
-        if os.environ.get("CI"):
-            name = os.path.basename(paths[0]) if len(paths) == 1 else "ts/test"
-            sys.stderr.write("".join("%s: %s\n" % (name, line) for line in skipped_in(said)))
-        return None
+        # A test that ends the process ends it for all files, and nothing else would tell of it.
+        found = re.findall(r"^(?:\x1b\[\d+m)?[#\u2139] tests (\d+)", said, re.M)
+        ran = int(found[-1]) if found else 0
+        if ran >= fewest:
+            if os.environ.get("CI"):
+                name = os.path.basename(paths[0]) if len(paths) == 1 else "ts/test"
+                sys.stderr.write("".join("%s: %s\n" % (name, line) for line in skipped_in(said)))
+            return None
+        late = "only %d of at least %d tests\n" % (ran, fewest)
     return late + said
 
 
@@ -300,7 +309,8 @@ class NodeCase(CachedCase):
         if not names:
             groups.insert(0, [name for name in known if name not in ALONE + WITH_BOTH + WITH_SERVERS])
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-            jobs = [pool.submit(run_files, node, [known[name] for name in group], env) for group in groups]
+            fewest = [1 if len(group) == 1 else TOGETHER for group in groups]
+            jobs = [pool.submit(run_files, node, [known[name] for name in group], env, n) for group, n in zip(groups, fewest)]
             for group, job in zip(groups, jobs):
                 with self.subTest(", ".join(group)):
                     said = job.result()
@@ -409,6 +419,33 @@ class NodeTest(NodeCase):
         # Node 22 writes TAP if its output is no terminal.
         tap = "ok 1 - good \\# 1\n    ok 1 - a part # SKIP no disk\nok 2 - half\nok 3 - later # TODO x\n# skipped 1\n"
         self.assertEqual(skipped_in(tap), ["ok 1 - a part # SKIP no disk"])
+
+    def test_tests_that_do_not_run_are_seen(self):
+        node, version = find_node()
+        if node is None:
+            self.skipTest(version)
+        folder = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-ts-node-"))
+        self.addCleanup(shutil.rmtree, folder)
+
+        def said(fewest, *scripts):
+            paths = [os.path.join(folder, "%d.test.ts" % number) for number in range(len(scripts))]
+            for path, script in zip(paths, scripts):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write('import { test } from "node:test";\n' + script)
+            return run_files(node, paths, dict(os.environ), fewest)
+
+        two = 'test("a", () => {}); test("b", () => {});'
+        self.assertIsNone(said(4, two, two))
+        self.assertIn("only 1 of at least 4 tests", said(4, two, two.replace("test(", "test.only(", 1)))
+        self.assertIn("only 0 of at least 1 tests", said(1, 'test("a", () => process.exit(0));', two))
+
+    def test_no_test_is_marked_as_the_only_one(self):
+        """Without a process for each file Node leaves out all others then, and that is a success."""
+        marked = []
+        for path in glob.glob(os.path.join(glob.escape(TESTS), "*.ts")):
+            with open(path, encoding="utf-8") as fh:
+                marked += re.findall(r".*(?:\.only\b|\bonly:).*", fh.read())
+        self.assertEqual(marked, [])
 
     def test_which_versions_can_run_them(self):
         for version in ((22, 18, 0), (22, 99, 1), (23, 6, 0), (24, 0, 0), (100, 0, 0)):

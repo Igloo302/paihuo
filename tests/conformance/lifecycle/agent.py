@@ -77,7 +77,7 @@ def turn(talk, message, ask):
         import subprocess  # Few turns need it, and it takes a while.
 
         alive(rest)
-        command = [sys.executable, os.path.abspath(__file__), STATE, "child", rest + "-child"]
+        command = [sys.executable, "-B", os.path.abspath(__file__), STATE, "child", rest + "-child"]
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
         while word == "hang":
             nap()
