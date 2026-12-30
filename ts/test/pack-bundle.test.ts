@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { bundle } from "../pack/bundle.ts";
+import { findEsbuild } from "../pack/esbuild.ts";
 import { make } from "../pack/make.ts";
 import { translated } from "../pack/trace.ts";
 import { VERSION } from "../src/version.ts";
@@ -31,7 +32,9 @@ describe("the file", { skip: WITHOUT_ESBUILD }, () => {
     fs.symlinkSync(place, link);
     const { code, map } = madeBundle();
     const ts = join(link, "ts");
-    assert.deepEqual(bundle(ts, { ...process.env, PWD: ts }), { code, map }); // As a shell has it whose user is in there.
+    // PWD as a shell has it whose user is in there. What `npm install` has installed is only here.
+    const env = { ...process.env, PWD: ts, PAIHUO_ESBUILD: findEsbuild(TS, process.env) ?? "" };
+    assert.deepEqual(bundle(ts, env), { code, map });
     assert.deepEqual([...privateIn(code), ...privateIn(map)], []);
     const { sources, sourcesContent } = JSON.parse(map) as { sources: string[]; sourcesContent?: unknown };
     assert.deepEqual(sources.filter((path) => !fs.existsSync(join(TS, path)) || !path.startsWith("src/")), []);
