@@ -1271,14 +1271,27 @@ def local_kind(entry):
     return "acp"
 
 
+def ended_entry(sid, entry):
+    """The entry as it is by now, if it was read during a turn.
+
+    The end of that turn is recorded, or still waits for room on the disk.
+    """
+    if entry.get("activity") != "processing":
+        return entry
+    # In this order: it may be recorded in between.
+    ends = [fields for name, fields in list(UNRECORDED) if name == sid]
+    data = {"sessions": {sid: registry_session(sid) or entry}}
+    for fields in ends:
+        change_entry(data, sid, fields)
+    return data["sessions"][sid]
+
+
 def local_state(sid, entry):
     """activity, result, details and maybe attention; no result yet is None."""
     state = live_state(sid)
     if state is not None:
         return state
-    if entry.get("activity") == "processing":
-        # It ended after `entry` was read; the outcome is recorded before that.
-        entry = registry_session(sid) or entry
+    entry = ended_entry(sid, entry)
     activity = entry.get("activity") or "done"
     result = conclusion(sid, entry) if activity != "processing" else None
     attention = entry.get("attention")
@@ -1359,6 +1372,7 @@ def record_end(sid, fields):
 
     If it got lost, the turn would seem to run until paihuo is restarted.
     """
+    json.dumps(fields)  # What is no JSON would stop every write after this one, too.
     UNRECORDED.append((sid, fields))
     record_ends()
 
@@ -2042,7 +2056,9 @@ class AcpClient(object):
             self.open_tools.clear()
             self.files = []
         try:
-            record_ends()  # The end of the last turn needs the log it left.
+            # First, with no change of its own: it records the end of the last turn, which
+            # needs the log it left, and fails on a full disk while that log is still there.
+            with_registry(lambda data: None)
             if self.yields:
                 keep_a2a_log(self.sid)
             with open_private(acp_log_path(self.sid), os.O_TRUNC):
@@ -2062,6 +2078,7 @@ class AcpClient(object):
         except OSError:
             with self.lock:
                 self.activity, self.duration = previous
+                self.turn_done.set()  # No turn has begun: stop() must not wait for its end.
             raise
         return len(a2a_turns(entry)) or 1
 
@@ -2278,6 +2295,11 @@ class AcpClient(object):
         if the agent has finished that turn: an idle session would end, and its
         memory with it.
         """
+        with self.lock:
+            finished, done = self.duration is not None, self.turn_done
+        if finished:
+            # Its outcome counts, although it may not be recorded yet.
+            done.wait(ACP_CANCEL_WAIT_SEC)
         with self.lock:
             if turn is not None:
                 if turn is not self.turn_done or self.duration is not None:
@@ -2658,7 +2680,8 @@ def remove_old_sessions(keep_days):
 def stop_all(reason):
     """End every local session or job, side by side, and start no more.
 
-    A2A clients that wait for one of them still get their answer.
+    A2A clients that wait for one of them still get their answer. So does whoever
+    has a message on its way to a remote agent.
     """
     STOPPING.set()
     cancel_all_batches(reason)
@@ -2678,7 +2701,8 @@ def stop_all(reason):
     calls += [(stop_gemini_job, (sid, reason)) for sid in gemini_jobs]
     calls += [(stop_doubao_job, (sid, reason)) for sid in doubao_jobs]
     with REMOTE_LOCK:
-        calls += [(turn.stop, (reason,)) for turn in REMOTE_LIVE.values()]
+        turns = list(REMOTE_LIVE.values())
+    calls += [(turn.stop, (reason,)) for turn in turns]
     threads = [
         threading.Thread(target=func, args=args, daemon=True) for func, args in calls
     ]
@@ -2687,12 +2711,20 @@ def stop_all(reason):
     for thread in threads:
         thread.join()
     deadline = time.monotonic() + A2A_LAST_ANSWER_SEC
-    for thread in list(A2A_CALLS):
+    for thread in list(A2A_CALLS) + [turn.caller for turn in turns if turn.began is None]:
         thread.join(max(0, deadline - time.monotonic()))
+    try:
+        record_ends()  # The disk may have room again, and nobody else does it any more.
+    except OSError as exc:
+        sys.stderr.write("cannot record how the last turns ended: %s\n" % exc)
 
 
 FOLDER_MAX_CHARS = 4096
 NO_FOLDER = "folder must be an existing directory"
+# Below the first one macOS has every file by its number, and nobody can tell what is
+# above that file. After each of the other two may come any path, also one of those.
+MAC_NUMBERS = re.compile(r"/\.(vol|nofollow|resolve)/")
+MAC_DATA = "/System/Volumes/Data"  # Here a Mac has the folders of its users once more.
 
 
 def read_folder_roots():
@@ -2744,20 +2776,29 @@ def in_folder_roots(path):
     return not same_file(os.path.join(home, names[0]), os.path.join(home, "Library"))
 
 
+def is_above(path, folder):
+    """Whether path is folder or above it, or above the link by which folder is named.
+
+    On a Mac also by way of its data volume.
+    """
+    real = os.path.realpath(folder)
+    ways = (real, os.path.abspath(folder), MAC_DATA + real)
+    return any(names_below(path, way) is not None for way in ways)
+
+
 def exposes_paihuo(path):
     """True inside BASE_DIR, except in the workspace, and in every folder above it.
 
     The same goes for the Chrome profile of gemini:web and the profile of
     doubao:desktop, if they are elsewhere.
     """
+    if MAC_NUMBERS.match(path):
+        return True  # It may be.
     for env_name in ("GEMINI_CHROME_PROFILE", "DOUBAO_PROFILE"):
         profile = os.environ.get(env_name)
-        if profile and (
-            names_below(profile, path) is not None
-            or names_below(path, os.path.realpath(profile)) is not None
-        ):
+        if profile and (names_below(profile, path) is not None or is_above(path, profile)):
             return True
-    if names_below(path, os.path.realpath(BASE_DIR)) is not None:
+    if is_above(path, BASE_DIR):
         return True
     names = names_below(BASE_DIR, path)
     return names is not None and not same_file(
@@ -2897,6 +2938,8 @@ def open_acp_session(target_id, target, text, run, folder, extra, batch_yield=Fa
             remove_folder(files_folder(sid))
         finally:
             drop_live_acp(client)  # Not earlier: the next one may need the same app.
+        if STOPPING.is_set():
+            return no_slot("acp")  # It was paihuo that has ended the agent.
         return agent_failed("acp start failed", reason)
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
@@ -2920,7 +2963,7 @@ def local_show_stdout(sid, limit, offset):
     real = resolve_local_sid(sid)
     if not real:
         return None
-    entry = registry_session(real) or {}
+    entry = ended_entry(real, registry_session(real) or {})
     text = shown_text(real, entry)
     items = []
     if text:
@@ -3746,11 +3789,10 @@ def cli_next_turn(sid, text):
         cwd, session, refusal = cli_next_place(real, target)
         if not refusal:
             args = cli_turn_args(target, session, "resume")
-            # First: if the disk is full, the old log has to stay.
-            update_registry_session(real, {"session": session})
+            first = {"session": session}
             fields = {"extract": target["extract"], "preview": text[:80]}
             entry, refusal = begin_bridge_turn(
-                real, "cli", CLI_LIVE, CLI_LIVE_LOCK, **fields
+                real, "cli", CLI_LIVE, CLI_LIVE_LOCK, first, **fields
             )
     finally:
         if entry is None:
@@ -4097,11 +4139,12 @@ def doubao_target_rows():
     return experimental_target_rows("doubao")
 
 
-def begin_bridge_turn(sid, kind, live, lock, **more):
+def begin_bridge_turn(sid, kind, live, lock, first=None, **more):
     """Record the next turn of a session, which has its job in `live` already.
 
-    `more` are further fields of its entry. Returns (the entry, None), or
-    (None, refusal) without the job.
+    `more` are further fields of its entry, and `first` those that have to be there
+    before its log is gone. Returns (the entry, None), or (None, refusal) without
+    the job.
     """
 
     def mutate(data):
@@ -4133,6 +4176,8 @@ def begin_bridge_turn(sid, kind, live, lock, **more):
 
     entry = None
     try:
+        # First: if the disk is full, the old log has to stay.
+        update_registry_session(sid, first or {})
         entry, refusal = with_registry(mutate)
     finally:
         if entry is None:
@@ -4243,14 +4288,14 @@ def run_grokbot_job(sid, prompt, bot_query):
             fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
         fields["duration_sec"] = job["duration"]
         fields["process_exit_code"] = None
-        update_registry_session(sid, dict(fields, expired=True, settled=True))
+        record_end(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
     except (Exception, SystemExit) as exc:
         msg = _format_bridge_error(exc)
         sys.stderr.write("grokbot job %s crashed: %s\n" % (sid, msg))
         try:
-            update_registry_session(
+            record_end(
                 sid,
                 {
                     "activity": "failed",
@@ -4471,14 +4516,14 @@ def run_gemini_job(
             fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
         fields["duration_sec"] = job["duration"]
         fields["process_exit_code"] = None
-        update_registry_session(sid, dict(fields, expired=True, settled=True))
+        record_end(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
     except (Exception, SystemExit) as exc:
         msg = _format_bridge_error(exc)
         sys.stderr.write("gemini job %s crashed: %s\n" % (sid, msg))
         try:
-            update_registry_session(
+            record_end(
                 sid,
                 {
                     "activity": "failed",
@@ -4639,14 +4684,14 @@ def run_doubao_job(sid, prompt):
             fields = {"activity": "failed", "result": "FAIL log error: %s" % exc}
         fields["duration_sec"] = job["duration"]
         fields["process_exit_code"] = None
-        update_registry_session(sid, dict(fields, expired=True, settled=True))
+        record_end(sid, dict(fields, expired=True, settled=True))
     except OSError as exc:
         sys.stderr.write("cannot record %s: %s\n" % (sid, exc))
     except (Exception, SystemExit) as exc:
         msg = _format_bridge_error(exc)
         sys.stderr.write("doubao job %s crashed: %s\n" % (sid, msg))
         try:
-            update_registry_session(
+            record_end(
                 sid,
                 {
                     "activity": "failed",
@@ -6689,7 +6734,7 @@ def exec_show_extract_result(sid):
             "stderr": "",
             **details(state),
         }
-        files = entry.get("files")
+        files = ended_entry(local_sid, entry).get("files")
         if isinstance(files, list) and files and state["activity"] != "processing":
             clean_files = [p for p in files if isinstance(p, str) and p]
             if clean_files:
@@ -8435,6 +8480,7 @@ class RemoteTurn(object):
 
     def __init__(self, sid):
         self.sid = sid
+        self.caller = threading.current_thread()  # It answers whoever has sent the message.
         self.target = None
         self.token = None
         self.remote = None
@@ -8823,6 +8869,8 @@ def admit_remote(turn):
 
 def remote_failure(error, turn, exc):
     """The reply if a turn could not even begin."""
+    if STOPPING.is_set():
+        return no_slot("a2a")
     reason = clip(without_token(str(exc), turn.token))
     return 502, {"error": error, "stderr": reason, "exit_code": 1, "stdout": ""}
 
@@ -8950,7 +8998,11 @@ def withdraw_question(sid, entry):
             sure = turn.cancel()
     except RemoteError:
         pass
-    turn.end_log(turn.text, sure)
+    with REGISTRY_THREAD_LOCK:
+        # The clean-up may have come before it. Nobody would find a log after that.
+        entry = registry_session(sid)
+        if entry and not entry.get("removed"):
+            turn.end_log(turn.text, sure)
 
 
 # Plugins: a plugin is a folder with a program that speaks ACP and a manifest that
@@ -9944,6 +9996,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
+    def parse_request(self):
+        """Take UTF-8 in the address as if it were percent-encoded: curl does not do that.
+
+        http.server takes each byte for a character, and some of them for spaces.
+        """
+        self.raw_requestline = re.sub(
+            rb"[\x80-\xff]", lambda byte: b"%%%02X" % ord(byte[0]), self.raw_requestline
+        )
+        return super().parse_request()
+
     def _send(self, status, body, content_type, headers=None):
         if isinstance(body, str):
             body = body.encode("utf-8")
@@ -10515,6 +10577,28 @@ def listen(port):
         raise SystemExit("cannot listen on %s:%s: %s" % (HOST, port, exc.strerror))
 
 
+class Stderr(object):
+    """Drops the lines that nobody takes: the disk of the service log may be full.
+
+    An error there would cut off every request, for each of them has its line.
+    """
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        try:
+            self.stream.write(text)
+        except OSError:
+            pass
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except OSError:
+            pass
+
+
 def end_signals():
     """The signals that end the program. nohup ignores SIGHUP; that has to stay so."""
     signals = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
@@ -10525,6 +10609,7 @@ def main():
     global FOLDER_ROOTS
     if CHECKING:
         raise SystemExit(check_plugin_command(sys.argv[1:]))
+    sys.stderr = Stderr(sys.stderr)
     keep_days = read_keep_days()
     port = listen_port()
     FOLDER_ROOTS = read_folder_roots()
@@ -10555,8 +10640,8 @@ def main():
         httpd.server_close()
         stop_all("paihuo stopped")
         if httpd.ending:
-            # All is saved, and stderr keeps nothing back. At its own end, Python 3.9
-            # can crash if a request is just starting a thread.
+            # All that the disk takes is saved, and stderr keeps nothing back. At its
+            # own end, Python 3.9 can crash if a request is just starting a thread.
             os._exit(0)
 
 

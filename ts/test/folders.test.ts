@@ -48,7 +48,8 @@ const SPELLINGS = [
   "~/.paihuo", "~/.paihuo/logs", "~/.paihuo/nope", "~/.paihuo/workspace", "~/.paihuo/workspace/sub", "~/.paihuo/workspace/nope", "~/.paihuo/workspace/../logs",
   "$/.paihuo/WORKSPACE", "~/chrome", "~/chrome/Default", "~/browser/Default", "~/deep", "/tmp", "/nope", "/nope/x", "$-2", "$/code/app\0", "~/a\0b", "/a\0b",
   "app", "./app", ".", "..", "code/app", " ", "\u3000", "~no-such-user/app", "~\0", "a\0b", `~/code/${"a/".repeat(3000)}`, `~/code/${"\u{1f600}".repeat(3000)}`,
-  "x".repeat(5000), "$/code/app\n", "~/code/\u6d3e\u6d3b", "$/../",
+  "x".repeat(5000), "$/code/app\n", "~/code/\u6d3e\u6d3b", "$/../", "/.vol/1/2", "/.nofollow/.vol/1/2", "/.resolve/1$/code/app", "/.volumes/x",
+  "/System", "/System/Volumes/Data", "/System/Volumes/Data$/code/app", "/System/Volumes/Data$/.paihuo/logs",
 ];
 
 test("the same folders are allowed as in Python, however they are written", async (t) => {
@@ -154,8 +155,25 @@ test("a folder that is named by its number is refused, for it may be ours", { sk
     const { dev, ino } = fs.statSync(join(place, name), { bigint: true });
     const path = `/.vol/${dev}/${ino}`;
     assert.ok(fs.statSync(path).isDirectory());
-    for (const spelling of [path, `/usr/..${path}/.`]) assert.equal((await folders.forTask(spelling)).refusal?.status, 403, name);
+    const spellings = [path, `/usr/..${path}/.`, `/.nofollow${path}`, `/.resolve/1${path}`];
+    for (const spelling of spellings) assert.equal((await folders.forTask(spelling)).refusal?.status, 403, name);
   }
+  assert.equal((await folders.forTask("~/code/app")).refusal, null);
+});
+
+test("the data volume of a Mac is above our folder too", { skip: process.platform !== "darwin" }, async (t) => {
+  const [place, data] = [home(t), "/System/Volumes/Data"];
+  const environment = { DOUBAO_PROFILE: join(place, "code/app") };
+  const folders = new Folders({ base: join(place, ".paihuo"), home: place, roots: ["/"], environment });
+  const above = ["/System", "/System/Volumes", data, data + place, `${data}${place}/.paihuo/logs`, `${data}${place}/code`];
+  for (const name of above) assert.equal((await folders.forTask(name)).refusal?.status, 403, name);
+  assert.equal((await folders.forTask("/System/Library")).refusal, null);
+});
+
+test("the folder that has a link to ours is refused too, if paihuo was started by way of it", async (t) => {
+  const place = home(t);
+  const folders = new Folders({ base: join(place, "code/ours"), home: place, roots: null, environment: {} });
+  assert.equal((await folders.forTask("~/code")).refusal?.status, 403);
   assert.equal((await folders.forTask("~/code/app")).refusal, null);
 });
 

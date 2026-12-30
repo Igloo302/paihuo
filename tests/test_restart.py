@@ -24,7 +24,7 @@ class RestartTest(unittest.TestCase):
         write_state_dir(self.dir)
         self.port = free_port()
 
-    def boot(self, sigint="default_int_handler"):
+    def boot(self, sigint="default_int_handler", stderr=subprocess.DEVNULL):
         code = (
             # nohup and a shell with "&" start the tests with these ignored.
             "import signal; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
@@ -37,7 +37,7 @@ class RestartTest(unittest.TestCase):
             command = outside.as_started("SIG_IGN" if sigint == "SIG_IGN" else "SIG_DFL")
             env = dict(os.environ, HOME=self.dir, PAIHUO_PORT=str(self.port))
         proc = subprocess.Popen(
-            command, cwd=self.dir, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            command, cwd=self.dir, env=env, stdout=subprocess.DEVNULL, stderr=stderr
         )
         self.addCleanup(self.end, proc)
         for _ in range(100):
@@ -101,6 +101,20 @@ class RestartTest(unittest.TestCase):
         self.assertEqual(payload["activity"], "done")
         found = self.call("GET", "/show?sid=%s&extract=result" % idle)[1]
         self.assertEqual(found["result"], "ok 1")
+
+    def test_it_goes_on_although_stderr_takes_no_more_lines(self):
+        """The service writes them to a file, and the disk of that may be full."""
+        reader, writer = os.pipe()
+        try:
+            proc = self.boot(stderr=writer)
+        finally:
+            os.close(writer)
+            os.close(reader)
+        self.assertEqual(self.call("GET", "/health")[0], 200)
+        self.assertEqual(self.call("GET", "/none")[0], 404)
+        sid = self.start("cli:echo")
+        self.assertEqual(self.call("GET", "/wait?sid=%s&timeout=10" % sid)[1]["activity"], "done")
+        self.assertEqual(self.end(proc, signal.SIGTERM), 0)
 
     def details(self, sid):
         payload = self.call("GET", "/wait?sid=%s&timeout=5" % sid)[1]

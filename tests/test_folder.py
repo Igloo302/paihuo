@@ -220,6 +220,27 @@ class ListedFolderTest(FolderCase):
                 error = self.assertForbidden(folder, target)
                 self.assertNotIn("PAIHUO_FOLDERS", error)
 
+    def test_a_folder_that_is_named_by_its_number_is_refused(self):
+        """On a Mac the system finds it, and nobody sees what is above it."""
+        self.allow("/")
+        for path in (self.dir, os.path.join(self.dir, "logs"), self.at_home("code")):
+            found = os.stat(path)
+            number = "/.vol/%d/%d" % (found.st_dev, found.st_ino)
+            for start in ("", "/usr/..", "/.nofollow", "/.resolve/1"):
+                error = self.assertForbidden(start + number)
+                self.assertNotIn("PAIHUO_FOLDERS", error)
+        self.assertRunsIn(self.at_home("code"), self.at_home("code"))
+
+    def test_the_data_volume_of_a_mac_is_above_paihuo_too(self):
+        data = "/System/Volumes/Data"
+        if not os.path.exists(data + self.dir):
+            self.skipTest("only a Mac has a second way to each folder")
+        self.allow("/")
+        with mock.patch.dict(os.environ, GEMINI_CHROME_PROFILE=self.at_home("code")):
+            above = ["/System", "/System/Volumes", data, data + os.path.dirname(self.dir)]
+            for folder in above + [data + self.dir + "/logs", data + self.home]:
+                self.assertForbidden(folder)
+
     def test_the_chrome_profile_is_always_refused(self):
         self.allow("~")
         profile = self.at_home("code", "chrome")
@@ -245,12 +266,15 @@ class ListedFolderTest(FolderCase):
                 self.assertRunsIn("~/code/app", self.at_home("code", "app"))
 
     def test_the_folder_above_paihuo_is_found_through_a_link(self):
+        """And so is the one that has the link: the key is below both."""
         real = os.path.join(self.home, "code", "app", "paihuo")
         shutil.copytree(self.dir, real)
-        os.symlink(real, self.at_home("link"))
-        self.mod.BASE_DIR = self.at_home("link")
-        self.assertForbidden("~/code/app")
-        self.assertForbidden("~/code/app/paihuo/logs")
+        os.mkdir(self.at_home("tools"))
+        os.symlink(real, self.at_home("tools", "link"))
+        self.mod.BASE_DIR = self.at_home("tools", "link")
+        for folder in ("~/code/app", "~/code/app/paihuo/logs", "~/tools", "~/tools/link/logs"):
+            self.assertForbidden(folder)
+        self.assertRunsIn("~/code/app/.cache", self.at_home("code", "app", ".cache"))
 
     def test_other_spellings_of_paihuos_own_folder_are_refused_too(self):
         parent, name = os.path.split(self.dir)

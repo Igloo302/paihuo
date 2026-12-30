@@ -17,8 +17,13 @@ import { refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
 
 const LENGTH_MAX = 4096;
-/** Below it, a Mac has every file by its number, and nobody can tell what is above that file. */
-const BY_NUMBER = "/.vol/";
+/**
+ * Below the first one a Mac has every file by its number, and nobody can tell what is above that
+ * file. After each of the other two may come any path, also one of those.
+ */
+const BY_NUMBER = /^\/\.(?:vol|nofollow|resolve)\//;
+/** Here a Mac has the folders of its users once more. */
+const DATA_VOLUME = "/System/Volumes/Data";
 const OWNER_ONLY = 0o700;
 const MISSING = "folder must be an existing directory";
 const RELATIVE = "folder must be an absolute path or begin with ~";
@@ -100,15 +105,14 @@ export class Folders {
 
   /** Whether it shows what is ours: in our folder but for the workspace, or anywhere above it. */
   async #isOurs(path: string): Promise<boolean> {
-    if (path.startsWith(BY_NUMBER)) return true; // It may be.
+    if (BY_NUMBER.test(path)) return true; // It may be.
     const { base, environment } = this.#parts;
     for (const name of PROFILES) {
       const profile = environment[name];
       if (!profile) continue;
-      if ((await namesBelow(profile, path)) !== null) return true;
-      if ((await namesBelow(path, await realPath(resolve(profile)))) !== null) return true;
+      if ((await namesBelow(profile, path)) !== null || (await isAbove(path, resolve(profile)))) return true;
     }
-    if ((await namesBelow(path, await realPath(base))) !== null) return true;
+    if (await isAbove(path, base)) return true;
     const [first] = (await namesBelow(base, path)) ?? [];
     return first !== undefined && !(await isSameFile(join(base, first), this.#workspace));
   }
@@ -116,6 +120,16 @@ export class Folders {
 
 function refused(status: number, error: string): Place {
   return { folder: null, refusal: refusal(status, error) };
+}
+
+/**
+ * Whether a path is a folder or above it, or above the link by which the folder is named. On a Mac
+ * also by way of its data volume.
+ */
+async function isAbove(path: string, folder: string): Promise<boolean> {
+  const real = await realPath(folder);
+  for (const way of [real, folder, DATA_VOLUME + real]) if ((await namesBelow(path, way)) !== null) return true;
+  return false;
 }
 
 /** The names that lead from a folder to a path in it; none if both are the same, null if it is elsewhere. */

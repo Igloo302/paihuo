@@ -21,7 +21,7 @@ const NO_HTTP = "no client writes that, and the parser of Node is strict";
 const NO_LENGTH = "refused in both; Python takes the body for an empty one";
 const TWO_WAYS = "it can be read in two ways, and a proxy may take the other one";
 const CUT_OFF = "a request without its end is not carried out";
-const NOT_ASCII = "Python takes each byte for a character, so nothing is ever found";
+const NOT_ASCII = "Python reads it as UTF-8, but the parser of Node takes no such address";
 const SPACES = "the spaces around a value are no part of it, says RFC 9110";
 const CODINGS = "Python looks only at how the first of these headers ends";
 /** [status of Python, status here, why]. A status of 0 stands for no answer. */
