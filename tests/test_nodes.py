@@ -44,7 +44,7 @@ GATE = (
 # Says "yes" if it was given the key of a node, and never the key itself.
 CLI_ENV = "import os; print('yes' if %r in os.environ else 'no')" % NODE_KEY_ENV
 ACP_ENV = (
-    "import os, runpy, sys; stub = sys.argv[1]; "
+    "import os, runpy, sys; stub = sys.argv[1]; sys.path[0] = os.path.dirname(stub); "
     "sys.argv = [stub, 'refusal' if %r in os.environ else 'ok']; "
     "runpy.run_path(stub, run_name='__main__')" % NODE_KEY_ENV
 )
@@ -295,7 +295,7 @@ class StubNode(object):
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
         self.port = self.httpd.server_address[1]
-        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         thread.daemon = True
         thread.start()
 
@@ -953,7 +953,7 @@ class RunTest(NodeCase):
         sids = [self.start(target, prompt, run="two") for target in targets]
         for sid in sids[:2]:
             self.wait(sid)
-        timed_out, rows = self.wait_run("two", 5)
+        timed_out, rows = self.wait_run("two", 3)
         self.assertTrue(timed_out)
         self.assertEqual(list(rows), sids)
         activities = [row["activity"] for row in rows.values()]
@@ -1009,7 +1009,7 @@ class RunTest(NodeCase):
         for name, stub in stubs.items():
             broken[name](stub)
         began = time.monotonic()
-        waits = {n: Later(lambda run=n: self.wait_run(run, 5)) for n in broken}
+        waits = {n: Later(lambda run=n: self.wait_run(run, 3)) for n in broken}
         for name, sids in runs.items():
             with self.subTest(name):
                 timed_out, rows = waits[name].answer()

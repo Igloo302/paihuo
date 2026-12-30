@@ -315,9 +315,9 @@ class WaitTest(StubCase):
         for hang in (False, True):
             stub.script["/wait"] = [stub.hold if hang else None]
             began = time.monotonic()
-            status, payload = self.ends(2)
+            status, payload = self.ends(1)
             spent = time.monotonic() - began
-            self.assertGreater(spent, 1.5, payload)
+            self.assertGreater(spent, 0.7, payload)
             self.assertLess(spent, LIMIT / 2)
             if hang:
                 self.assertFails((status, payload), 504, "no answer from node")

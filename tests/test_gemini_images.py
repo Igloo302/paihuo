@@ -1,6 +1,8 @@
 """Unit, CLI, HTTP, MCP, and cleanup tests for gemini_web_images.py and gemini:web images."""
 
 import base64
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -134,6 +136,11 @@ class ImageDownloadStubTest(unittest.TestCase):
         self.old_retry_delay = gemini_web_images.IMAGE_RETRY_DELAY_SEC
         gemini_web_images.IMAGE_RETRY_DELAY_SEC = 0.0
         self.addCleanup(self._restore)
+        # The stub needs no moment to get ready, and has no button that comes later.
+        moments = dict.fromkeys(("READY_SETTLE_SEC", "PASTE_SETTLE_SEC", "IMG_DL_BTN_GRACE_SEC"), 0)
+        patch = mock.patch.multiple(gemini_web, **moments)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def _restore(self):
         gemini_web.CDP_PORT = self.old_port
@@ -490,25 +497,12 @@ class ImageDownloadStubTest(unittest.TestCase):
         run_img = "https://lh3.googleusercontent.com/run-img"
         self.stub.images = [run_img]
         self.stub.resources[run_img] = PNG_BYTES
-        p_run = subprocess.run(
-            [
-                sys.executable,
-                SCRIPT_PATH,
-                "run",
-                "--out-dir",
-                out_dir,
-                "--settle",
-                "0.1",
-                "--port",
-                str(self.stub.port),
-                "draw a cat",
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        run_data = json.loads(p_run.stdout)
+        # In this process the pauses for a real page are short.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            words = ["run", "--out-dir", out_dir, "--settle", "0.1", "--port", str(self.stub.port), "draw a cat"]
+            self.assertEqual(gemini_web_images.main(words), 0)
+        run_data = json.loads(out.getvalue())
         self.assertEqual(run_data["status"], "done")
         self.assertEqual(len(run_data["files"]), 1)
         self.assertIn(run_data["files"][0], run_data["text"])
@@ -522,9 +516,16 @@ class PaihuoGeminiImagesTest(ServerCase):
         self.gemini.SETTLE_SEC = 0.1
         self.gemini.POLL_SEC = 0.05
         self.gemini.HISTORY_SETTLE_SEC = 0.1
+        self.hurry(self.gemini)
         self.stub = StubDevTools()
         self.addCleanup(self.stub.close)
         self.gemini.CDP_PORT = self.stub.port
+
+    @staticmethod
+    def hurry(gemini):
+        """The stub needs no moment to get ready, and has no button that comes later."""
+        gemini.READY_SETTLE_SEC = gemini.PASTE_SETTLE_SEC = 0
+        gemini.IMG_DL_BTN_GRACE_SEC = gemini.TRANSIENT_RETRY_DELAY_SEC = 0
 
     def mcp_tool(self, name, arguments):
         status, payload = self.call(
@@ -638,12 +639,13 @@ class PaihuoGeminiImagesTest(ServerCase):
         fresh_mod.gemini_web.SETTLE_SEC = 0.1
         fresh_mod.gemini_web.POLL_SEC = 0.05
         fresh_mod.gemini_web.HISTORY_SETTLE_SEC = 0.1
+        self.hurry(fresh_mod.gemini_web)
         old_mod, old_httpd, old_port = self.mod, self.httpd, self.port
         try:
             self.mod = fresh_mod
             self.httpd = fresh_mod.Server(("127.0.0.1", 0), fresh_mod.Handler)
             self.port = self.httpd.server_address[1]
-            t = threading.Thread(target=self.httpd.serve_forever, args=(0.05,), daemon=True)
+            t = threading.Thread(target=self.httpd.serve_forever, args=(0.01,), daemon=True)
             t.start()
             img_url = "https://lh3.googleusercontent.com/no-helper"
             self.stub.images = [img_url]

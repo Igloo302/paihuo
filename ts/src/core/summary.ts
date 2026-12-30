@@ -1,7 +1,7 @@
 /** Several sessions in few words: a status for each, how many there are of each, and one text. */
 
-import { isTruthy, pythonStr } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
+import { textOf } from "../os/loose.ts";
 import { conclusionLine, countCharacters, firstCharacters, oneLine } from "../os/text.ts";
 
 /** Characters of the text, and of what it says of one session. */
@@ -10,14 +10,19 @@ const NOTE_MAX = 200;
 /** In the order in which they are told. Only tasks of a batch can be `timed_out`. */
 const STATUSES = ["ok", "failed", "timed_out", "running", "queued"] as const;
 
+/** What a session does whose turn is over. */
+const OVER: readonly (JsonValue | undefined)[] = ["waiting_for_input", "done", "failed"];
+/** Only in the row of a session. A wait for this one alone is refused. */
+export const MISSING = "missing";
+
 type Status = (typeof STATUSES)[number];
 export type Counts = { readonly [name in "total" | Status]: number };
 /** What a wait tells of one session. A field that is undefined is not there. */
 export type WaitRow = { readonly [name: string]: JsonValue | undefined };
 
-/** What `str(value or "")` is in Python. A field that should be a text may be anything in an odd entry. */
-function textOf(value: JsonValue | undefined): string {
-  return isTruthy(value) ? pythonStr(value ?? null) : "";
+/** All else, also what this version does not know, means that the turn goes on. */
+export function isTurnOver(activity: JsonValue | undefined): boolean {
+  return OVER.includes(activity);
 }
 
 /** The conclusion of a session for its row. */
@@ -28,9 +33,14 @@ export function conclusionIn(result: JsonValue | undefined): string {
 /** `result` has to be a line from conclusionIn(). */
 export function statusOf(activity: JsonValue, result: string, error: string): Status {
   if (activity === "queued") return "queued";
-  if (error !== "" || activity === "failed" || activity === "missing") return "failed";
+  if (error !== "" || activity === "failed" || activity === MISSING) return "failed";
   if (activity !== "done" && activity !== "waiting_for_input") return "running";
   return /^FAIL(?:$|[ :])/.test(result) ? "failed" : "ok";
+}
+
+/** Whether nobody has to wait for this session any more. */
+export function isRowOver({ activity }: WaitRow): boolean {
+  return isTurnOver(activity) || activity === MISSING;
 }
 
 export function countsOf(rows: readonly WaitRow[]): Counts {

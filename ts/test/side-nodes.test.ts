@@ -5,7 +5,6 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { Raw } from "./a2a-help.ts";
-import { until } from "./help.ts";
 import { freePort } from "./http-help.ts";
 import { Box, said } from "./node-help.ts";
 import { Pair, python } from "./side-cli-help.ts";
@@ -13,23 +12,6 @@ import { Pair, python } from "./side-cli-help.ts";
 /** Goes on until it is ended, and says how many messages it has had. */
 const ECHO = `open; n=1; while :; do t=\${line#*'"text": "'}; t=\${t%'"}]}}'}; say "$n $t\\nRESULT: $n $t"; over; n=$((n+1)); hear; done`;
 const HANGS = 'open; say "up\\n"; mine=$id; hear; id=$mine; over cancelled; hear';
-
-/** Each version is the node of itself and of the other one, under the same names on both sides. */
-function eachAsNode(pair: Pair, more: readonly object[] = []): void {
-  const rows = (self: 0 | 1, other: 0 | 1): object[] => {
-    const nodes = Object.entries({ self, other }).map(([name, n]) => ({ name, url: pair.address(n).url, token_file: pair.address(n).keyFile }));
-    return [...nodes, ...more];
-  };
-  pair.write("nodes.json", rows(0, 1), rows(1, 0));
-}
-
-/** Waits until no session runs on either side. Not with /wait: there paihuo.py looks only every three seconds. */
-async function quiet(pair: Pair): Promise<void> {
-  await until("nothing runs any more", async () => {
-    await new Promise((resolve) => setTimeout(resolve, 100)); // Each look asks four servers for all that they have.
-    return (await pair.bodies("GET", "/sessions")).every((body) => !body.includes('\\"processing\\"'));
-  }, 60_000);
-}
 
 async function begun(t: TestContext): Promise<Pair> {
   const pair = new Pair(t, {});
@@ -41,21 +23,21 @@ async function begun(t: TestContext): Promise<Pair> {
 test("sessions on each version as the node of itself and of the other one", async (t) => {
   const pair = await begun(t);
   const off = { url: `http://127.0.0.1:${await freePort()}`, token_file: "api-key.txt" };
-  eachAsNode(pair, [{ name: "off", ...off }, { name: "bad", ...off, token_file: "none" }, { name: "refused", ...off, token: "x" }]);
+  pair.asNodes([{ name: "off", ...off }, { name: "bad", ...off, token_file: "none" }, { name: "refused", ...off, token: "x" }]);
   const lists = async (): Promise<void> => {
     for (const path of ["/health", "/targets", "/sessions", "/pending"]) assert.equal(await pair.ask("GET", path), 200);
   };
   for (const way of ["self", "other"]) {
     const targets = ["cli:echo", "cli:fail", "cli:json", "cli:none", "cli:talks", "acp:echo", "acp:refusal"];
     for (const target of targets) await pair.start(`${way}-${target.slice(4)}`, `${way}/${target}`, target === "cli:json" ? '{"out": {"text": "RESULT: \\u6d3e"}}' : `派活 "$HOME" \\ ${target}`, { run: way, report: target === "cli:echo" });
-    await quiet(pair);
+    await pair.quiet();
     for (const target of targets) {
       const sid = `$${way}-${target.slice(4)}`;
       for (const path of ["/wait?sid=", "/show?sid=", "/show?limit=1&offset=1&sid=", "/show?extract=result&sid=", "/show?extract=all&sid=", "/wait?summary=0&sids="]) await pair.ask("GET", `${path}${sid}`);
     }
     for (const more of ["", "&summary=1"]) await pair.ask("GET", `/wait?run=${way}${more}`);
     for (const name of ["echo", "talks", "json"]) await pair.ask("POST", "/send", { sid: `$${way}-${name}`, text: "RESULT: more", steer: true, model: "m" });
-    await quiet(pair);
+    await pair.quiet();
     await pair.ask("GET", `/wait?sids=${targets.map((target) => `$${way}-${target.slice(4)}`).join(",")}`);
     await lists();
     for (const [path, name] of [["stop", "echo"], ["send", "echo"], ["resume", "echo"], ["archive", "echo"], ["archive", "fail"], ["send", "fail"], ["restart", "talks"], ["stop", "none"]] as const) {
@@ -73,7 +55,7 @@ test("sessions on each version as the node of itself and of the other one", asyn
     }
     for (const sid of ["cli-none", "acp-000000", "x y/&?", "claude"]) for (const path of ["wait?timeout=1&", "show?", "show?extract=result&"]) await pair.ask("GET", `/${path}sid=${encodeURIComponent(`${way}/${sid}`)}`);
     await pair.start(`${way}-folder`, `${way}/cli:where`, "x", { folder: pair.project, model: "m" });
-    await quiet(pair);
+    await pair.quiet();
     await pair.ask("GET", `/show?sid=$${way}-folder`);
   }
   for (const name of ["off", "bad", "refused", "none"]) {
@@ -87,41 +69,41 @@ test("sessions on each version as the node of itself and of the other one", asyn
 
 test("a batch over several machines", async (t) => {
   const pair = await begun(t);
-  eachAsNode(pair, [{ name: "off", url: `http://127.0.0.1:${await freePort()}`, token_file: "api-key.txt" }]);
+  pair.asNodes([{ name: "off", url: `http://127.0.0.1:${await freePort()}`, token_file: "api-key.txt" }]);
   const tasks = [
     { target: "self/cli:echo", report: true }, { target: "other/acp:echo", text: "RESULT: far", folder: pair.project, id: "far" }, { target: "cli:echo", model: "m" }, { target: "other/cli:fail", effort: "e" },
     { target: "off/cli:echo" }, { target: "self/cli:nope" }, { target: "other/self/cli:echo" }, { target: "other/acp:hangs", timeout: 1 }, { target: "none/cli:echo" }, { target: "other/cli:where", folder: "relative" },
   ];
   assert.equal(await pair.ask("POST", "/start", { run: "all", text: "派活", tasks, max_concurrent: 1, wait: true, timeout: 60 }, "all"), 200);
-  await quiet(pair);
+  await pair.quiet();
   for (const more of ["", "&summary=0"]) assert.equal(await pair.ask("GET", `/wait?run=all${more}`), 200);
   // Other machines are gone from the file. What the batch knows it still tells.
   pair.write("nodes.json", [], []);
   await pair.ask("GET", "/wait?run=all&timeout=1");
   await pair.ask("GET", "/wait?sids=$all-t1,$all-far,$all-t3&timeout=1");
   for (const path of ["/show?sid=$all-t1", "/wait?timeout=1&sid=$all-far", "/targets"]) await pair.ask("GET", path);
-  eachAsNode(pair);
+  pair.asNodes();
   // A label stands for the sessions after a restart, and those on nodes are still there.
   await pair.end("SIGKILL");
   await pair.begin(true);
-  eachAsNode(pair);
+  pair.asNodes();
   for (const more of ["", "&summary=1"]) await pair.ask("GET", `/wait?run=all&timeout=20${more}`);
   await pair.end();
 });
 
 test("conversations on nodes go on under the other version, on either side", async (t) => {
   const pair = await begun(t);
-  eachAsNode(pair);
+  pair.asNodes();
   const targets = ["self/cli:ours", "other/cli:ours", "self/acp:ways-resume", "other/acp:ways-resume"];
   for (const [n, target] of targets.entries()) await pair.start(`talk-${n}`, target, "one", { run: "talks" });
-  await quiet(pair);
+  await pair.quiet();
   await pair.start("cut", "other/acp:hangs", "x", { run: "cut" });
   for (const [turned, signal] of [[true, "SIGTERM"], [false, "SIGKILL"]] as const) {
     await pair.end(signal);
     await pair.begin(turned);
-    eachAsNode(pair);
+    pair.asNodes();
     for (const [n] of targets.entries()) assert.equal(await pair.ask("POST", "/send", { sid: `$talk-${n}`, text: "again" }), 200);
-    await quiet(pair);
+    await pair.quiet();
     for (const path of ["/wait?run=talks&summary=1", "/wait?run=cut&summary=1", "/wait?run=talks", ...targets.map((_, n) => `/show?sid=$talk-${n}`)]) assert.equal(await pair.ask("GET", path), 200);
   }
   await pair.end();

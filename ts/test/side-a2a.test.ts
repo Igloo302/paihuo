@@ -27,6 +27,9 @@ const old = (state: string, more: object = {}): object => task(state, { ...more,
 const [PNG, WORDS] = [{ raw: "eA==", filename: "a\nb.png", mediaType: "image/png" }, ["I ran", " the", "", " tests", ".\n", "RESULT", ":", " 3 of", " 40", " fail"].map((text) => ({ text }))];
 const interfaces = (more: object) => ({ supportedInterfaces: [{ url: "/rpc", protocolBinding: "JSONRPC", protocolVersion: "1.0", ...more }] });
 
+/** As text it is 2.6 MB, for each of its 4,000 numbers is on a line of its own, behind 602 spaces. */
+const DEEP = Array.from({ length: 300 }).reduce<unknown>((inner) => [inner], Array(4000).fill(0));
+
 /** Those that come to an end by themselves. The second message is another task. */
 const QUICK: Readonly<Record<string, Agent>> = {
   plain: { send: [task("completed", { outputs: ["It works.\nRESULT: fine"] }), task("completed", { outputs: ["two"] })] },
@@ -43,6 +46,7 @@ const QUICK: Readonly<Record<string, Agent>> = {
   forgets: { send: [WORKING], get: [new Fault(-32001, "Task not found")] },
   parts: { send: [task("completed", { outputs: [[PNG, { data: { n: [1.0, null], "2": "x", "1": "\u6d3e" } }, { text: "end" }], WORDS] }), task("completed", { outputs: [WORDS], note: "RESULT: 3 of 40 fail" })] },
   long: { send: [task("completed", { outputs: [`${"\u00e9".repeat(1_100_000)}\nRESULT: ${"x".repeat(5000)}`] }), task("failed", { note: "x".repeat(1000) })] },
+  deep: { send: [task("completed", { outputs: [[{ data: DEEP }], [{ data: DEEP }, { text: "RESULT: x" }]] }), task("failed", { outputs: [[{ data: DEEP }]] })] },
   history: { send: [task("completed", { history: [message("one"), { role: "ROLE_USER", parts: [{ text: "?" }] }, message("two\nRESULT: 2")] }), task("completed")] },
   tenant: { card: interfaces({ tenant: "team-7", url: "https://elsewhere.example/a/rpc?x=1" }), send: [WORKING, message("x")], get: [task("completed", { outputs: ["x"] })] },
   secret: { more: { token_env: "FAR_TOKEN" }, send: [task("completed", { outputs: [`you sent ${TOKEN}\nRESULT: ${TOKEN}`] }), new Fault(-32603, `no ${TOKEN}`)] },

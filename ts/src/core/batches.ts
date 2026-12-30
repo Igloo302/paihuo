@@ -5,21 +5,25 @@
  * for the sessions that were started with it, like that of single tasks.
  */
 
+import { unlessEnded, within } from "../os/clock.ts";
 import { traceOf } from "../os/errors.ts";
-import { refusal } from "./answer.ts";
+import { STOPPING, refusal } from "./answer.ts";
 import type { Answer, Caller } from "./answer.ts";
 import { Batch } from "./batch.ts";
 import type { BatchParts, BatchTask } from "./batch.ts";
 import { isOnNode } from "./session.ts";
-import { countsOf, summaryOf } from "./summary.ts";
+import { countsOf, isRowOver, summaryOf } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
-import { isRowOver, untilOver, wait } from "./wait.ts";
+import { untilOver } from "./until-over.ts";
+import { wait } from "./wait.ts";
 import type { WaitParts, WaitQuestion } from "./wait.ts";
 
 /** So many are remembered. */
 const KEPT_MAX = 64;
 /** So many that are not over there may be. */
 const ACTIVE_MAX = 16;
+/** paihuo itself. It does not leave. */
+const NOBODY: Caller = { hop: false, may: "all", gone: new AbortController().signal };
 
 export interface BatchQuestion {
   /** The label of the batch. Without one it gets a new one. */
@@ -42,7 +46,7 @@ export class Batches {
 
   /** Begins a batch, or says why not. */
   begin(parts: BatchParts, { run: named, tasks, most }: BatchQuestion, hop = false): Batch | Answer {
-    if (this.#isEnding) return refusal(503, "paihuo is stopping");
+    if (this.#isEnding) return STOPPING;
     const over = [...this.#kept.values()].filter(({ isOver }) => isOver);
     const surplus = Math.max(0, this.#kept.size + 1 - KEPT_MAX);
     for (const { run } of over.slice(0, surplus)) this.#kept.delete(run);
@@ -91,34 +95,32 @@ export async function isSecondHop({ store, nodes }: BatchParts, caller: Caller, 
 /** The wait for a batch that is remembered. Its rows are there with or without a summary. */
 export async function waitForBatch(parts: BatchParts & WaitParts, caller: Caller, batch: Batch, question: WaitQuestion): Promise<Answer> {
   const { run, most } = batch;
-  const wantsNone = "summary" in question && question.summary === false;
-  let isAsking = batch.unclear.length > 0;
-  const asked = isAsking ? askAgain(parts, batch, question.timeout).finally(() => (isAsking = false)) : null;
-  const listen = (wake: () => void): (() => void) => {
-    if (isAsking) void asked?.then(wake);
-    return batch.on(wake);
-  };
-  return untilOver(parts, caller, listen, question.timeout, () => {
+  const { clock, far } = parts;
+  const [wantsNone, began] = ["summary" in question && question.summary === false, clock.now()];
+  if (batch.lost.length > 0) {
+    // It may go on after our time. Then the conclusions are there for the next one who waits.
+    const asked = askAgain(parts, batch, Math.min(question.timeout, far.pace.fetchMs / 1000));
+    await unlessEnded([caller.gone, parts.ending], within(clock, question.timeout * 1000, asked));
+  }
+  const left = Math.max(0, question.timeout - (clock.now() - began) / 1000);
+  return untilOver(parts, caller, (wake) => batch.on(wake), left, () => {
     const sessions = batch.rows();
     const isOver = sessions.every(isRowOver);
     const words = wantsNone ? {} : { counts: countsOf(sessions), summary: summaryOf(sessions) };
     const body = { run, max_concurrent: most, sessions, timed_out: !isOver, ...words };
-    return { isOver: isOver && !isAsking, answer: () => ({ status: 200, body }) };
+    return { isOver, answer: () => ({ status: 200, body }) };
   });
 }
 
 /**
- * Asks once more for the conclusions that did not come. The answer may be there only after the one
- * who asks has given up. Then it is there for the next one. It never fails.
+ * Asks once more for the conclusions that did not come. It is a wait and not only a look: somebody
+ * may have sent the session a message elsewhere, and a later turn is running. When that is over,
+ * nobody here can tell it from the one of the task. It never fails.
  */
 async function askAgain(parts: BatchParts & WaitParts, batch: Batch, timeout: number): Promise<void> {
-  // Not only for the conclusion: somebody may have sent the session a message on the other machine,
-  // and a later turn is running. When that is over, nobody here can tell it from the one of the task.
-  const question = { sids: batch.unclear, timeout: Math.min(timeout, parts.far.pace.fetchMs / 1000), summary: true };
-  const forAll: Caller = { hop: false, may: "all", gone: new AbortController().signal };
   try {
-    const { status, body } = await wait(parts, forAll, question);
-    if (status === 200) batch.clear(body["sessions"] as readonly WaitRow[]);
+    const { body } = await wait(parts, NOBODY, { sids: batch.lost, timeout, summary: true });
+    for (const row of (body["sessions"] ?? []) as readonly WaitRow[]) batch.learn(row);
   } catch (error) {
     parts.say(traceOf(error)); // It is a mistake of ours.
   }

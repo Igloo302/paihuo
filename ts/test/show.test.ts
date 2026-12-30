@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { describe, test } from "node:test";
 
+import { fitted } from "../src/core/fitted.ts";
 import { Logs } from "../src/core/logs.ts";
 import { conclusionAnswer, showAnswer } from "../src/core/show.ts";
+import type { Writable } from "../src/os/json.ts";
 import { countCharacters } from "../src/os/text.ts";
 import { entryOf, installation } from "./core-help.ts";
 
@@ -53,6 +55,32 @@ describe("a page of the output", () => {
     const { body } = await showAnswer("cli-x", entryOf({}), new Logs(folder), false, null, 0);
     assert.equal((JSON.parse(String(body["stdout"])) as Shown).items.length, 20);
     assert.ok(performance.now() - began < 10_000);
+  });
+
+  test("is as long as it may be, and no longer", () => {
+    /** Items whose JSON has so many characters each. */
+    const page = (...sizes: number[]): string => fitted(new Map([["items", sizes.map((size) => ({ text: "x".repeat(size - 12) }))]]));
+    assert.deepEqual([page(5987).length, page(5987).includes("truncated"), page(5988).includes("truncated")], [6000, false, true]);
+    // Each item counts with the ", " after it, also the last one, and what is around them has 32 characters.
+    const kept = (...sizes: number[]): number => (JSON.parse(page(6000, ...sizes)) as Shown).items.length;
+    assert.deepEqual([kept(2968, 2996), kept(2969, 2996)], [2, 1]);
+    const leftOut = Object.fromEntries(Array.from({ length: 7000 }, (_, n) => [n, undefined]));
+    assert.equal(fitted(new Map([["more", leftOut]])), '{"more": {}}');
+  });
+
+  test("a very large item is not written down to learn that it has no place", () => {
+    let looks = 0;
+    const picture = {
+      get data() {
+        looks += 1;
+        return "x";
+      },
+    };
+    const large = { text: "a picture", content: Array<Writable>(100_000).fill(picture) };
+    const none = '{"sid": "a", "items": [], "truncated": true}';
+    assert.equal(fitted(new Map<string, Writable>([["sid", "a"], ["items", [{ text: "first" }, large]]])), none);
+    assert.equal(fitted(new Map<string, Writable>([["sid", "a"], ["items", []], ["more", large]])), none);
+    assert.ok(looks < 100_000, `${looks}`);
   });
 });
 

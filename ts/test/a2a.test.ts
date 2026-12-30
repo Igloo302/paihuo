@@ -217,16 +217,22 @@ describe("what goes wrong", () => {
     }
   });
 
-  test("with the log: the agent is asked to stop, unless it is over", async (t) => {
-    for (const [answer, canceled] of [[WORKING, 1], [task("completed", { outputs: ["x"] }), 0]] as const) {
+  test("with the log: the agent is asked to stop, unless it is over, and its conclusion counts all the same", async (t) => {
+    const none = "FAIL paihuo cannot write: Is a directory";
+    for (const [answer, canceled, activity, result] of [
+      [WORKING, 1, "failed", none], [task("completed", { outputs: ["x"] }), 0, "failed", none], [task("input-required", { note: "RESULT: x" }), 1, "failed", none],
+      [task("completed", { outputs: ["It works.\nRESULT: x"] }), 0, "waiting_for_input", "x"], [task("failed", { note: "no" }), 0, "failed", "FAIL no"],
+    ] as const) {
       const place = await begun(t);
       place.far.script("SendMessage", answer).script("GetTask", WORKING).script("CancelTask", task("canceled"));
       const unlisten = place.store.on(({ sid, why }) => void (why === "begin" && fs.mkdirSync(place.log(`${sid}.md`))));
       const sid = await place.start();
       await until("its end", () => !place.store.isRunning(sid));
       unlisten();
-      assert.equal(place.entry(sid)["result"], "FAIL paihuo cannot write: Is a directory");
+      assert.deepEqual([place.entry(sid)["activity"], place.entry(sid)["result"]], [activity, result]);
       assert.equal(place.far.calls("CancelTask").length, canceled);
+      // Nobody else would say that the log is missing.
+      assert.deepEqual(place.told, result === none ? [] : [`cannot write a log: [Errno 21] Is a directory: '${place.log(`${sid}.md`)}'`]);
       fs.rmdirSync(place.log(`${sid}.md`));
     }
   });
@@ -820,7 +826,7 @@ describe("a stop", () => {
 
 describe("the end of paihuo", () => {
   test("ends all turns side by side, and gives nobody a place any more", async (t) => {
-    const { far, a2a, parts, start, end } = await begun(t);
+    const { far, a2a, parts, start, end, entry } = await begun(t);
     const idle = await start();
     await end(idle);
     let asked = 0;
@@ -830,6 +836,8 @@ describe("the end of paihuo", () => {
       return task("canceled");
     });
     const sids = await Promise.all([start(), start(), start()]);
+    // Without its id nobody can cancel a task, and the first two would wait for the third in vain.
+    await until("each has its task", () => sids.every((sid) => (entry(sid)["remote"] as { task: string }).task !== ""));
     await endAllIn(parts.remotes, "paihuo stopped");
     for (const sid of sids) assert.deepEqual(await end(sid), ["failed", "FAIL paihuo stopped", ""]);
     assert.equal((await end(idle))[0], "waiting_for_input");

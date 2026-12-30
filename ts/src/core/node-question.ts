@@ -4,6 +4,7 @@ import type { Clock } from "../os/clock.ts";
 import { CONNECT_MS } from "../os/http-client.ts";
 import type { Writable } from "../os/json.ts";
 import { originOf, partsOf, quote } from "../os/url.ts";
+import { FETCH_MS, MISSING_MS, PATIENCE_MS } from "./elsewhere.ts";
 import { WRONG_KEY, answerIn, failed, noAnswer } from "./node-answers.ts";
 import type { Told } from "./node-answers.ts";
 import type { Node } from "./nodes.ts";
@@ -34,7 +35,7 @@ export interface Pace {
   /** For the conclusion of a turn that is over. */
   readonly fetchMs: number;
 }
-export const PACE: Pace = { listMs: 5000, callMs: 90_000, waitMs: 25_000, graceMs: 3000, retryMs: 1000, missingMs: 15_000, patienceMs: 30_000, fetchMs: 10_000 };
+export const PACE: Pace = { listMs: 5000, callMs: 90_000, waitMs: 25_000, graceMs: 3000, retryMs: 1000, missingMs: MISSING_MS, patienceMs: PATIENCE_MS, fetchMs: FETCH_MS };
 
 export interface NodeQuestion {
   /** With the query. What the address in the config has comes before it. */

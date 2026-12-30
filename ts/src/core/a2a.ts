@@ -17,7 +17,7 @@ import { remoteField, remoteIn } from "./a2a-remote.ts";
 import type { Remote } from "./a2a-remote.ts";
 import { A2aTurn, NOT_SURE } from "./a2a-turn.ts";
 import type { TurnParts } from "./a2a-turn.ts";
-import { WORDS_MAX, refusal } from "./answer.ts";
+import { STOPPING, WORDS_MAX, refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
 import { DONE } from "./cli.ts";
 import type { NewTask } from "./cli.ts";
@@ -31,7 +31,6 @@ import type { A2aTarget, Targets } from "./targets.ts";
 const UNKNOWN = refusal(400, "unknown a2a target");
 const EXPIRED = refusal(410, "a2a session expired");
 const GONE = refusal(410, "a2a target is gone");
-const STOPPING = refusal(503, "paihuo is stopping");
 
 export interface A2aParts extends TurnParts {
   readonly targets: Targets;

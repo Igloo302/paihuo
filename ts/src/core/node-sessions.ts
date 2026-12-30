@@ -3,19 +3,18 @@
  * the answer on. All it keeps is which sessions it has started there, and under which run.
  */
 
-import { endForAll, firstOf, sleep, utcStamp, within } from "../os/clock.ts";
-import { describeError, errorCode, traceOf } from "../os/errors.ts";
+import { endForAll, firstOf, sleep, within } from "../os/clock.ts";
+import { traceOf } from "../os/errors.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import type { Queue } from "../os/queue.ts";
-import { firstCharacters } from "../os/text.ts";
 import { isId } from "./a2a-words.ts";
-import { WORDS_MAX, refusal } from "./answer.ts";
-import type { Answer, Body, Caller } from "./answer.ts";
-import { fetchConclusion } from "./fetched.ts";
-import type { Fetched } from "./fetched.ts";
-import { failed, passOn, rowsIn } from "./node-answers.ts";
+import { STOPPING } from "./answer.ts";
+import type { Answer, Caller } from "./answer.ts";
+import { fetchConclusion, recorded } from "./elsewhere.ts";
+import type { Fetched } from "./elsewhere.ts";
+import { Messages } from "./messages.ts";
+import { failed, isRefused, passOn, rowsIn } from "./node-answers.ts";
 import type { Told } from "./node-answers.ts";
-import { Messages } from "./node-messages.ts";
 import { PACE, askNode, queryOf } from "./node-question.ts";
 import type { NodeParts, NodeQuestion, Pace } from "./node-question.ts";
 import { NodeWatch, waits } from "./node-waits.ts";
@@ -29,7 +28,6 @@ import type { Store } from "./store.ts";
 import { STOP_MS } from "./turns.ts";
 
 const MAY_RUN = "the task may be running all the same: /sessions shows it";
-const STOPPING = refusal(503, "paihuo is stopping");
 
 export interface NodeSessionParts extends NodeParts {
   readonly store: Store;
@@ -66,10 +64,15 @@ export function isRoute(place: Place): place is Route {
   return place !== null && "node" in place;
 }
 
+/** The name of a session here. */
+function sidOf({ node, name }: Route): string {
+  return `${node.name}/${name}`;
+}
+
 export class NodeSessions {
   readonly pace: Pace;
   /** Those that go out here. */
-  readonly messages = new Messages();
+  readonly #messages = new Messages();
   readonly #parts: NodeSessionParts;
   readonly #means: WaitMeans;
   /** Aborted as soon as nothing more may begin. */
@@ -123,7 +126,7 @@ export class NodeSessions {
     const sid = body["sid"] as JsonValue | undefined;
     const answer = { ...body, node: node.name };
     if (status !== 200 || !isId(sid)) return { status, body: answer };
-    return { status, body: await this.#recorded(sid, { target, run, node: node.name }, answer) };
+    return { status, body: await recorded(this.#parts, sid, { target, run, node: node.name }, answer) };
   }
 
   /** Null if paihuo ends before the node has a place. */
@@ -139,31 +142,19 @@ export class NodeSessions {
     return null;
   }
 
-  /** From now on it is one of ours. If the disk does not take that, it runs all the same, and the answer says so. */
-  async #recorded(sid: string, { target, run, node }: { target: string; run: string | null; node: string }, answer: Body): Promise<Body> {
-    const { store, queue, clock } = this.#parts;
-    try {
-      await queue.run(sid, () => store.record(sid, "elsewhere", { target, run, at: utcStamp(clock.date()), node }));
-    } catch (error) {
-      if (errorCode(error) === "") throw error; // It is a mistake of ours.
-      return { ...answer, registry_error: firstCharacters(describeError(error), WORDS_MAX) };
-    }
-    return run === null ? answer : { ...answer, run };
-  }
-
   /** What the node says to a POST about a session. Null if that is on no node. */
   post(caller: Caller, path: string, sid: string, fields: JsonObject = new Map()): Promise<Answer | null> {
     return this.#about(caller, sid, (route) => {
       const body = new Map([...fields, ["sid", route.name]]);
       if (path !== "/send") return this.#answer(route, { path, body, limitMs: this.pace.callMs, signal: this.#parts.ending });
       if (this.#closing.signal.aborted) return Promise.resolve(STOPPING);
-      return this.#untilAnswered(this.messages.sent(route, () => this.#tell(route, path, body)).then((told) => passOn(route.node, told)));
+      return this.#untilAnswered(this.#messages.sent(sidOf(route), () => this.#tell(route, path, body), isRefused).then((told) => passOn(route.node, told)));
     });
   }
 
-  /** Ends the turn of a task of a batch, as well as that can be done: whether it has worked shows in its session. */
-  async stop(route: Route, signal: AbortSignal): Promise<void> {
-    await this.#ask(route, { path: "/stop", body: { sid: route.name }, limitMs: this.pace.callMs, signal });
+  /** Ends the turn of a task of a batch. */
+  stop(route: Route, signal: AbortSignal): Promise<Answer> {
+    return this.#answer(route, { path: "/stop", body: { sid: route.name }, limitMs: this.pace.callMs, signal });
   }
 
   show(caller: Caller, sid: string, { limit, offset, extract }: Omit<ShowQuestion, "sid">): Promise<Answer | null> {
@@ -203,21 +194,19 @@ export class NodeSessions {
 
   /** The conclusions of turns that are over, for the one who asks. */
   conclusions(caller: Caller, routes: readonly Route[]): Promise<Fetched[]> {
-    return this.#whileThere(caller, (signal) => {
-      const end = this.#parts.clock.now() + this.pace.fetchMs; // For all of them together.
-      return Promise.all(routes.map((route) => this.conclusion(route, signal, end)));
-    });
+    const until = this.#parts.clock.now() + this.pace.fetchMs; // For all of them together.
+    return this.#whileThere(caller, (signal) => Promise.all(routes.map((route) => this.conclusion(route, signal, until))));
   }
 
-  conclusion(route: Route, signal: AbortSignal, end = this.#parts.clock.now() + this.pace.fetchMs): Promise<Fetched> {
+  conclusion(route: Route, signal: AbortSignal, until = this.#parts.clock.now() + this.pace.fetchMs): Promise<Fetched> {
     const path = `/show?${queryOf({ sid: route.name, extract: "result" })}`;
-    const isLater = this.messages.since(route);
-    return fetchConclusion(async (limitMs) => {
-      if (isLater()) return failed(route.node, 409, "another message has gone into the session", "", false);
+    const ask = async (limitMs: number) => {
       const told = await this.#ask(route, { path, limitMs, signal });
-      if (told.status !== 200 || typeof told.said.get("found") === "boolean") return told;
-      return failed(route.node, 502, "invalid answer from node", "it does not say whether there is a conclusion", false);
-    }, this.#parts.clock, end, signal);
+      const isOdd = told.status === 200 && typeof told.said.get("found") !== "boolean";
+      const { status, said, isFromNode, again } = isOdd ? failed(route.node, 502, "invalid answer from node", "it does not say whether there is a conclusion", false) : told;
+      return { status, body: Object.fromEntries(said), ...(isFromNode ? {} : { again }) };
+    };
+    return fetchConclusion({ ask, isLater: this.#messages.since(sidOf(route)), clock: this.#parts.clock, until, ends: [signal] });
   }
 
   /** Asks all nodes at the same time. Null if there are none, or if another paihuo asks. */

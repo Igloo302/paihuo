@@ -6,8 +6,9 @@
  */
 
 import type { Clock } from "../os/clock.ts";
-import { isJsonList, isJsonObject, isTruthy, pythonStr } from "../os/json.ts";
+import { isJsonList, isJsonObject } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
+import { textOf } from "../os/loose.ts";
 import { resultOf, strip } from "../os/text.ts";
 import { A2A_STATES } from "./a2a-protocol.ts";
 import type { A2aState } from "./a2a-protocol.ts";
@@ -190,9 +191,4 @@ function withTurns(inbound: JsonObject, turns: readonly JsonValue[]): JsonObject
 
 function asObject(turn: Fields): JsonObject {
   return new Map(Object.entries(turn));
-}
-
-/** What `str(value or "")` is in Python. */
-function textOf(value: JsonValue | undefined): string {
-  return isTruthy(value) ? pythonStr(value ?? null) : "";
 }

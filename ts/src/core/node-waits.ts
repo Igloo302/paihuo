@@ -14,14 +14,10 @@ import type { Told } from "./node-answers.ts";
 import { queryOf } from "./node-question.ts";
 import type { NodeQuestion, Pace } from "./node-question.ts";
 import type { Route } from "./nodes.ts";
-import { detailsOf } from "./session.ts";
+import { NOT_FOUND, detailsOf } from "./session.ts";
+import { MISSING, isRowOver } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
 
-/** What a wait of paihuo ends with. All else means that the turn goes on. */
-export const OVER: readonly (JsonValue | undefined)[] = ["waiting_for_input", "done", "failed"];
-/** Only in the row of a session, never as an answer about this one alone. */
-export const MISSING = "missing";
-export const NOT_FOUND = "sid not found";
 const ALMOST_MS = 500;
 
 export interface WaitMeans {
@@ -130,7 +126,7 @@ export class NodeWatch {
       const isMissing = lost !== null && (isLocalSid(route.name) || clock.now() - lost >= pace.missingMs);
       const activity = isMissing ? MISSING : status === 200 ? (said.get("activity") ?? null) : null;
       this.#rows.set(sid, rowOf(sid, activity, isLost ? NOTHING : said));
-      if (OVER.includes(activity) || isMissing) return;
+      if (isRowOver(this.row(sid))) return;
     }
   }
 }

@@ -11,7 +11,6 @@ const QUICK = (
   "big-permission rpc-error wrapped-error result-then-error bad-text-error cwd echo silent gives-up mock reads garbage"
 ).split(" ");
 const WAYS = ["ways-resume", "ways-load", "ways-missing-load", "ways-missing", "ways-none"];
-const isOver = ({ expired }: { readonly [field: string]: unknown }): boolean => expired === true;
 
 test("tasks, and all that can become of them", async (t) => {
   const pair = new Pair(t, {});
@@ -29,7 +28,7 @@ test("tasks, and all that can become of them", async (t) => {
   // These end by themselves, or for good with their turn.
   for (const name of ["crash-in-turn", "crash-with-child", "exit-after", "exit-slowly", "brief"]) {
     await pair.start(name, `acp:${name}`, "x", { folder: pair.project });
-    await pair.until(name, isOver);
+    await pair.gone(name);
     await pair.over(name);
     assert.equal(await pair.ask("POST", "/send", { sid: `$${name}`, text: "x" }), 410, name);
   }
@@ -39,16 +38,6 @@ test("tasks, and all that can become of them", async (t) => {
   await pair.end("SIGKILL");
   await pair.begin(true);
   for (const path of ["/sessions", "/wait?run=all&summary=1"]) await pair.ask("GET", path);
-  await pair.compareFiles();
-  await pair.end();
-});
-
-test("requests that start nothing", async (t) => {
-  const pair = new Pair(t, {});
-  await pair.begin();
-  for (const target of ["acp:", "acp", "acp: ok", "ACP:ok", "acp:bad", "acp:nope"]) await pair.ask("POST", "/start", { target, text: "x", run: "r" });
-  for (const folder of ["relative", "/", "~", `${pair.project}/nope`]) await pair.ask("POST", "/start", { target: "acp:ok", text: "x", folder });
-  for (const sid of ["acp-nope", "acp-", "acp"]) for (const path of ["/send", "/stop", "/archive"]) await pair.ask("POST", path, { sid, text: "x" });
   await pair.compareFiles();
   await pair.end();
 });
@@ -80,7 +69,7 @@ test("stops, archives, places and the end", async (t) => {
   }
   for (const [name, gone] of [["next-1", "both"], ["next-2", "loads"], ["next-3", "fails"]] as const) {
     await pair.start(name, "acp:hang");
-    await pair.until(gone, isOver);
+    await pair.gone(gone);
     await pair.over(gone);
   }
   assert.equal(await pair.ask("POST", "/start", { target: "acp:ok", text: "x" }), 429);
@@ -134,9 +123,14 @@ test("conversations go on after every end, also under the other version", async 
   await pair.end();
 });
 
-test("several tasks in one call, commands among them", async (t) => {
+test("requests that start nothing, and then several tasks in one call, commands among them", async (t) => {
   const pair = new Pair(t, {});
   await pair.begin();
+  for (const target of ["acp:", "acp", "acp: ok", "ACP:ok", "acp:bad", "acp:nope"]) await pair.ask("POST", "/start", { target, text: "x", run: "r" });
+  for (const folder of ["relative", "/", "~", `${pair.project}/nope`]) await pair.ask("POST", "/start", { target: "acp:ok", text: "x", folder });
+  for (const sid of ["acp-nope", "acp-", "acp"]) for (const path of ["/send", "/stop", "/archive"]) await pair.ask("POST", path, { sid, text: "x" });
+  await pair.compareFiles();
+
   const names = ["ok", "echo", "ways-resume", "crash", "refusal", "wrapped-error", "nope", "silent", "crash-in-turn", "ok", "cancellable"];
   const tasks = names.map((name) => ({ target: `acp:${name}`, ...(name === "cancellable" ? { timeout: 1 } : {}) }));
   const batch = { run: "b", text: "RESULT: x", model: "m", max_concurrent: 1, wait: true, timeout: 19 };

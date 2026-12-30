@@ -23,7 +23,8 @@ export interface Request {
   /**
    * The whole body, to be asked for once; null if it is too large, or was announced so. Of one
    * that is cut off it is what has come, and nothing if it came in chunks: then there is no telling
-   * what is missing. An error if the client takes too long; let it through.
+   * what is missing. Ask for it before you wait for anything else: of one that has been cut off
+   * before that, there is nothing either. An error if the client takes too long; let it through.
    */
   body(): Promise<Buffer | null>;
 }

@@ -6,8 +6,9 @@
  */
 
 import type { Answer as HttpAnswer } from "../os/http-client.ts";
-import { JsonError, isJsonList, isJsonObject, isTruthy, parseJson, pythonStr } from "../os/json.ts";
+import { JsonError, isJsonList, isJsonObject, parseJson } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
+import { textOf } from "../os/loose.ts";
 import { firstCharacters, oneLine, strictText } from "../os/text.ts";
 import { isId, objectsIn } from "./a2a-words.ts";
 import { WORDS_MAX } from "./answer.ts";
@@ -25,7 +26,7 @@ const DEPTH_MAX = 100;
 /** Characters of a reason in the lists. */
 const REASON_MAX = 300;
 /** Two errors of ours that say that the node has done nothing. */
-export const UNREACHABLE = "node unreachable";
+const UNREACHABLE = "node unreachable";
 export const WRONG_KEY = "node refused the key";
 const ESCAPED = /\\(?:u([0-9A-Fa-f]{4})|(["\\/]))/g;
 const TIERS: readonly (JsonValue | undefined)[] = ["standard", "experimental"];
@@ -59,13 +60,14 @@ export function noAnswer(node: Node, error: RemoteError, isOut: boolean, notSure
 
 /** An error in one line. */
 export function wordsOf({ said }: Told): string {
-  const words = ["error", "stderr"].map((name) => wordsIn(said.get(name))).filter(Boolean);
+  const words = ["error", "stderr"].map((name) => textOf(said.get(name))).filter(Boolean);
   return firstCharacters(oneLine(words.join(": ")), REASON_MAX);
 }
 
-/** What `str(value or "")` is in Python: a text may be anything here. */
-export function wordsIn(value: JsonValue | undefined): string {
-  return isTruthy(value) ? pythonStr(value ?? null) : "";
+/** Whether the node has surely done nothing with what was sent to it. */
+export function isRefused({ status, said, isFromNode }: Told): boolean {
+  if (isFromNode) return status >= 400 && status < 500;
+  return [UNREACHABLE, WRONG_KEY].some((error) => said.get("error") === error);
 }
 
 /** The JSON object in an answer, without the key. RemoteError if there is none, or if no paihuo would say that. */
@@ -142,7 +144,7 @@ export interface Listed {
 export function rowsIn(node: Node, kind: ListKind, told: Told, entryOf: (sid: string) => Entry | undefined): Listed {
   const { status, said, isFromNode } = told;
   if (!isFromNode) return { rows: [], state: wordsOf(told) };
-  if (status !== 200) return { rows: [], state: firstCharacters(`${oneLine(wordsIn(said.get("error"))) || "error"} (HTTP ${status})`, REASON_MAX) };
+  if (status !== 200) return { rows: [], state: firstCharacters(`${oneLine(textOf(said.get("error"))) || "error"} (HTTP ${status})`, REASON_MAX) };
   const all = strictJson(said.get("stdout"));
   const items = isJsonObject(all) ? all.get(kind) : null;
   if (!isJsonList(items)) return { rows: [], state: `invalid answer from node: no list of ${kind}` };

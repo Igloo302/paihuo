@@ -4,9 +4,10 @@ import { WAIT_MAX_SEC } from "../core/core.ts";
 import type { IslandQuestion, SendQuestion, ShowQuestion, WaitQuestion } from "../core/core.ts";
 import { isJsonList } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
+import { isYes } from "../os/loose.ts";
 import { strip } from "../os/text.ts";
 import { queryFields } from "../os/url.ts";
-import { WrongValue, flagIn, isYes, textOrNull, wholeNumber } from "./values.ts";
+import { WrongValue, flagIn, textOrNull, wholeNumber } from "./values.ts";
 
 /** Seconds. Many MCP clients give up on a tool after 60. */
 export const WAIT_SEC = 120;
@@ -30,7 +31,7 @@ export function wordsIn(fields: Fields): string {
   return text;
 }
 
-/** The sid and the text of a message. All else is for Vibe Island, a bridge or a node, and stays as it came. */
+/** A message. All but its sid and its text stays as it came: a node has to get it so. */
 export function sendQuestion(fields: Fields): SendQuestion {
   const [sid, text] = [sidIn(fields), wordsIn(fields)];
   for (const name of ["model", "effort"]) textOrNull(fields(name), name);

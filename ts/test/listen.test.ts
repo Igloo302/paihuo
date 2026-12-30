@@ -4,6 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
+import type { Exchange } from "../src/ingress/exchange.ts";
 import { DROP_MAX, LIMITS, listen } from "../src/ingress/listen.ts";
 import type { Limits, Listener } from "../src/ingress/listen.ts";
 import { BODY_MAX, refuse, reply } from "../src/ingress/reply.ts";
@@ -102,19 +103,25 @@ describe("an answer", () => {
   });
 
   test("comes to it also after a while, and nothing before it that is not in HTTP/1.1", async (t) => {
+    const { promise: isTime, resolve: answer } = Promise.withResolvers<void>();
     const server = await serve(t, async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await isTime;
       return reply(200, {});
     }, { leftMs: 50 });
-    const [now, old] = await Promise.all([
-      server.ask(`GET / ${HEAD}\r\n`, true),
-      server.ask("GET / HTTP/1.0\r\n\r\n", true),
-    ]);
-    // Every client of HTTP/1.1 has to skip the first ones. That is how paihuo sees that it is there.
-    assert.match(now.all, /^(?:HTTP\/1\.1 100 Continue\r\n\r\n){2}HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
-    assert.match(old.all, /^HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
     // Nobody is asked who has not closed anything.
-    assert.match((await server.ask(`GET / ${HEAD}\r\n`)).all, /^HTTP\/1\.1 200/);
+    const [old, whole] = [server.ask("GET / HTTP/1.0\r\n\r\n", true), server.ask(`GET / ${HEAD}\r\n`)];
+    const socket = open(t, server.port);
+    let now = "";
+    const ended = new Promise((resolve) => socket.on("data", (piece) => (now += piece)).on("end", resolve));
+    socket.end(`GET / ${HEAD}\r\n`);
+    // Every client of HTTP/1.1 has to skip the first ones. That is how paihuo sees that it is there.
+    const looks = "HTTP/1.1 100 Continue\r\n\r\n".repeat(2);
+    await until("paihuo has looked for it twice", () => now.length >= looks.length);
+    await new Promise((resolve) => setTimeout(resolve, 200)); // There is no third time.
+    answer();
+    await ended;
+    assert.ok(now.startsWith(looks));
+    for (const all of [now.slice(looks.length), (await old).all, (await whole).all]) assert.match(all, /^HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
   });
 
   test("comes whole to one that reads it slowly after its last word", async (t) => {
@@ -466,12 +473,16 @@ describe("a client that is silent", () => {
   test("nor does one keep an answer that it does not read", async (t) => {
     const text = "x".repeat(30_000_000);
     const unread = async (handler: Handler): Promise<void> => {
-      const server = await serve(t, handler, { silentMs: 300, aliveMs: 20 });
+      let isOver = false;
+      const server = await serve(t, (request) => {
+        void (request as Exchange).over.then(() => (isOver = true));
+        return handler(request);
+      }, { silentMs: 1000, aliveMs: 20 });
       const socket = open(t, server.port);
       socket.pause();
       socket.write(`GET / ${HEAD}\r\n`);
       await until("the answer has begun", () => server.said.length > 0);
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await until("the server has given up", () => isOver);
       let size = 0;
       await new Promise<void>((resolve) => {
         socket.on("data", (piece) => (size += piece.length)).resume();
@@ -635,26 +646,51 @@ describe("what is no request of ours", () => {
 
 describe("the end", () => {
   test("comes after the answers under way, and nobody new gets in", async (t) => {
+    let count = 0;
+    const { promise: isTime, resolve: answer } = Promise.withResolvers<void>();
     const slow: Handler = async (request) => {
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      count += 1;
+      await isTime;
       return reply(200, { size: (await request.body())?.length ?? null });
     };
-    const server = await serve(t, slow);
+    const server = await serve(t, slow, { endMs: 20_000 });
     const others = [open(t, server.port), open(t, server.port)];
     const closed = others.map((socket) => new Promise((resolve) => socket.on("end", resolve).resume()));
     others[1]?.write("GET / HT");
     const post = `POST /b ${HEAD}Content-Length: 2\r\n\r\n{}`;
     const under = [server.ask(`GET /a ${HEAD}\r\n`), server.ask(post)];
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const began = performance.now();
-    await server.end();
-    const took = performance.now() - began;
-    assert.ok(took > 200 && took < 2000, `${took}`);
-    const answers = (await Promise.all(under)).map(({ status, body }) => `${status} ${body}`);
-    assert.deepEqual(answers, ['200 {"size": 0}', '200 {"size": 2}']);
+    await until("both are there", () => count === 2);
+    let hasEnded = false;
+    const end = server.end().then(() => (hasEnded = true));
     await Promise.all(closed);
     await assert.rejects(server.ask(`GET / ${HEAD}\r\n`), { code: "ECONNREFUSED" });
+    assert.equal(hasEnded, false);
+    const began = performance.now();
+    answer();
+    const answers = (await Promise.all(under)).map(({ status, body }) => `${status} ${body}`);
+    assert.deepEqual(answers, ['200 {"size": 0}', '200 {"size": 2}']);
+    await end;
+    assert.ok(performance.now() - began < 10_000); // It waits for nothing else.
     await server.end(); // Once more does nothing.
+  });
+
+  test("comes after an answer that is still on its way", async (t) => {
+    const text = `"${"x".repeat(20_000_000)}"`; // More than the system takes at once.
+    const server = await serve(t, async () => ({ status: 200, headers: {}, text }), { endMs: 20_000 });
+    const socket = open(t, server.port);
+    let size = 0;
+    const isOver = new Promise((resolve) => socket.on("close", resolve));
+    const hasBegun = new Promise<void>((resolve) => socket.on("data", (piece: Buffer) => {
+      size += piece.length;
+      if (size === piece.length) resolve(void socket.pause());
+    }));
+    socket.on("end", () => socket.end()).write(`GET / ${HEAD}\r\n`);
+    await hasBegun;
+    const end = server.end();
+    await until("nobody new gets in", () => server.ask(`GET / ${HEAD}\r\n`).then(() => false, () => true));
+    socket.resume();
+    await Promise.all([isOver, end]);
+    assert.ok(size > text.length, `${size} of ${text.length}`); // With its head.
   });
 
   test("does not wait for a client that has its answer", async (t) => {

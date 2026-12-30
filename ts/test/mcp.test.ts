@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { Core, IslandQuestion } from "../src/core/core.ts";
+import { wordsFor } from "../src/core/island-words.ts";
 import { MCP_TOOLS } from "../src/ingress/mcp-tools.ts";
 import type { Reply } from "../src/ingress/reply.ts";
 import { writeJson } from "../src/os/json.ts";
@@ -250,7 +251,6 @@ describe("a tool", () => {
   });
 
   test("lists our own sessions also if Vibe Island has failed", async () => {
-    // As it will be when there is a bridge to it.
     const failed = { exit_code: 3, stdout: '{"sessions": [1]}', stderr: "no", island: "error" };
     const answer = async () => ({ status: 200, body: failed });
     const handler = routesOf({ sessions: answer, island: answer } as unknown as Core);
@@ -344,13 +344,10 @@ describe("a tool", () => {
     const { core, seen } = spy();
     const handler = routesOf(core);
     const send = (name: string, args: string): Promise<Reply> => handler(request("POST", "/mcp", { body: call(name, args) }));
-    /** The words for the command of Vibe Island, as its step will make them. */
-    const wordsFor = (question: IslandQuestion): (string | number)[] => {
-      if (question.what === "earlier") return ["earlier", "--limit", String(Math.min(question.limit ?? 20, 50))];
-      if (question.what === "inbox") return ["inbox", ...(question.limit === null ? [] : ["--limit", question.limit])];
-      if (question.what === "tasks") return ["tasks", ...(question.pending ? ["--pending"] : [])];
-      const seconds = question.what === "find" ? Math.min(question.timeout ?? 30, 600) : 0;
-      return ["find", question.what === "find" ? question.q : "", "--timeout", String(seconds), Math.max(60, seconds + 5)];
+    /** The words for the command of Vibe Island, and its time limit if that is not always the same. */
+    const askedBy = (question: IslandQuestion): (string | number)[] => {
+      const { words, seconds } = wordsFor(question);
+      return question.what === "find" ? [...words, seconds] : [...words];
     };
     for (const { tool, field, json, asked, error } of httpVectors.values) {
       seen.length = 0;
@@ -358,7 +355,7 @@ describe("a tool", () => {
       const what = `${tool} ${json}`;
       assert.deepEqual([isError, text], error === null ? [false, "{}"] : [true, writeJson({ error })], what);
       const [question] = seen.map(([, , [first]]) => first as IslandQuestion);
-      assert.deepEqual(question === undefined ? null : wordsFor(question), asked, what);
+      assert.deepEqual(question === undefined ? null : askedBy(question), asked, what);
     }
     seen.length = 0;
     for (const { json, error } of httpVectors.wait_tools) {

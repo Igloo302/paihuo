@@ -2,13 +2,14 @@
 
 import { spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
-import { PYTHON, until } from "./help.ts";
+import { folder as newFolder, until } from "./help.ts";
+import { fork } from "./quick.ts";
 
 interface Setting<T> {
   readonly value: string | null;
@@ -178,7 +179,6 @@ function isOurs(path: string): boolean {
 }
 
 export interface Program {
-  readonly pid: number;
   /** Everything on stdout and stderr so far. */
   said(): string;
   /** The same of stderr only. */
@@ -191,6 +191,7 @@ export interface Program {
 }
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
+const PS_PRELOAD = join(import.meta.dirname, "ps-preload.ts");
 export const ROOT = join(import.meta.dirname, "../..");
 const LISTENS = /^paihuo listening on http:\/\/127\.0\.0\.1:(\d+)$/m;
 
@@ -203,19 +204,27 @@ export interface Start {
   readonly old?: boolean;
   /** What starts the new version, if it is not src/main.ts. */
   readonly command?: readonly string[];
+  /** A program in the place of /bin/ps. It has to be there if there is a stand-in for Vibe Island that may fail. */
+  readonly ps?: string;
 }
 
-/** Starts paihuo in a process of its own, for a user who has nothing. The test ends it. */
-export function run(t: TestContext, { folder, env = {}, args = [], old = false, command = [process.execPath, MAIN] }: Start): Program {
-  if (old) copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
-  // Nothing of the user's own paihuo. The bridges would look for apps and browsers, and some
-  // versions of Node say on stderr that they can run TypeScript.
+/**
+ * The variables of a user who has nothing, and these. Nothing of the user's own paihuo: the bridges would look for
+ * apps and browsers, and some versions of Node say on stderr that they can run TypeScript.
+ */
+export function variables(env: Readonly<Record<string, string>> = {}): Record<string, string> {
   const none = { HOME: "/nonexistent/home", PAIHUO_EXPERIMENTAL: "0", NODE_NO_WARNINGS: "1" };
+  return { PATH: process.env["PATH"] ?? "", ...none, ...env };
+}
+
+/** Starts paihuo in a process of its own, for such a user. The test ends it. */
+export function run(t: TestContext, { folder, env = {}, args = [], old = false, ps, command = [process.execPath, ...(ps === undefined ? [] : ["--import", PS_PRELOAD]), MAIN] }: Start): Program {
+  if (old) return runOld(t, { folder, args, env: variables({ ...(ps === undefined ? {} : { TEST_PS: ps }), ...env }), script: ps === undefined ? "paihuo.py" : "with-ps.py" });
   // With it a start of this version takes a quarter of the processor time.
-  const cache = old ? undefined : process.env["NODE_COMPILE_CACHE"];
+  const cache = process.env["NODE_COMPILE_CACHE"];
   const quick = cache === undefined ? {} : { NODE_COMPILE_CACHE: cache };
-  const all = { PATH: process.env["PATH"] ?? "", ...none, ...quick, ...env };
-  const [name = "", ...words] = [...(old ? [PYTHON, join(folder, "paihuo.py")] : command), ...args];
+  const [name = "", ...words] = [...command, ...args];
+  const all = variables({ ...quick, ...(ps === undefined ? {} : { TEST_PS: ps }), ...env });
   const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
   let [said, complaints] = ["", ""];
   for (const stream of [child.stdout, child.stderr]) {
@@ -233,7 +242,31 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false, 
     await over;
   });
   const deafen = (): void => [child.stdout, child.stderr].forEach((stream) => stream.destroy());
-  return { pid: child.pid ?? 0, said: () => said, complained: () => complaints, deafen, kill: (signal) => void child.kill(signal), over };
+  return { said: () => said, complained: () => complaints, deafen, kill: (signal) => void child.kill(signal), over };
+}
+
+/** What starts paihuo.py with the program in TEST_PS in the place of /bin/ps. */
+const WITH_PS = "import os\nimport paihuo\npaihuo.PS = os.environ['TEST_PS']\npaihuo.main()\n";
+
+/** paihuo.py, which says its words into files. */
+function runOld(t: TestContext, { folder, args, env, script }: Required<Pick<Start, "folder" | "args" | "env">> & { readonly script: string }): Program {
+  copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
+  if (script !== "paihuo.py") writeFileSync(join(folder, script), WITH_PS);
+  const place = newFolder(t);
+  const [out, err] = [join(place, "out"), join(place, "err")];
+  const { pid, over } = fork({ args: [join(folder, script), ...args], cwd: folder, env, out, err });
+  const read = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "");
+  let isOver = false;
+  void over.then(() => (isOver = true));
+  const kill = (signal: NodeJS.Signals): void => {
+    // If it has ended in the meantime, somebody else may have its number.
+    void pid.then((number) => isOver || process.kill(number, signal)).catch(() => undefined);
+  };
+  t.after(async () => {
+    kill("SIGKILL");
+    await over;
+  });
+  return { said: () => read(out) + read(err), complained: () => read(err), deafen: () => undefined, kill, over };
 }
 
 export interface Server extends Program {

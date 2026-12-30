@@ -29,11 +29,12 @@ PLACES = [
 ]
 HOSTS = [
     "localhost", "LOCALHOST", "127.0.0.1", "127.8.9.1", "127.0.0.1.example.com", "127.1", "127.0.0.01", "0.0.0.0", "10.0.0.1", "128.0.0.1", "box", "x.localhost",
-    "[::1]", "[0:0:0:0:0:0:0:1]", "[::2]", "[::]", "[fe80::1]",
+    "[::1]", "[0:0:0:0:0:0:0:1]", "[::2]", "[::]", "[fe80::1]", "[::1%25lo0]", "[::2%25lo0]", "localhost%lo0", "localhost%25.example.com", "127.0.0.1%lo0", "127.0.0.1%.example.com",
 ]
 # What an interface in a card may have for an address. Left out is what depends on the version of Python.
 ADDRESSES = [
     "", "/", "/rpc", "rpc", "rpc/", "./rpc", "../rpc", "../../../rpc", "..", ".", "a/./b/../c", "/a/../b", "/a/./b/", "/a/..", "/..", "a//b", "/a//b", "//box2",
+    "../../../../rpc", "../../../../../../a/b?c", "../../../..", "../../../..//a", "/../rpc", "/../../a/../b/", "/../..", "/..//a",
     "//box2/", "//box2/rpc?x=1", "///rpc", "?a=b", "?a=b?c", "/rpc?a/b", "#f", "/rpc#f", "/rpc#?a", "/rpc?a#f", "http://box2", "http://box2/rpc/../a", "http://box2?x",
     "http://box2:99999/x", "http://a:b@box2/x", "https://box2/rpc", "https:/rpc/../a", "https:rpc", "HTTP:/rpc", "http:rpc", "http:", "https:", "grpc://box2/a", "mailto:x",
     "x:/a", "a/b:c", "/rpc;v=1", "rpc;v=1", ";v=1", "/a;b/c", "/a b", "/a\u6d3e", "/a\tb", "/a\r\nb", "\nhttp://box2/a", "http://[::1]/a", "http://[::1", "http://::1]/a", "//[",

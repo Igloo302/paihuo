@@ -1,6 +1,7 @@
 /** Which agent gets a task or a message: how its name begins says so. */
 
 import type { JsonObject, JsonValue } from "../os/json.ts";
+import { isYes } from "../os/loose.ts";
 import type { Queue } from "../os/queue.ts";
 import type { A2a } from "./a2a.ts";
 import type { Acp } from "./acp.ts";
@@ -35,7 +36,7 @@ export interface StartQuestion {
 export interface SendQuestion {
   readonly sid: string;
   readonly text: string;
-  /** `steer`, `model` and `effort` as they came, if they are there. */
+  /** `steer`, `model` and `effort` as they came, if they are there. A node gets all of them, and Vibe Island hears of `steer`. */
   readonly more?: JsonObject;
 }
 
@@ -58,12 +59,8 @@ export interface TaskParts {
  * without places calls `joined` as soon as it no longer matters who comes first. `hop` says that
  * another paihuo has sent the task.
  */
-export async function startTask(
-  { nodes, plugins, acp, cli, a2a, far, island }: TaskParts,
-  question: StartQuestion,
-  line: Line | null = null,
-  hop = false,
-): Promise<Answer> {
+export async function startTask(parts: TaskParts, question: StartQuestion, line: Line | null = null, hop = false): Promise<Answer> {
+  const { nodes, plugins, acp, cli, a2a, far, island } = parts;
   const { target, run, folder } = question;
   const text = question.report ? withReport(question.text) : question.text;
   const colon = Math.max(0, target.indexOf(":"));
@@ -83,7 +80,8 @@ export async function startTask(
   const route = await nodes.route(target);
   if (route !== null) return hop ? SECOND_HOP : far.start(route, { target, run, fields: fieldsOf(question) }, line);
   if (kind !== "" && (await plugins.find(kind)) !== undefined) return acp.start({ ...question, kind, name, text }, line);
-  return island.act("/start");
+  line?.joined(); // It has places enough.
+  return island.start(parts, { ...question, text });
 }
 
 /** What a node hears of a task of a batch. A single one goes there as it came. */
@@ -92,9 +90,9 @@ function fieldsOf({ text, report, folder, model, effort }: StartQuestion): JsonO
   return new Map<string, JsonValue>(fields.filter(([, value]) => value !== null && value !== false));
 }
 
-export async function sendText({ store, acp, cli, a2a, island }: TaskParts, sid: string, text: string): Promise<Answer> {
+export async function sendText({ store, acp, cli, a2a, island }: TaskParts, { sid, text, more }: SendQuestion): Promise<Answer> {
   const found = sessionOf(store, sid);
-  if (found === null) return sidProblem(store, sid) ?? island.act("/send");
+  if (found === null) return sidProblem(store, sid) ?? island.send(sid, text, isYes(more?.get("steer")));
   if (found.kind === "acp") return acp.send(found.sid, text);
   if (found.kind === "a2a") return a2a.send(found.sid, text);
   return found.kind === "cli" ? cli.send(found.sid, text) : laterAnswer(`/send for ${found.kind}: sessions`);
@@ -104,7 +102,7 @@ export async function stopSession({ store, acp, cli, a2a, island }: TaskParts, s
   const problem = sidProblem(store, sid);
   if (problem !== null) return problem;
   const found = sessionOf(store, sid);
-  if (found === null) return island.act("/stop");
+  if (found === null) return island.tell(["stop", sid]);
   if (found.kind === "acp") return acp.stop(found.sid);
   if (found.kind === "a2a") return a2a.stop(found.sid);
   return found.kind === "cli" ? cli.stop(found.sid) : laterAnswer(`/stop for ${found.kind}: sessions`);

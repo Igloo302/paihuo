@@ -33,6 +33,9 @@ export function refusal(status: number, error: string): Answer {
   return { status, body: { error } };
 }
 
+/** For whoever comes too late, or waits for something that nobody will tell any more. */
+export const STOPPING = refusal(503, "paihuo is stopping");
+
 /** Tells which fields of a task are of no use to its target, if it has the task. */
 export function withIgnored<T extends string>(answer: Answer, task: Readonly<Record<T, string | null>>, unused: readonly T[]): Answer {
   const ignored = unused.filter((name) => task[name] !== null);

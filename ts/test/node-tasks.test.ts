@@ -8,14 +8,15 @@ import type { Answer, Caller } from "../src/core/answer.ts";
 import { Batches, startBatch, waitForBatch } from "../src/core/batches.ts";
 import type { BatchQuestion } from "../src/core/batches.ts";
 import { Island } from "../src/core/island.ts";
-import { failed } from "../src/core/node-answers.ts";
+import { Messages } from "../src/core/messages.ts";
+import { failed, isRefused } from "../src/core/node-answers.ts";
 import type { Told } from "../src/core/node-answers.ts";
-import { Messages } from "../src/core/node-messages.ts";
 import type { StartQuestion } from "../src/core/tasks.ts";
 import { HandClock } from "../src/os/clock.ts";
 import { Float, writeJson } from "../src/os/json.ts";
 import { Raw } from "./a2a-help.ts";
 import { until, usedMemory } from "./help.ts";
+import { HandCommand } from "./island-help.ts";
 import { Box, farRunner, me, said } from "./node-help.ts";
 import type { FarOptions } from "./node-help.ts";
 
@@ -32,7 +33,7 @@ async function begun(t: TestContext, options: FarOptions = {}) {
   const none = (): never => assert.fail("a task has gone elsewhere");
   // Only nodes get tasks here.
   const others = { acp: none, cli: none, a2a: none, plugins: { find: async () => undefined }, queue: parts.queue } as unknown as Pick<Parameters<typeof startBatch>[0], "acp" | "cli" | "a2a" | "plugins" | "queue">;
-  const all = { ...others, store, far, nodes, batches, clock: parts.clock, say: parts.say, ending: parts.ending, island: new Island("/nonexistent") };
+  const all = { ...others, store, far, nodes, batches, clock: parts.clock, say: parts.say, ending: parts.ending, island: new Island(new HandCommand(), parts.clock) };
   t.after(() => batches.end("test over"));
   const batch = (tasks: readonly Task[], more: Partial<BatchQuestion> = {}, caller: Caller = me): Promise<Answer> => {
     return startBatch(all, caller, { run: "r", most: 4, timeout: 60, tasks: tasks.map(({ limit = null, ...task }, n) => ({ id: `t${n + 1}`, limit, task: { ...TASK, ...task } })), ...more });
@@ -51,6 +52,19 @@ function rowsOf({ status, body }: Answer): Row[] {
 const told = (answer: Answer): unknown[] => rowsOf(answer).map(({ status, sid, result }) => [status, sid, result]);
 
 describe("a batch with tasks for nodes", () => {
+  // It comes first, so that nothing of the other tests goes meanwhile and hides what stays here.
+  test("the rows do not keep the long answers in memory that they were cut out of", async (t) => {
+    const { box, batch } = await begun(t);
+    let count = 0;
+    const words = (): string => `${(count += 1)} ${"ab ".repeat(500_000)}`;
+    box.script("/show", async () => ({ exit_code: 0, found: true, result: words() }));
+    box.script("/start", null, null, async () => said(500, { error: "x", stderr: words() }));
+    const before = usedMemory();
+    const rows = rowsOf(await batch(Array(10).fill({}), { most: 2 }));
+    assert.deepEqual(rows.map(({ status }) => status), [...Array<string>(2).fill("ok"), ...Array<string>(8).fill("failed")]);
+    await until("less than 3 of 15 MB are left", () => usedMemory() - before < 3_000_000);
+  });
+
   test("gives each its own row, and the node hears only of the task", async (t) => {
     const { box, batch, store, config } = await begun(t);
     const off = { url: "http://127.0.0.1:1", token_file: "none" };
@@ -91,18 +105,6 @@ describe("a batch with tasks for nodes", () => {
     const rows = rowsOf(await batch([{}, {}, {}, {}, {}], { most: 1 }));
     assert.deepEqual(rows.map(({ error }) => error), ["{'sid': ['x', 1.5, None]}", "['a b', True]", "failed", "x", "{'a': 1}"]);
     assert.deepEqual(rows.map(({ stderr }) => stderr), [undefined, "{'b': 0}", undefined, "s".repeat(6000), "w".repeat(6000)]);
-  });
-
-  test("the rows do not keep the long answers in memory that they were cut out of", async (t) => {
-    const { box, batch } = await begun(t);
-    let count = 0;
-    const words = (): string => `${(count += 1)} ${"ab ".repeat(500_000)}`;
-    box.script("/show", async () => ({ exit_code: 0, found: true, result: words() }));
-    box.script("/start", ...Array<null>(4).fill(null), async () => said(500, { error: "x", stderr: words() }));
-    const before = usedMemory();
-    const rows = rowsOf(await batch(Array(8).fill({}), { most: 2 }));
-    assert.deepEqual(rows.map(({ status }) => status), [...Array<string>(4).fill("ok"), ...Array<string>(4).fill("failed")]);
-    await until("less than 6 of 12 MB are left", () => usedMemory() - before < 6_000_000);
   });
 
   test("goes out as a whole at once, however long the node takes for an answer", async (t) => {
@@ -221,29 +223,46 @@ describe("a batch with tasks for nodes", () => {
   });
 
   test("and not either if that has gone out while the batch still asks for it", async (t) => {
-    const { box, batch, far } = await begun(t);
-    box.script("/show", async () => (await far.post(me, "/send", "box/cli-stub-1", new Map([["text", "more"]])), new Raw()), null);
-    const [row] = rowsOf(await batch([{}]));
-    assert.deepEqual([row?.["status"], row?.["result"], box.asked("/show").length], ["failed", "", 1]);
-    assert.match(String(row?.["error"]), /\(another message has gone into the session\)$/);
+    // Whatever the node says then may be said of the later turn. Only a message that it refuses has begun none.
+    for (const [run, reply] of [["lost", new Raw()], ["none", { exit_code: 0, found: false, result: "" }], ["found", null], ["refused", null]] as const) {
+      const { box, batch, far } = await begun(t);
+      box.script("/send", run === "refused" ? said(409, { error: "session is working" }) : null);
+      box.script("/show", async () => (await far.post(me, "/send", "box/cli-stub-1", new Map([["text", "more"]])), reply), null);
+      const [row] = rowsOf(await batch([{}], { run }));
+      const isThere = run === "refused";
+      assert.deepEqual([row?.["status"], row?.["result"], box.asked("/show").length], [isThere ? "ok" : "failed", isThere ? "fine" : "", 1], run);
+      assert.match(String(row?.["error"]), isThere ? /^undefined$/ : /\(another message has gone into the session\)$/, run);
+    }
   });
 
   test("a message counts from the moment it goes out, unless the node has surely not taken it", async () => {
     const node = { name: "box", url: "http://127.0.0.1:9", tokenEnv: null, tokenFile: "x", allowHttp: false };
-    const [messages, route] = [new Messages(), { node, name: "cli-1" }];
+    const [messages, sid] = [new Messages(), "box/cli-1"];
     const answer = (status: number): Told => ({ status, said: new Map(), isFromNode: true, again: false });
-    const [isLater, one, two] = [messages.since(route), Promise.withResolvers<Told>(), Promise.withResolvers<Told>()];
-    const sent = [one, two].map(({ promise }) => messages.sent(route, () => promise));
-    assert.deepEqual([isLater(), messages.since({ node, name: "cli-2" })()], [true, false]);
+    const [isLater, one, two] = [messages.since(sid), Promise.withResolvers<Told>(), Promise.withResolvers<Told>()];
+    const sent = [one, two].map(({ promise }) => messages.sent(sid, () => promise, isRefused));
+    assert.deepEqual([isLater(), messages.since("box/cli-2")()], [true, false]);
     // The refusal of the first one comes last, and says nothing about the second one.
     two.resolve(answer(200));
     await sent[1];
     one.resolve(answer(409));
     await sent[0];
-    assert.deepEqual([isLater(), messages.since(route)()], [true, false]);
-    const isEven = messages.since(route);
-    await messages.sent(route, async () => failed(node, 502, "node unreachable", "", true));
+    assert.deepEqual([isLater(), messages.since(sid)()], [true, false]);
+    const isEven = messages.since(sid);
+    await messages.sent(sid, async () => failed(node, 502, "node unreachable", "", true), isRefused);
     assert.equal(isEven(), false);
+    // Of two that are on their way together, both are refused, in either order.
+    for (const order of [[0, 1], [1, 0]]) {
+      const isOn = messages.since(sid);
+      const answers = order.map(() => Promise.withResolvers<Told>());
+      const both = answers.map(({ promise }) => messages.sent(sid, () => promise, isRefused));
+      for (const n of order) {
+        assert.equal(isOn(), true);
+        answers[n]?.resolve(answer(409));
+        await both[n];
+      }
+      assert.equal(isOn(), false, String(order));
+    }
   });
 
   test("does not wait for them when paihuo ends", async (t) => {

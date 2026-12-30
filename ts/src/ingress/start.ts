@@ -4,10 +4,11 @@ import { SIDS_MAX, WAIT_MAX_SEC } from "../core/core.ts";
 import type { Answer, BatchQuestion, Caller, Core, StartQuestion } from "../core/core.ts";
 import { Float, isJsonList, isJsonObject } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
+import { isYes } from "../os/loose.ts";
 import { countCharacters, strip } from "../os/text.ts";
 import { givenIn, wordsIn } from "./questions.ts";
 import type { Fields } from "./questions.ts";
-import { WrongValue, flagIn, isYes, textOrNull, wholeNumber } from "./values.ts";
+import { WrongValue, flagIn, textOrNull, wholeNumber } from "./values.ts";
 
 const MOST = 4;
 const MOST_MAX = 16;

@@ -102,6 +102,14 @@ describe("a run", () => {
     );
   });
 
+  test("gets one that begins elsewhere, also if its name has come before", async (t) => {
+    const { store, disk } = await handStore(t);
+    for (const run of ["one", "two", "two"]) store.change("isl-1", "elsewhere", { target: "claude", run });
+    await disk.end();
+    assert.deepEqual([store.run("one"), store.run("two"), store.get("isl-1")?.get("run")], [["isl-1"], ["isl-1"], "two"]);
+    assert.deepEqual([store.isRunning("isl-1"), store.turnOf("isl-1")], [false, 0]);
+  });
+
   test("loses those that are removed, and goes with the last one", async (t) => {
     const item = (sid: string) => ({ sid, at: "now" });
     const runs = { r: [item("a"), item("b"), "a", ["a"], null], alone: ["a"], empty: [], text: "a", two: [item("b")] };

@@ -51,30 +51,6 @@ test("tasks, and all that can become of them", async (t) => {
   await pair.end();
 });
 
-test("requests that start nothing", async (t) => {
-  const pair = new Pair(t, DIFFERENT);
-  await pair.begin();
-  await pair.start("done", "cli:echo");
-  await pair.over("done");
-  await pair.start("talk", "cli:talks");
-  await pair.over("talk");
-  const post = (path: string, body: string | object): Promise<number> => pair.ask("POST", path, body);
-  for (const { json, error } of [...cliVectors.starts, ...cliVectors.batches]) if (error !== null) await post("/start", json);
-  for (const { json, error } of cliVectors.sends) if (error !== null) await post("/send", json);
-  const targets = ["cli:nope", "cli:", "cli", "cli: echo", "CLI:echo", "cli:bad", "acp:nope", "a2a:nope", "grokbot:x", "gemini:x", "gemini:web"];
-  for (const target of [...targets, "claude", "box/cli:x", "x:y", ":", "派活"]) await post("/start", { target, text: "x", run: "r" });
-  const folders = ["relative", "/", "/nope", "~", "~/x", `${pair.project}/nope`, `${pair.project}\0`, "x".repeat(5000)];
-  for (const folder of folders) await post("/start", { target: "cli:echo", text: "x", folder });
-  assert.deepEqual([...pair.seen].toSorted(), Object.keys(DIFFERENT).toSorted());
-  const sids = ["cli-nope", "cli-", "acp-nope", "nope", "box/cli-1", "$done", " $talk ", "cli", "x".repeat(5000)];
-  for (const path of ["/stop", "/archive", "/send"]) {
-    for (const sid of sids) await post(path, { sid, text: "x", steer: true });
-    for (const body of ["", "[]", '{"sid": " "}', '{"sid": 5, "text": 5}']) await post(path, body);
-  }
-  await pair.compareFiles();
-  await pair.end();
-});
-
 test("conversations go on, end, and go on after a restart, also under the other version", async (t) => {
   const pair = new Pair(t, {});
   await pair.begin();
@@ -112,9 +88,28 @@ test("conversations go on, end, and go on after a restart, also under the other 
   await pair.end();
 });
 
-test("stops, places and the end", async (t) => {
-  const pair = new Pair(t, {});
+test("requests that start nothing, stops, places and the end", async (t) => {
+  const pair = new Pair(t, DIFFERENT);
   await pair.begin();
+  await pair.start("done", "cli:echo");
+  await pair.over("done");
+  await pair.start("talk", "cli:talks");
+  await pair.over("talk");
+  const post = (path: string, body: string | object): Promise<number> => pair.ask("POST", path, body);
+  for (const { json, error } of [...cliVectors.starts, ...cliVectors.batches]) if (error !== null) await post("/start", json);
+  for (const { json, error } of cliVectors.sends) if (error !== null) await post("/send", json);
+  const targets = ["cli:nope", "cli:", "cli", "cli: echo", "CLI:echo", "cli:bad", "acp:nope", "a2a:nope", "grokbot:x", "gemini:x", "gemini:web"];
+  for (const target of [...targets, "claude", "box/cli:x", "x:y", ":", "派活"]) await post("/start", { target, text: "x", run: "r" });
+  const folders = ["relative", "/", "/nope", "~", "~/x", `${pair.project}/nope`, `${pair.project}\0`, "x".repeat(5000)];
+  for (const folder of folders) await post("/start", { target: "cli:echo", text: "x", folder });
+  assert.deepEqual([...pair.seen].toSorted(), Object.keys(DIFFERENT).toSorted());
+  const sids = ["cli-nope", "cli-", "acp-nope", "nope", "box/cli-1", "$done", " $talk ", "cli", "x".repeat(5000)];
+  for (const path of ["/stop", "/archive", "/send"]) {
+    for (const sid of sids) await post(path, { sid, text: "x", steer: true });
+    for (const body of ["", "[]", '{"sid": " "}', '{"sid": 5, "text": 5}']) await post(path, body);
+  }
+  await pair.compareFiles();
+
   const names = ["one", "two", "three", "four"];
   for (const name of names) await pair.start(name, name === "four" ? "cli:stubborn" : "cli:hangs");
   for (const name of names) await pair.said(name);

@@ -21,7 +21,7 @@ import { contextOf, inboundText, inboundTurn, inboundTurns } from "./inbound.ts"
 import type { InboundText, InboundTurn } from "./inbound.ts";
 import type { Logs } from "./logs.ts";
 import type { Store } from "./store.ts";
-import { changesOf, onceSaved, untilOver } from "./wait.ts";
+import { changesOf, onceSaved, untilOver } from "./until-over.ts";
 
 const REASON_MAX = 300;
 const FORGOTTEN = "new session: the agent does not remember the earlier tasks";

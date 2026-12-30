@@ -1,7 +1,7 @@
 /** Two servers that get the same tasks, one of them paihuo.py, and stand-ins for all kinds of agents. */
 
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -13,6 +13,7 @@ import type { Target } from "./cli-help.ts";
 import { PYTHON, folder, until } from "./help.ts";
 import { ROOT, served } from "./http-help.ts";
 import type { Server } from "./http-help.ts";
+import { writeIsland } from "./island-help.ts";
 
 /**
  * It has an end of its own, because a test run may be killed. Some shells forget a SIGINT that comes
@@ -22,12 +23,12 @@ import type { Server } from "./http-help.ts";
 const GOES_ON = "n=0; while [ $n -lt 35 ]; do sleep 1.7; n=$((n+1)); done";
 const HANGS = `echo up; ${GOES_ON}`;
 const memory = (more: object): Target => {
-  const args = [join(ROOT, "tests/stub_cli_memory.py"), "./memory", "--rights", "read", "{session}", "{prompt}"];
+  const args = ["-S", join(ROOT, "tests/stub_cli_memory.py"), "./memory", "--rights", "read", "{session}", "{prompt}"];
   const fields = { extract: "json-field:item.text", error: "json-field:error.message", resume: ["--resume", "{id}"] };
   return { name: "ours", cmd: PYTHON, args, new: ["--new", "{id}"], ...fields, ...more };
 };
 
-/** What agents do, and what they should not do. */
+/** What agents do, and what they should not do. Those for Python start sooner with -S, and need nothing that is installed. */
 const TARGETS: readonly Target[] = [
   shell("echo", 'echo "working"; echo "answer to $1"'),
   shell("slow", 'echo "RESULT: early"; sleep 1; echo "RESULT: late"'),
@@ -57,7 +58,7 @@ const TARGETS: readonly Target[] = [
   { name: "bad", cmd: "x", args: ["{session}"], extract: "last-line", resume: ["x"] },
 ];
 
-export const python = (stub: string, ...args: string[]) => ({ cmd: PYTHON, args: [join(ROOT, `tests/${stub}.py`), ...args], permission: "work" });
+export const python = (stub: string, ...args: string[]) => ({ cmd: PYTHON, args: ["-S", join(ROOT, `tests/${stub}.py`), ...args], permission: "work" });
 const AGENTS = (
   "ok long wide emoji lone first-only slow-second tool-between message-ids same-message update-inside-text quiet-tool refusal " +
   "permission big-permission v2 auth rpc-error wrapped-error result-then-error bad-text-error crash-in-turn exit-on-cancel exit-after " +
@@ -81,7 +82,7 @@ const ACP_TARGETS: readonly object[] = [
 const TURNS = ["plain", "garbage", "ask", "where", "mute", "refusal", "files", "limit", "die", "odd", "hang", "env", "leave"];
 type Manifest = { readonly name: string; readonly [field: string]: unknown };
 export const stubPlugin = (name: string, start = "", more: object = {}): Manifest => {
-  const args = [join(ROOT, "tests/stub_plugin.py"), "./heard.txt", start];
+  const args = ["-S", join(ROOT, "tests/stub_plugin.py"), "./heard.txt", start];
   return { api: 1, name, version: "0.1.0", cmd: PYTHON, args, targets: TURNS, ...more };
 };
 const PLUGINS: readonly Manifest[] = [
@@ -149,6 +150,12 @@ class Plain {
   }
 }
 
+/** All that has been asked of the stand-in for Vibe Island in this place. */
+function linesOf(place: string): string[] {
+  const path = join(place, "home/.vibe-island/bin/asked");
+  return existsSync(path) ? readFileSync(path, "utf8").trimEnd().split("\n") : [];
+}
+
 interface Side {
   readonly server: Server;
   readonly place: string;
@@ -163,6 +170,7 @@ export class Pair {
   readonly project: string;
   readonly #sides: Side[] = [];
   readonly #known: Readonly<Record<string, string>>;
+  #hasIsland = false;
   /** The names in `known` that have shown up. */
   readonly seen = new Set<string>();
 
@@ -199,6 +207,54 @@ export class Pair {
     }
   }
 
+  /**
+   * Gives the user of both a stand-in for Vibe Island, a script of the shell. "$here" is its folder,
+   * and "$1" the first word that it is asked. In the file `asked` there it writes down all of them.
+   * `programs` are the paths of those that run.
+   */
+  island(script: string, programs = ""): void {
+    this.#hasIsland = true;
+    for (const place of this.#places) {
+      writeIsland(join(place, "home"), 'echo "$*" >> "$here/asked"; . "$here/does"');
+      this.#put(place, "does", script);
+    }
+    this.run(programs);
+  }
+
+  /** From now on these programs run. */
+  run(programs: string): void {
+    for (const place of this.#places) writeFileSync(join(place, "ps"), `#!/bin/sh\nprintf '${programs}'\n`, { mode: 0o755 });
+  }
+
+  /** Vibe Island is not there any more. */
+  sink(): void {
+    for (const place of this.#places) rmSync(join(place, "home/.vibe-island/bin/island"));
+  }
+
+  /** Puts a file next to that script in both folders, at once: it may be reading it just now. */
+  put(name: string, text: string | object): void {
+    for (const place of this.#places) this.#put(place, name, typeof text === "string" ? text : JSON.stringify(text));
+  }
+
+  #put(place: string, name: string, text: string): void {
+    const path = join(place, "home/.vibe-island/bin", name);
+    writeFileSync(`${path}.new`, text);
+    renameSync(`${path}.new`, path);
+  }
+
+  /** What both have asked Vibe Island, without the questions of those who wait: how many there are of them depends on the time. */
+  asked(): string[] {
+    const often = /^(sessions|start --list|show \S+ --limit 50)$/;
+    const [python, here] = this.#sides.map(({ place, plain }) => linesOf(place).map((line) => plain.of(line)).filter((line) => !often.test(line)));
+    assert.deepEqual(here, python);
+    return here ?? [];
+  }
+
+  /** How often each has asked it what its sessions do. */
+  looks(): number[] {
+    return this.#sides.map(({ place }) => linesOf(place).filter((line) => line === "sessions").length);
+  }
+
   /** Gives both these agents for acp: targets, and `more` rows, in the place of the usual ones: a script of the shell starts much faster. */
   speak(speakers: Speakers, more: readonly object[] = []): void {
     for (const place of this.#places) writeSpeakers(place, speakers, more);
@@ -228,8 +284,8 @@ export class Pair {
   async begin(turned = false): Promise<void> {
     const old = this.#sides.splice(0);
     for (const [n, place] of this.#places.entries()) {
-      const env = { PAIHUO_FOLDERS: this.project, TEST_KEPT: "yes", FAR_TOKEN: TOKEN };
-      const server = await served(this.#t, { folder: place, old: (n === 0) !== turned, env });
+      const env = { PAIHUO_FOLDERS: this.project, TEST_KEPT: "yes", FAR_TOKEN: TOKEN, ...(this.#hasIsland ? { HOME: join(place, "home") } : {}) };
+      const server = await served(this.#t, { folder: place, old: (n === 0) !== turned, env, ...(this.#hasIsland ? { ps: join(place, "ps") } : {}) });
       this.#sides.push({ server, place, plain: old[n]?.plain ?? new Plain(place), sids: old[n]?.sids ?? new Map() });
     }
   }
@@ -276,6 +332,24 @@ export class Pair {
     return { url: `http://127.0.0.1:${server.port}`, keyFile: join(place, "api-key.txt") };
   }
 
+  /** Each version becomes the node of itself and of the other one, under the same names on both sides. */
+  asNodes(more: readonly object[] = []): void {
+    const rows = (self: 0 | 1, other: 0 | 1): object[] => {
+      const nodes = Object.entries({ self, other }).map(([name, n]) => ({ name, url: this.address(n).url, token_file: this.address(n).keyFile }));
+      return [...nodes, ...more];
+    };
+    this.write("nodes.json", rows(0, 1), rows(1, 0));
+    this.call("$OTHER", this.#places[1], this.#places[0]);
+  }
+
+  /** Waits until no session runs on either side. Not with /wait: there paihuo.py looks only every three seconds. */
+  async quiet(): Promise<void> {
+    await until("nothing runs any more", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100)); // Each look asks four servers for all that they have.
+      return (await this.bodies("GET", "/sessions")).every((body) => !body.includes('\\"processing\\"'));
+    }, 60_000);
+  }
+
   /** Starts a task on both; it has to begin. */
   async start(name: string, target: string, text = "hello", more: object = {}): Promise<void> {
     assert.equal(await this.ask("POST", "/start", { target, text, ...more }, name), 200, name);
@@ -295,6 +369,20 @@ export class Pair {
         const { sessions } = JSON.parse(readFileSync(join(place, "registry.json"), "utf8")) as { sessions: Record<string, object> };
         return is({ ...sessions[sids.get(name) ?? ""] });
       }, 60_000);
+    }
+  }
+
+  /**
+   * Waits until a session is over for good on both sides. paihuo.py has that on the disk a moment
+   * before it says so: until then its answers are those of the live session.
+   */
+  async gone(name: string): Promise<void> {
+    await this.until(name, ({ expired }) => expired === true);
+    for (const { server, sids } of this.#sides) {
+      await until(`${name} is gone`, async () => {
+        const { body } = await server.ask("GET", `/wait?sid=${sids.get(name) ?? ""}`);
+        return (JSON.parse(body) as { activity: string }).activity !== "waiting_for_input";
+      });
     }
   }
 

@@ -747,6 +747,8 @@ class GeminiTabTest(ServerCase):
 
         def open_tab(url):
             opened.append(url)
+            if not kwargs.get("create_new"):  # In this case it does not show up in the list, and nobody waits for ever.
+                rows.append({"type": "page", "id": "new", "url": url, "webSocketDebuggerUrl": socket_url})
             return "new"
 
         def send(_cdp, method, params=None, **_kwargs):

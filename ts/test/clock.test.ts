@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { getMaxListeners } from "node:events";
+import { getEventListeners, getMaxListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import {
-  HandClock, SystemClock, createdSeconds, endForAll, firstOf, sleep, spentSeconds, systemClock, utcStamp, within,
+  HandClock, SystemClock, createdSeconds, endForAll, firstOf, sleep, spentSeconds, systemClock, unlessEnded, utcStamp, within,
 } from "../src/os/clock.ts";
 import type { Clock } from "../src/os/clock.ts";
 import { asNumber, isJsonObject, parseJson, writeJson } from "../src/os/json.ts";
@@ -145,6 +145,25 @@ describe("a clock that is moved by hand", () => {
     const late = within(clock, 10, new Promise(() => undefined));
     await clock.advance(10);
     assert.equal(await late, undefined);
+  });
+
+  test("a signal ends a wait and a pause, also if it has come before", async () => {
+    const [clock, end, other] = [new HandClock(), new AbortController(), new AbortController()];
+    const never = new Promise<number>(() => undefined);
+    assert.equal(await unlessEnded([end.signal], Promise.resolve(5)), 5);
+    await assert.rejects(unlessEnded([end.signal], Promise.reject(new Error("no"))), /no/);
+    let paused = "no";
+    void sleep(clock, 100).then(() => (paused = "yes"));
+    await clock.advance(99);
+    assert.equal(paused, "no");
+    await clock.advance(1);
+    assert.equal(paused, "yes");
+    const waits = [unlessEnded([other.signal, end.signal], never), sleep(clock, 100, end.signal)];
+    end.abort();
+    assert.deepEqual(await Promise.all(waits), [undefined, undefined]);
+    assert.deepEqual(await Promise.all([unlessEnded([end.signal], never), sleep(clock, 100, end.signal)]), [undefined, undefined]);
+    // The signal for the end of paihuo is there for as long as paihuo.
+    assert.deepEqual([end, other].map(({ signal }) => getEventListeners(signal, "abort").length), [0, 0]);
   });
 
   test("while the computer sleeps, only the date goes on", async () => {

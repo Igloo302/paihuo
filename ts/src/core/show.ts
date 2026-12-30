@@ -1,16 +1,20 @@
 /** What a session has said, in answers that never fill the context of the one who asks. */
 
 import { isJsonList } from "../os/json.ts";
-import type { JsonValue } from "../os/json.ts";
+import type { Writable } from "../os/json.ts";
 import { resultOf, splitLines } from "../os/text.ts";
 import type { Answer } from "./answer.ts";
 import { extractOf, jsonFieldWords } from "./conclusion.ts";
 import { ANSWER_MAX, fitted } from "./fitted.ts";
 import type { Entry } from "./frozen.ts";
+import type { Island } from "./island.ts";
 import type { Logs } from "./logs.ts";
-import { detailsOf, isKind, stateOf } from "./session.ts";
+import { detailsOf, entryNow, isKind, stateOf } from "./session.ts";
+import type { Store } from "./store.ts";
+import { onceSaved } from "./until-over.ts";
 
-const LIMIT = 20;
+/** So many lines or items, if nobody says how many. */
+export const LIMIT = 20;
 
 export interface ShowQuestion {
   readonly sid: string;
@@ -22,6 +26,20 @@ export interface ShowQuestion {
   readonly extract: string;
   /** Whether MCP asks. As in paihuo.py, a wrong `extract` is named there before an unknown sid, unless that is on a node. */
   readonly isTool?: boolean;
+}
+
+export interface ShowParts {
+  readonly store: Store;
+  readonly logs: Logs;
+  readonly island: Island;
+}
+
+/** Of a session on this machine; `sid` is its full one. Without it, only Vibe Island may know what was `asked` for. */
+export async function show({ store, logs, island }: ShowParts, sid: string | null, asked: string, { limit, offset, extract }: ShowQuestion): Promise<Answer> {
+  const entry = sid === null ? undefined : entryNow(store, sid);
+  if (sid === null || entry === undefined) return extract ? island.conclusion(asked) : island.show(asked, limit, offset);
+  const isRunning = store.isRunning(sid);
+  return onceSaved(store, extract ? conclusionAnswer(sid, entry, logs, isRunning) : showAnswer(sid, entry, logs, isRunning, limit, offset));
 }
 
 /** The output of the latest turn. `offset` is how many of the newest lines to leave out. */
@@ -39,8 +57,7 @@ export async function showAnswer(
   const count = Math.min(limit ?? LIMIT, ANSWER_MAX); // More never fit, and a log may have millions.
   const items = lines.slice(Math.max(end - count, 0), end).map((text) => new Map([["text", text]]));
   const files = filesOf(entry);
-  const page = { sid, markdown, items, ...(files.length > 0 ? { files } : {}) };
-  const stdout = fitted(new Map<string, JsonValue>(Object.entries(page)));
+  const stdout = fitted(new Map<string, Writable>(Object.entries({ sid, markdown, items, ...(files.length > 0 ? { files } : {}) })));
   return { status: 200, body: { exit_code: 0, stdout, stderr: "", ...detailsOf(entry) } };
 }
 

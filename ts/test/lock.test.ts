@@ -13,14 +13,15 @@ const ROOT = join(import.meta.dirname, "../..");
 const source = (name: string): string => JSON.stringify(join(import.meta.dirname, "../src/os", name));
 
 // The real functions of paihuo.py and paihuo_cli.py, in a copy in the folder of the test.
+// Its code comes from __pycache__ next to the original: to compile the copy takes longer than all else.
 const LOAD = `
-import importlib.util, os, sys
+import importlib.machinery, importlib.util, os, sys
 sys.path.insert(0, ${JSON.stringify(ROOT)})
-sys.dont_write_bytecode = True
 def load(folder):
     spec = importlib.util.spec_from_file_location("paihuo_copy", os.path.join(folder, "paihuo.py"))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    original = importlib.machinery.SourceFileLoader("paihuo", ${JSON.stringify(join(ROOT, "paihuo.py"))})
+    exec(original.get_code("paihuo"), vars(module))
     return module
 mod = load(sys.argv[1])
 `;

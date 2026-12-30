@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { systemClock, within } from "../src/os/clock.ts";
+import { VERSION } from "../src/version.ts";
 import { Far, task } from "./a2a-help.ts";
 import { shell, writeTargets } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
@@ -95,6 +96,27 @@ describe("a start", () => {
   });
 });
 
+test("the version is said without a folder, a port or a start", async (t) => {
+  const place = folder(t);
+  const program = run(t, { folder: place, args: ["--version"], env: { PAIHUO_PORT: "none", PAIHUO_FOLDERS: "~" } });
+  assert.equal(await program.over, 0, program.said());
+  // The command `paihuo` reads this line before it takes an archive.
+  assert.equal(program.said(), `paihuo ${VERSION} (Node ${process.version}, ${process.platform}-${process.arch})\n`);
+  assert.equal(program.complained(), "");
+  assert.deepEqual(names(place), []);
+});
+
+test("in the place of a paihuo.py it takes the folder of that file, wherever it is called", async (t) => {
+  const [place, elsewhere] = [folder(t), folder(t)];
+  const server = await served(t, { folder: place, args: ["--instead-of", join(place, "paihuo.py")], env: {} });
+  assert.equal((await server.ask("GET", "/sessions")).status, 200);
+  const second = await refusal(t, { folder: elsewhere, args: ["--instead-of", join(place, "paihuo.py")] });
+  assert.equal(second, `another paihuo is already running in ${place}`);
+  assert.deepEqual([names(place), names(elsewhere)], [FILES, []]);
+  server.kill("SIGTERM");
+  assert.equal(await server.over, 0, server.said());
+});
+
 describe("a start that fails says why in one line", () => {
   test("wrong settings change nothing in the folder", async (t) => {
     const place = folder(t);
@@ -105,8 +127,12 @@ describe("a start that fails says why in one line", () => {
     ] as const) {
       assert.equal(await refusal(t, { folder: place, env }), line);
     }
-    for (const args of [["--help"], ["-x"], [""], [place, "more"], ["--check-plugins", "x"]]) {
-      assert.match(await refusal(t, { folder: place, args }, 2), /^usage: node main\.ts \[folder\], or node main\.ts --check-plugin <folder> /);
+    const wrong = [["--help"], ["-x"], [""], [place, "more"], ["--check-plugins", "x"], ["--version", place]];
+    const python = join(place, "paihuo.py");
+    const inPlace = [["--instead-of"], ["--instead-of", place], ["--instead-of", python, "more"], [`--instead-of=${python}`]];
+    for (const args of [...wrong, ...inPlace]) {
+      const line = await refusal(t, { folder: place, args }, 2);
+      assert.match(line, /^usage: node main\.ts \[folder\], or node main\.ts --check-plugin <folder> .*, or node main\.ts --version$/, args.join(" "));
     }
     assert.deepEqual(names(place), []);
   });

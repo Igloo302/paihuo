@@ -2,7 +2,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -75,11 +75,18 @@ export function like(expected: Short, text: string | null): Short {
 /** A folder that is gone after the test, however it ends. */
 export function folder(t: TestContext): string {
   const path = realpathSync(mkdtempSync(join(tmpdir(), "paihuo-ts-")));
-  t.after(() => {
-    spawnSync("chmod", ["-R", "u+rwx", path]); // Some tests take away their own rights.
-    spawnSync("rm", ["-rf", path]); // Not rmSync(): it cannot do it if a path is too long.
-  });
+  t.after(() => remove(path));
   return path;
+}
+
+function remove(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    // Some tests take away their own rights, or have a path that is too long. Two programs for each folder take a while.
+    spawnSync("chmod", ["-R", "u+rwx", path]);
+    spawnSync("rm", ["-rf", path]);
+  }
 }
 
 /** Runs a Python script to its end and returns what it has printed. */

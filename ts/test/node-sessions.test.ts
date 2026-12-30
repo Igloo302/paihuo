@@ -22,6 +22,7 @@ import { Raw } from "./a2a-help.ts";
 import { shell, writeTargets } from "./cli-help.ts";
 import { installation } from "./core-help.ts";
 import { until } from "./help.ts";
+import { HandCommand } from "./island-help.ts";
 import { Box, farRunner, me, said, writeNodes } from "./node-help.ts";
 import type { Boxes, FarOptions } from "./node-help.ts";
 import { full } from "./store-help.ts";
@@ -256,7 +257,7 @@ describe("the lists", () => {
 async function waiting(t: TestContext, options: FarOptions = {}) {
   const runner = await farRunner(t, options);
   const { store, far, parts } = runner;
-  const all = { store, far, clock: parts.clock, ending: parts.ending, island: new Island("/nonexistent") };
+  const all = { store, far, clock: parts.clock, ending: parts.ending, island: new Island(new HandCommand(), parts.clock) };
   return { ...runner, ask: (question: Parameters<typeof wait>[2], caller = me) => wait(all, caller, question) };
 }
 
