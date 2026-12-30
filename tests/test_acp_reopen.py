@@ -5,6 +5,7 @@ import os
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -460,9 +461,12 @@ class RefusalTest(SessionCase):
         self.assertEqual(self.turn(sid, "ask"), "allow_once")
 
     def test_the_folder_is_checked_again(self):
-        home = os.path.join(self.dir, "workspace", "app")
+        # Not in the workspace, which is allowed whatever is set.
+        root = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-test-root-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        home = os.path.join(root, "app")
         os.makedirs(home)
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         sid = self.ended(folder=home)
         self.assertEqual(self.turn(sid, "two"), "2 turns")
         self.assertEqual(self.calls()[-2][1]["cwd"], home)
@@ -472,7 +476,7 @@ class RefusalTest(SessionCase):
         status, payload = self.send(sid)
         self.assertEqual(status, 403)
         self.assertIn("folder is not allowed", payload["error"])
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         shutil.rmtree(home)
         self.refused(sid, 400, "folder must be an existing directory")
         self.assertEqual(self.calls(), calls)
