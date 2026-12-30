@@ -18,7 +18,7 @@ from unittest import mock
 
 from tests import outside
 from tests.conformance.lifecycle.checks import CHECKS
-from tests.conformance.lifecycle.command import visit
+from tests.conformance.lifecycle.command import each_check, visit
 from tests.harness import ROOT, ServerCase, free_port, is_running
 from tests.test_installer import _isolated_env
 
@@ -26,12 +26,16 @@ TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
 # Each is a script that prints what is in the file next to it.
 VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "plugin_vectors")
-LIMIT = 240  # Seconds for one file. The slowest takes less than a minute.
+LIMIT = 240  # Seconds for one process with tests. The slowest takes less than a minute.
 TEST_LIMIT = 200  # For one test. The slowest takes 15 seconds, and a minute on slow processors.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
 # Those files of ts/test that take longest. The first ones ask paihuo.py the same, side by side.
-WITH_BOTH = ("side", "side-acp", "side-batches", "side-cli", "side-plugins")
+WITH_BOTH = ("side-acp", "side-plugins", "side-batches", "side", "side-cli")
 WITH_SERVERS = ("check", "cli-rough", "conformance")
+# Of the others, each of these has a process of its own: they wait long, or measure how long this process works. The
+# longest come first. All that are not named here share one, for most of a short test is the start of Node.
+ALONE = ("process", "acp", "acp-reopen", "listen", "http-client", "cli", "acp-agent", "batch", "command", "main", "lock")
+ALONE += ("transcript", "clock", "cli-loud")
 # Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
 # Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
 # Of what ts/test compares with paihuo.py itself (requests, prompts, outcomes, spellings of folders) there are only a few.
@@ -190,23 +194,26 @@ def skipped_in(said):
     return [line.strip() for line in re.findall(r"^ *(?:ok \d+ - .* # SKIP|\ufe63 .* # ).*$", said, re.M)]
 
 
-def run_file(node, path, env):
-    """None if all tests of a file pass, else what they have said. CI hears which ones were skipped."""
+def run_files(node, paths, env):
+    """None if all tests of these files pass, else what they have said. CI hears which ones were skipped."""
     # A test that hangs ends by itself first, and so it can still clean up.
-    command = [node, "--test", "--test-timeout=%d" % (TEST_LIMIT * 1000), path]
+    command = [node, "--test", "--test-timeout=%d" % (TEST_LIMIT * 1000)]
+    # They run in this process, one after the other. Else there would be one more for each file.
+    command += ["--experimental-test-isolation=none"] + paths
     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
     with subprocess.Popen(command, cwd=TS, env=env, start_new_session=True, **options) as proc:
         late = ""
         try:
             said = proc.communicate(timeout=LIMIT)[0]
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)  # The tests are in a process of their own.
+            os.killpg(proc.pid, signal.SIGKILL)  # With what the tests have started.
             said = proc.communicate()[0]
             late = "no end after %g seconds\n" % LIMIT
     said = said.decode("utf-8", "replace")
     if proc.returncode == 0 and not late:
         if os.environ.get("CI"):
-            sys.stderr.write("".join("%s: %s\n" % (os.path.basename(path), line) for line in skipped_in(said)))
+            name = os.path.basename(paths[0]) if len(paths) == 1 else "ts/test"
+            sys.stderr.write("".join("%s: %s\n" % (name, line) for line in skipped_in(said)))
         return None
     return late + said
 
@@ -277,8 +284,8 @@ class CachedCase(unittest.TestCase):
 
 
 class NodeCase(CachedCase):
-    def run_files(self, is_wanted):
-        """Runs those files of ts/test whose names are wanted, and returns how many there are."""
+    def run_tests(self, names):
+        """Runs these files of ts/test, or all but WITH_BOTH and WITH_SERVERS. Returns how many there are."""
         node, version = find_node()
         if node is None:
             self.skipTest(version)
@@ -288,12 +295,17 @@ class NodeCase(CachedCase):
         env["PYTHON"] = sys.executable
 
         paths = sorted(glob.glob(os.path.join(glob.escape(TESTS), "*.test.ts")))
-        paths = [path for path in paths if is_wanted(os.path.basename(path)[: -len(".test.ts")])]
+        known = {os.path.basename(path)[: -len(".test.ts")]: path for path in paths}
+        groups = [[name] for name in names or ALONE]
+        if not names:
+            groups.insert(0, [name for name in known if name not in ALONE + WITH_BOTH + WITH_SERVERS])
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-            for path, said in zip(paths, pool.map(lambda path: run_file(node, path, env), paths)):
-                with self.subTest(os.path.basename(path)):
+            jobs = [pool.submit(run_files, node, [known[name] for name in group], env) for group in groups]
+            for group, job in zip(groups, jobs):
+                with self.subTest(", ".join(group)):
+                    said = job.result()
                     self.assertIsNone(said, said)
-        return len(paths)
+        return sum(map(len, groups))
 
 
 # This class and the next four take a minute or two each. They are five so that they run side by side:
@@ -301,18 +313,20 @@ class NodeCase(CachedCase):
 @unittest.skipUnless(runs_here(with_old_python=True), SHARED)
 class BothNodeTest(NodeCase):
     def test_the_tests_with_both_versions(self):
-        self.assertEqual(self.run_files(lambda name: name in WITH_BOTH), len(WITH_BOTH))
+        self.assertEqual(self.run_tests(WITH_BOTH), len(WITH_BOTH))
 
 
 @unittest.skipUnless(runs_here(with_old_python=False), SHARED)
 class ServerNodeTest(NodeCase):
     def test_the_tests_with_whole_servers(self):
-        self.assertEqual(self.run_files(lambda name: name in WITH_SERVERS), len(WITH_SERVERS))
+        self.assertEqual(self.run_tests(WITH_SERVERS), len(WITH_SERVERS))
 
 
 class NodeTest(NodeCase):
     def test_all_other_tests_of_the_typescript_version(self):
-        self.assertGreaterEqual(self.run_files(lambda name: name not in WITH_BOTH + WITH_SERVERS), 20)
+        everything = len(glob.glob(os.path.join(glob.escape(TESTS), "*.test.ts")))
+        self.assertEqual(self.run_tests(None), everything - len(WITH_BOTH + WITH_SERVERS))
+        self.assertGreaterEqual(everything, 40)
 
     def test_a_node_that_can_run_them_is_found(self):
         folder = tempfile.mkdtemp(prefix="paihuo-ts-node-")
@@ -358,7 +372,7 @@ class NodeTest(NodeCase):
             path = os.path.join(folder, "x.test.ts")
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write('import { test } from "node:test";\n' + script)
-            return run_file(node, path, dict(os.environ))
+            return run_files(node, [path], dict(os.environ))
 
         self.assertIsNone(said('test("good", () => {});'))
         self.assertIn("a reason", said('test("bad", () => { throw new Error("a reason"); });'))
@@ -387,7 +401,7 @@ class NodeTest(NodeCase):
             fh.write('describe("half", () => { test("a part", { skip: "no disk" }, () => {}); });\n')
         for ci in ("", "true"):
             with mock.patch.dict(os.environ, CI=ci), contextlib.redirect_stderr(io.StringIO()) as told:
-                self.assertIsNone(run_file(node, path, dict(os.environ)))
+                self.assertIsNone(run_files(node, [path], dict(os.environ)))
             lines = told.getvalue().splitlines()
             self.assertEqual(len(lines), 2 if ci else 0, lines)
             for line, words in zip(lines, (("a group", "no tool"), ("a part", "no disk"))):
@@ -413,16 +427,19 @@ class ReferenceTest(CachedCase):
         env = {name: value for name, value in os.environ.items() if name not in NOT_FOR_NODE}
         env["PAIHUO_TEST_SERVER"] = shlex.join([node, os.path.join(TS, "src", "main.ts")])
 
-        def run(case):
-            names = ["tests.%s.test_%s" % (case, name) for name in OUTSIDE[case].split()]
+        def run(names):
             command = [sys.executable, "-m", "unittest"] + names
             options = {"stdin": subprocess.DEVNULL, "capture_output": True, "text": True, "timeout": LIMIT}
-            return len(names), subprocess.run(command, cwd=ROOT, env=env, **options).stderr
+            return subprocess.run(command, cwd=ROOT, env=env, **options).stderr
 
+        modules = {}  # Those of a file share a process: its start takes as long as a test.
+        for case, names in OUTSIDE.items():
+            wanted = modules.setdefault(case.partition(".")[0], [])
+            wanted += ["tests.%s.test_%s" % (case, name) for name in names.split()]
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-            for case, (count, said) in zip(OUTSIDE, pool.map(run, OUTSIDE)):
-                with self.subTest(case):
-                    self.assertRegex(said, r"Ran %d tests? in \S+\n\nOK\n$" % count)
+            for module, said in zip(modules, pool.map(run, modules.values())):
+                with self.subTest(module):
+                    self.assertRegex(said, r"Ran %d tests? in \S+\n\nOK\n$" % len(modules[module]))
 
 
 @unittest.skipUnless(runs_here(with_old_python=False), SHARED)
@@ -433,8 +450,8 @@ class LifecycleTest(CachedCase):
         if node is None:
             self.skipTest(version)
         self.assertGreater(len(CHECKS), 10)
-        with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
-            rows = list(pool.map(lambda item: visit(item, [node, "ts/src/main.ts"], [TS]), CHECKS))
+        rows = list(each_check(lambda item: visit(item, [node, "ts/src/main.ts"], [TS]), SIDE_BY_SIDE))
+        self.assertEqual(len(rows), len(CHECKS))
         self.assertEqual([row for row in rows if row["status"] != "ok"], [])
 
 

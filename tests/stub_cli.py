@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Headless CLI stub: argv[1] picks the behaviour, argv[2] is the prompt."""
 
-import json
 import os
-import subprocess
 import sys
 import time
+
+import stub_json as json
 
 
 def write_bytes(text):
@@ -16,6 +16,9 @@ def write_bytes(text):
 
 def main():
     mode, prompt = sys.argv[1], sys.argv[2]
+    if mode == "late-output" or mode.endswith("-child"):
+        import subprocess  # Few need it, and it takes as long as all else at the start.
+
     if mode == "echo":
         print("working\nanswer to " + prompt)
     elif mode == "json":

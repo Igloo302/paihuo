@@ -12,7 +12,6 @@ import fcntl
 import json
 import os
 import signal
-import subprocess
 import sys
 import time
 import uuid
@@ -75,6 +74,8 @@ def turn(talk, message, ask):
         while not os.path.exists(os.path.join(STATE, rest + ".go")):
             nap()
     if word in ("hang", "stay"):  # With "stay" the turn ends, but not the child.
+        import subprocess  # Few turns need it, and it takes a while.
+
         alive(rest)
         command = [sys.executable, os.path.abspath(__file__), STATE, "child", rest + "-child"]
         subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)

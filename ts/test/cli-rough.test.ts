@@ -174,30 +174,36 @@ test("random requests and batches on the same sessions, and a disk that is full 
 });
 
 /** A turn that does not end as long as the test holds it, and that is over soon if nobody does. */
-const HELD = "touch ../held; n=0; while [ -e ../hold ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done";
+const held = (kind: string): string => `touch ../held-${kind}; n=0; while [ -e ../hold ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done`;
 /** Milliseconds after the request, or a moment that a slow computer reaches later than others. */
 type Moment = number | "while it runs" | "after its end";
+/** A command and an agent that stays. Both are asked at the same time: that takes only half as many servers. */
+const KINDS = ["cli", "acp"] as const;
+type Scripts = Readonly<Record<(typeof KINDS)[number], string>>;
 
-/** Starts a server for each moment, some side by side, lets a task run into it, and calls `work` then. */
+/** Starts a server for each moment, some side by side, lets a task of each kind run into it, and calls `work` then. */
 async function atEachMoment(
   t: TestContext,
-  target: "cli:talks" | "acp:talks",
-  script: string,
-  work: (server: Server, place: string, moment: Moment, answer: Promise<Raw | null>) => Promise<void>,
+  scripts: Scripts,
+  work: (server: Server, place: string, moment: Moment, answers: Promise<readonly (Raw | null)[]>) => Promise<void>,
 ): Promise<void> {
   const moments: Moment[] = [...Array.from({ length: 12 }, (_, n) => n * 24), "while it runs", "after its end"];
   await Promise.all(Array.from({ length: 4 }, async () => {
     for (let moment = moments.shift(); moment !== undefined; moment = moments.shift()) {
       const place = folder(t);
-      if (target === "cli:talks") writeTargets(place, [talker("talks", script)]);
-      else writeSpeakers(place, { talks: script });
+      writeTargets(place, [talker("talks", scripts.cli)]);
+      writeSpeakers(place, { talks: scripts.acp });
       if (moment === "while it runs") writeFileSync(join(place, "hold"), "");
       const server = await served(t, { folder: place });
-      const answer = begin(server, target);
-      if (moment === "while it runs") await until("it runs", () => existsSync(join(place, "held")));
-      else if (moment === "after its end") await until("it is over", () => Object.values(sessionsIn(place))[0]?.result === "one");
+      const answers = Promise.all(KINDS.map((kind) => begin(server, `${kind}:talks`)));
+      const areOver = (): boolean => {
+        const results = Object.values(sessionsIn(place)).map(({ result }) => result);
+        return results.length === KINDS.length && results.every((result) => result === "one");
+      };
+      if (moment === "while it runs") await until("they run", () => KINDS.every((kind) => existsSync(join(place, `held-${kind}`))));
+      else if (moment === "after its end") await until("they are over", areOver);
       else await new Promise((resolve) => setTimeout(resolve, Number(moment)));
-      await work(server, place, moment, answer);
+      await work(server, place, moment, answers);
     }
   }));
 }
@@ -206,54 +212,59 @@ async function atEachMoment(
 const begin = (server: Server, target: string): Promise<Raw | null> => {
   return server.ask("POST", "/start", JSON.stringify({ target, text: "one" })).then((raw) => (raw.status === 0 ? null : raw), () => null);
 };
-const sidIn = (answer: Raw | null): string | null => (answer?.status === 200 ? (JSON.parse(answer.body) as { sid: string }).sid : null);
+/** The sids that somebody has been told of. */
+const sidsIn = (answers: readonly (Raw | null)[]): string[] => {
+  return answers.flatMap((answer) => (answer?.status === 200 ? [(JSON.parse(answer.body) as { sid: string }).sid] : [])).toSorted();
+};
 
-for (const target of ["cli:talks", "acp:talks"] as const) {
-  test(`a SIGTERM at any moment of a turn of ${target}: nothing is left, and the session says what has happened`, async (t) => {
-    const script = target === "cli:talks" ? `${MARK}; sleep 0.1; ${HELD}; echo "RESULT: $3"` : stays(`sleep 0.1; ${HELD}; say "RESULT: $t"; over`);
-    await atEachMoment(t, target, script, async (server, place, moment, started) => {
-      server.kill("SIGTERM");
-      assert.equal(await server.over, 0, server.said());
-      assert.deepEqual(leftIn(place), []);
-      const [answer, sessions] = [await started, Object.entries(sessionsIn(place))];
-      const sid = sidIn(answer);
-      // Whoever has a sid finds the session, and nobody has one without a sid.
-      assert.deepEqual(sessions.map(([found]) => found), sid === null ? [] : [sid], `${moment}: ${answer?.body} ${server.said()}`);
-      const states = sessions.map(([, { activity, result }]) => `${activity} ${result}`);
-      if (moment === "while it runs") assert.deepEqual(states, ["failed FAIL paihuo stopped"]);
-      else if (moment === "after its end") assert.deepEqual(states, ["done one"]);
-      else assert.ok(states.every((state) => ["done one", "failed FAIL paihuo stopped"].includes(state)), `${moment}: ${states}`);
-      assert.doesNotMatch(server.said(), /Error/);
-    });
+test("a SIGTERM at any moment of a turn: nothing is left, and the session says what has happened", async (t) => {
+  const cli = `${MARK}; sleep 0.1; ${held("cli")}; echo "RESULT: $3"`;
+  const acp = stays(`sleep 0.1; ${held("acp")}; say "RESULT: $t"; over`);
+  await atEachMoment(t, { cli, acp }, async (server, place, moment, started) => {
+    server.kill("SIGTERM");
+    assert.equal(await server.over, 0, server.said());
+    assert.deepEqual(leftIn(place), []);
+    const [answers, sessions] = [await started, Object.entries(sessionsIn(place))];
+    // Whoever has a sid finds the session, and nobody has one without a sid.
+    const told = answers.map((answer) => answer?.body).join();
+    assert.deepEqual(sessions.map(([found]) => found).toSorted(), sidsIn(answers), `${moment}: ${told} ${server.said()}`);
+    const states = sessions.map(([, { activity, result }]) => `${activity} ${result}`);
+    if (moment === "while it runs") assert.deepEqual(states, KINDS.map(() => "failed FAIL paihuo stopped"));
+    else if (moment === "after its end") assert.deepEqual(states, KINDS.map(() => "done one"));
+    else assert.ok(states.every((state) => ["done one", "failed FAIL paihuo stopped"].includes(state)), `${moment}: ${states}`);
+    assert.doesNotMatch(server.said(), /Error/);
   });
+});
 
-  test(`a SIGKILL at any moment of a turn of ${target}: afterwards the session is right, and the conversation goes on`, async (t) => {
-    const script = target === "cli:talks"
-      ? `${MARK}; if [ "$1" = --new ]; then sleep 0.3; ${HELD}; fi; echo "RESULT: $3"`
-      : stays(`if [ "$t" = one ]; then sleep 0.3; ${HELD}; fi; say "RESULT: $t"; over`);
-    await atEachMoment(t, target, script, async (first, place, moment, started) => {
-      first.kill("SIGKILL");
-      await first.over;
-      const told = sidIn(await started);
-      const second = await served(t, { folder: place });
-      const sessions = Object.entries(sessionsIn(place));
-      if (told !== null) assert.deepEqual(sessions.map(([sid]) => sid), [told], `${moment}`);
-      for (const [sid, { activity, result }] of sessions) {
-        // On a slow computer the turn may be over although it should not be yet.
-        const right = [...(moment === "while it runs" ? [] : ["done one"]), ...(moment === "after its end" ? [] : ["failed FAIL paihuo restarted"])];
-        assert.ok(right.includes(`${activity} ${result}`), `${moment}: ${activity} ${result}`);
-        const send = async (): Promise<number> => (await second.ask("POST", "/send", JSON.stringify({ sid, text: "two" }))).status;
-        if (moment === "while it runs") {
-          assert.equal(await send(), 409);
-          unlinkSync(join(place, "hold"));
-        }
-        await until("the old agent has ended", async () => (await send()) === 200);
-        await until("the next turn is over", () => sessionsIn(place)[sid]?.activity !== "processing");
-        assert.equal(sessionsIn(place)[sid]?.result, "two");
-      }
-      second.kill("SIGTERM");
-      assert.equal(await second.over, 0);
-      assert.deepEqual(leftIn(place), []);
-    });
+test("a SIGKILL at any moment of a turn: afterwards the session is right, and the conversation goes on", async (t) => {
+  const cli = `${MARK}; if [ "$1" = --new ]; then sleep 0.3; ${held("cli")}; fi; echo "RESULT: $3"`;
+  const acp = stays(`if [ "$t" = one ]; then sleep 0.3; ${held("acp")}; fi; say "RESULT: $t"; over`);
+  await atEachMoment(t, { cli, acp }, async (first, place, moment, started) => {
+    first.kill("SIGKILL");
+    await first.over;
+    const told = sidsIn(await started);
+    const second = await served(t, { folder: place });
+    const sessions = Object.entries(sessionsIn(place));
+    const known = sessions.map(([sid]) => sid);
+    for (const kind of KINDS) {
+      const [mine, all] = [told, known].map((sids) => sids.filter((sid) => sid.startsWith(`${kind}-`)));
+      if (mine?.length !== 0) assert.deepEqual(all, mine, `${moment}`);
+    }
+    const send = async (sid: string): Promise<number> => (await second.ask("POST", "/send", JSON.stringify({ sid, text: "two" }))).status;
+    for (const [sid, { activity, result }] of sessions) {
+      // On a slow computer the turn may be over although it should not be yet.
+      const right = [...(moment === "while it runs" ? [] : ["done one"]), ...(moment === "after its end" ? [] : ["failed FAIL paihuo restarted"])];
+      assert.ok(right.includes(`${activity} ${result}`), `${moment}: ${activity} ${result}`);
+      if (moment === "while it runs") assert.equal(await send(sid), 409);
+    }
+    if (moment === "while it runs") unlinkSync(join(place, "hold"));
+    await Promise.all(known.map(async (sid) => {
+      await until("the old agent has ended", async () => (await send(sid)) === 200);
+      await until("the next turn is over", () => sessionsIn(place)[sid]?.activity !== "processing");
+      assert.equal(sessionsIn(place)[sid]?.result, "two");
+    }));
+    second.kill("SIGTERM");
+    assert.equal(await second.over, 0);
+    assert.deepEqual(leftIn(place), []);
   });
-}
+});

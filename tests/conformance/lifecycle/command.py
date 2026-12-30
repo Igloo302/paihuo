@@ -23,6 +23,17 @@ from .checks import CHECKS
 from .router import Router, installed
 
 JOBS = 4  # Most of the time the checks wait. With more, a small computer gets too slow.
+# These take longest, so they begin first. At the end one of them would run alone.
+LONG_ONES = ("kill-send", "group-limit", "group-end", "group-stop", "turn-limit")
+
+
+def each_check(func, jobs):
+    """Calls func for each check, and yields what it gives in the order of CHECKS."""
+    with ThreadPoolExecutor(jobs) as pool:
+        first = sorted(CHECKS, key=lambda item: item.name not in LONG_ONES)
+        works = {item.name: pool.submit(func, item) for item in first}
+        for item in CHECKS:
+            yield works[item.name].result()
 
 
 def visit(item, command, copies=()):
@@ -39,12 +50,11 @@ def visit(item, command, copies=()):
 
 def run(command, copies, as_json):
     rows = []
-    with ThreadPoolExecutor(JOBS) as pool:
-        for row in pool.map(lambda item: visit(item, command, copies), CHECKS):
-            rows.append(row)
-            if not as_json:
-                line = "%(status)-4s  %(section)-3s  %(check)s: expected %(expected)s; got %(got)s"
-                print(line % row, flush=True)
+    for row in each_check(lambda item: visit(item, command, copies), JOBS):
+        rows.append(row)
+        if not as_json:
+            line = "%(status)-4s  %(section)-3s  %(check)s: expected %(expected)s; got %(got)s"
+            print(line % row, flush=True)
     return report(rows, as_json, None)
 
 

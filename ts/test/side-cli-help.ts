@@ -16,12 +16,12 @@ import type { Server } from "./http-help.ts";
 const GOES_ON = "n=0; while [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done";
 const HANGS = `echo up; ${GOES_ON}`;
 const memory = (more: object): Target => {
-  const args = [join(ROOT, "tests/stub_cli_memory.py"), "./memory", "--rights", "read", "{session}", "{prompt}"];
+  const args = ["-S", join(ROOT, "tests/stub_cli_memory.py"), "./memory", "--rights", "read", "{session}", "{prompt}"];
   const fields = { extract: "json-field:item.text", error: "json-field:error.message", resume: ["--resume", "{id}"] };
   return { name: "ours", cmd: PYTHON, args, new: ["--new", "{id}"], ...fields, ...more };
 };
 
-/** What agents do, and what they should not do. */
+/** What agents do, and what they should not do. Those for Python start sooner with -S, and need nothing that is installed. */
 const TARGETS: readonly Target[] = [
   shell("echo", 'echo "working"; echo "answer to $1"'),
   shell("slow", 'echo "RESULT: early"; sleep 1; echo "RESULT: late"'),
@@ -50,7 +50,7 @@ const TARGETS: readonly Target[] = [
   { name: "bad", cmd: "x", args: ["{session}"], extract: "last-line", resume: ["x"] },
 ];
 
-const python = (stub: string, ...args: string[]) => ({ cmd: PYTHON, args: [join(ROOT, `tests/${stub}.py`), ...args], permission: "work" });
+const python = (stub: string, ...args: string[]) => ({ cmd: PYTHON, args: ["-S", join(ROOT, `tests/${stub}.py`), ...args], permission: "work" });
 const AGENTS = (
   "ok long wide emoji lone first-only slow-second tool-between message-ids same-message update-inside-text quiet-tool refusal " +
   "permission big-permission v2 auth rpc-error wrapped-error result-then-error bad-text-error crash-in-turn exit-on-cancel exit-after " +
@@ -74,7 +74,7 @@ const ACP_TARGETS: readonly object[] = [
 const TURNS = ["plain", "garbage", "ask", "where", "mute", "refusal", "files", "limit", "die", "odd", "hang", "env", "leave"];
 type Manifest = { readonly name: string; readonly [field: string]: unknown };
 export const stubPlugin = (name: string, start = "", more: object = {}): Manifest => {
-  const args = [join(ROOT, "tests/stub_plugin.py"), "./heard.txt", start];
+  const args = ["-S", join(ROOT, "tests/stub_plugin.py"), "./heard.txt", start];
   return { api: 1, name, version: "0.1.0", cmd: PYTHON, args, targets: TURNS, ...more };
 };
 const PLUGINS: readonly Manifest[] = [
