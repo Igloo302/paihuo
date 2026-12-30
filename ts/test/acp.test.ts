@@ -193,7 +193,7 @@ describe("a turn", () => {
       const sid = await place.start(name);
       const { result, preview } = await place.over(sid);
       assert.deepEqual([result, name === "talks" ? preview : ""], [wanted, name === "talks" ? "RESULT: one\n" : ""]);
-      assert.equal(place.said(sid), "RESULT: one\nRESULT: late\n");
+      await until("the late words are in the log", () => place.said(sid) === "RESULT: one\nRESULT: late\n"); // That comes after its end.
     }
   });
 
