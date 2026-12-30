@@ -111,7 +111,43 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 - `test/side.test.ts` sends about 1,500 requests to `paihuo.py` and to this version. `test/side-cli.test.ts`, `test/side-acp.test.ts` and `test/side-plugins.test.ts` give both the same tasks for stand-ins of agents: quick, slow, silent, loud, failing and deaf ones, and `test/side-batches.test.ts` several of them in one call. `test/check.test.ts` lets both check the same plugins. Answers, `registry.json` and logs have to be equal. Where they differ, the lists `DIFFERENT` say why. What they do not show is below.
 - `test/*_vectors.json` is what `paihuo.py` makes of hard inputs. After a change there, write them again: `python3 ts/test/vectors.py > ts/test/vectors.json`, and the same for `acp_vectors`, `cli_vectors`, `core_vectors`, `http_vectors` and `plugin_vectors`.
 - With `PAIHUO_TEST_SERVER`, the tests of `ServerCase` start that server instead of `paihuo.py`; the others still try `paihuo.py`. A test that reaches into the module of `paihuo.py` is skipped and says why ([tests/outside.py](../tests/outside.py)). `tests/test_ts.py` has a list of those that pass; it runs only a few of what `ts/test` compares with `paihuo.py` anyway.
-- `npm run check` checks the types. It needs `typescript` and `@types/node`, which this folder does not bring along yet.
+- `test/pack.test.ts` and `test/pack-bundle.test.ts` try the packages that are described below. The second one needs esbuild, and is skipped where nobody has installed it.
+- `npm run check` checks the types, after an `npm install`.
+
+## Make the packages
+
+Nobody can install this version yet: nothing is published, and `install.sh` does not know it. But this is how the packages for it are made:
+
+```bash
+cd ts
+npm install                     # esbuild and TypeScript, for whoever builds; paihuo itself needs no packages
+npm run build                   # everything, into ts/dist; the first time it fetches Node for four platforms, more than 100 MB
+npm run build -- darwin-arm64   # the archives for one platform only
+npm run build -- bundle         # no archives; this fetches nothing
+```
+
+It also needs `git`, `tar` and `xz`. For each platform it takes about half a minute. In `ts/dist` there is then:
+
+- `paihuo.mjs`, the whole program in one file. esbuild makes it of `src/`. It is not minified, so everybody can read it, and the names in a trace are ours.
+- `paihuo-<platform>.tar.xz` and the same as `.tar.gz`, for macOS and Linux, each for arm64 and x64. In it is one folder `paihuo` with `node`, the official Node 24, unchanged; its licence `LICENSE.node`; `RUNTIME`, which says its version; `paihuo.mjs`; and what `install.sh` puts next to the Python version too: `examples/`, `docs/`, `skills/`, `AGENTS.md` and the example configs. `./node paihuo.mjs <folder>` starts it.
+- `npm/`, a folder that `npm publish` could take: the same without Node, for `npx` and the user's own Node.
+- `SHA256SUMS`, for `shasum -a 256 -c SHA256SUMS`, and `RUNTIME` once more.
+- `paihuo.mjs.map`, which is in no package. It leads from a trace back to `src/`: take the version that the user has, build it, and
+
+  ```bash
+  node pack/main.ts where < trace.txt    # paihuo.mjs:5123:11 becomes src/core/batches.ts:46:11
+  ```
+
+Good to know:
+
+- **The same sources give the same bytes**, in every folder and on every computer, and no file has a date or a path of yours in it. So anybody can check a release. The one exception: how a `.tar` is compressed depends on the version of `xz` and on the zlib of the Node that builds. If only these sums differ, compare the unpacked `.tar`.
+- It takes only the version of esbuild that `package.json` names. `PAIHUO_ESBUILD` names a program in another place, and `PAIHUO_ESBUILD_VERSION=0.27.7` allows it to be that version.
+- `pack/SHASUMS256.txt` is the list of nodejs.org for one version, unchanged, and it alone says which Node we take. For a newer Node 24, put its list there, once you have [checked its signature](https://github.com/nodejs/node#verifying-binaries). A Node with another sum is never used.
+- The archives of Node stay in `ts/.cache/node`, or where `PAIHUO_NODE_CACHE` says. `PAIHUO_NODE_MIRROR` is another server than `https://nodejs.org/dist`. You can also put them there yourself.
+- Only files that git knows get into a package, but as they are in your folder now.
+- To run a test of `ServerCase` against an unpacked archive, give it both files: `PAIHUO_TEST_SERVER="/tmp/x/paihuo/node /tmp/x/paihuo/paihuo.mjs" python3 -m unittest tests.test_cli -v`.
+
+What is missing: the switch in `install.sh`, updates, a command `paihuo` in the packages, a lock file for the tools, a job of CI that builds and tries the archives on each platform, and Windows.
 
 ## What is different on purpose
 
@@ -143,7 +179,7 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 
 ## Where things are
 
-`src/main.ts` starts it. `src/ingress/` turns bytes into requests, `src/core/` does the work and knows nothing of HTTP, `src/os/` has what differs between systems, and between Python and JavaScript. Only `node:` modules are used, no packages.
+`src/main.ts` starts it. `src/ingress/` turns bytes into requests, `src/core/` does the work and knows nothing of HTTP, `src/os/` has what differs between systems, and between Python and JavaScript. Only `node:` modules are used, no packages. `pack/` makes what users will install, and is in none of it.
 
 ---
 
@@ -258,7 +294,43 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 - `test/side.test.ts` 把大约 1500 个请求同时发给 `paihuo.py` 和这个版本；`test/side-cli.test.ts`、`test/side-acp.test.ts` 和 `test/side-plugins.test.ts` 让两边把同样的任务派给各种假 agent：快的、慢的、不出声的、话特别多的、失败的、叫不停的；`test/side-batches.test.ts` 则一次派好几个；`test/check.test.ts` 让两边检查同样的插件。回答、`registry.json` 和日志都必须一样。不一样的地方，原因写在各自的 `DIFFERENT` 里；它们测不到的写在下面。
 - `test/*_vectors.json` 是 `paihuo.py` 对各种难处理的输入给出的结果。改了 `paihuo.py` 之后要重新生成：`python3 ts/test/vectors.py > ts/test/vectors.json`，`acp_vectors`、`cli_vectors`、`core_vectors`、`http_vectors` 和 `plugin_vectors` 也一样。
 - 设了 `PAIHUO_TEST_SERVER`，基于 `ServerCase` 的测试就会启动那个服务，而不是 `paihuo.py`；其他测试测的仍然是 `paihuo.py`。要用到 `paihuo.py` 模块内部的测试会跳过，并说明原因（见 [tests/outside.py](../tests/outside.py)）。`tests/test_ts.py` 里列了一批能通过的；`ts/test` 本来就在和 `paihuo.py` 对照的内容，那里只留了几个。
-- `npm run check` 检查类型。它需要 `typescript` 和 `@types/node`，这个目录目前还没有带上。
+- `test/pack.test.ts` 和 `test/pack-bundle.test.ts` 测的是下面说的安装包。后一个需要 esbuild，没装就跳过。
+- `npm run check` 检查类型，要先运行 `npm install`。
+
+### 打包
+
+这个版本现在还不能安装：什么都没有发布，`install.sh` 也不认识它。不过安装包已经可以这样做出来：
+
+```bash
+cd ts
+npm install                     # esbuild 和 TypeScript，只有打包的人需要；paihuo 自己不依赖任何包
+npm run build                   # 全部，放进 ts/dist；第一次会下载四个平台的 Node，一共 100 多 MB
+npm run build -- darwin-arm64   # 只做一个平台的压缩包
+npm run build -- bundle         # 不做压缩包，也不下载任何东西
+```
+
+另外还需要 `git`、`tar` 和 `xz`。每个平台大约半分钟。做完以后，`ts/dist` 里有：
+
+- `paihuo.mjs`：整个程序，就这一个文件，由 esbuild 从 `src/` 合成。没有压缩混淆，谁都能读，报错信息里的函数名也还是原来的。
+- `paihuo-<平台>.tar.xz`，以及内容相同的 `.tar.gz`：macOS 和 Linux，各有 arm64 和 x64。里面是一个 `paihuo` 目录，有 `node`（官方的 Node 24，原样未改）、它的许可证 `LICENSE.node`、写着它版本的 `RUNTIME`、`paihuo.mjs`，还有 `install.sh` 现在也会放在 Python 版旁边的那些：`examples/`、`docs/`、`skills/`、`AGENTS.md` 和示例配置。用 `./node paihuo.mjs <目录>` 启动。
+- `npm/`：可以直接交给 `npm publish` 的目录。内容相同，只是不带 Node，给 `npx` 用，跑在用户自己的 Node 上。
+- `SHA256SUMS`：用 `shasum -a 256 -c SHA256SUMS` 核对。旁边还有一份 `RUNTIME`。
+- `paihuo.mjs.map`：不进任何安装包，用来把报错位置对应回 `src/`。先切到用户用的那个版本，打好包，然后运行：
+
+  ```bash
+  node pack/main.ts where < trace.txt    # paihuo.mjs:5123:11 会变成 src/core/batches.ts:46:11
+  ```
+
+几点说明：
+
+- **源码相同，做出来的字节就相同**，和在哪个目录、哪台电脑上无关，文件里也没有日期和你本机的路径。所以谁都可以核对发布的文件。唯一的例外是压缩：结果取决于 `xz` 的版本，以及打包所用 Node 自带的 zlib。如果只有压缩包的校验值不同，请解压后比较里面的 `.tar`。
+- 只接受 `package.json` 里写的那个 esbuild 版本。`PAIHUO_ESBUILD` 可以指定别处的程序，`PAIHUO_ESBUILD_VERSION=0.27.7` 表示允许它是这个版本。
+- `pack/SHASUMS256.txt` 是 nodejs.org 上某一个版本的校验清单，原样未改；用哪个 Node 只由它决定。要换成更新的 Node 24，先[核对新清单的签名](https://github.com/nodejs/node#verifying-binaries)，再放到这里。校验值对不上的 Node 一律不用。
+- 下载的 Node 留在 `ts/.cache/node`，也可以用 `PAIHUO_NODE_CACHE` 换个地方。`PAIHUO_NODE_MIRROR` 可以指定 `https://nodejs.org/dist` 以外的服务器。自己下载好放进去也行。
+- 只有 git 里有的文件才会打进去，但内容取的是你目录里现在的样子。
+- 想用基于 `ServerCase` 的测试来测解压出来的包，把两个文件都写上：`PAIHUO_TEST_SERVER="/tmp/x/paihuo/node /tmp/x/paihuo/paihuo.mjs" python3 -m unittest tests.test_cli -v`。
+
+还缺：`install.sh` 里的切换、更新、包里的 `paihuo` 命令、开发工具的 lock 文件、在每个平台上打包并试用的 CI 任务，以及 Windows。
 
 ### 有意做得不一样的地方
 
@@ -290,4 +362,4 @@ PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 
 ### 文件在哪里
 
-`src/main.ts` 负责启动。`src/ingress/` 把字节变成请求；`src/core/` 做事，不知道 HTTP；`src/os/` 处理各系统之间、Python 和 JavaScript 之间的不同。只用 `node:` 自带的模块，没有依赖包。
+`src/main.ts` 负责启动。`src/ingress/` 把字节变成请求；`src/core/` 做事，不知道 HTTP；`src/os/` 处理各系统之间、Python 和 JavaScript 之间的不同。只用 `node:` 自带的模块，没有依赖包。`pack/` 负责做出用户将来安装的东西，它自己不在里面。

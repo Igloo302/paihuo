@@ -7,7 +7,7 @@
  */
 
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 
 import { isCheck } from "./check-arguments.ts";
 import { check } from "./check.ts";
@@ -19,7 +19,9 @@ import { StartError, UnsupportedSystemError, describeError, errorCode } from "./
 import { LockError, lockFolder } from "./os/lock.ts";
 import { agentEnvironment, readSettings } from "./settings.ts";
 
-const USAGE = "usage: node main.ts [folder], or node main.ts --check-plugin <folder> [--target <name>] [--prompt <text>]";
+/** main.ts, or paihuo.mjs if this is the file that ts/pack makes of all of it. */
+const PROGRAM = `node ${basename(import.meta.filename)}`;
+const USAGE = `usage: ${PROGRAM} [folder], or ${PROGRAM} --check-plugin <folder> [--target <name>] [--prompt <text>]`;
 const WRONG_USAGE = 2;
 const SIGNALS = ["SIGTERM", "SIGHUP", "SIGINT"] as const;
 
