@@ -128,6 +128,26 @@ class UnreadTest(HeldCase):
         rows[1] = running(id="t2")["sessions"][0]
         self.assertEqual(self.json(*run, code=4)["code"], "still_running")
 
+    def test_another_message_has_come_before_it(self):
+        """For a task it never comes then, and nobody is sent in a circle."""
+        error = "the turn is over, but its conclusion could not be fetched: wait with sids, or use show with "
+        error += "extract=result, for that of the latest turn (another message has gone into the session)"
+        rows = [unread(error=error)["sessions"][0]]
+        rows.append(over("fine", id="t2", sid=SID.replace("cli-1", "cli-2"))["sessions"][0])
+        answer = {"sessions": rows, "counts": {}, "timed_out": False}
+        program = self.program(start=[(200, answer)], wait=[(200, answer)])
+        run = ("run", "cli:say", "cli:say", "x")
+        out, err = self.paihuo(*run, code=4)
+        self.assertIn("结论没取到（another message has gone into the session）\n", out)
+        self.assertNotIn("还在试", err)
+        self.assertTrue(err.endswith("不要重新派。最近一轮的结论：paihuo wait %s\n" % SHORT), err)
+        said = self.json(*run, code=4)
+        self.assertEqual((said["code"], said["hints"]), ("no_conclusion", ["最近一轮的结论：paihuo wait " + SID]))
+        self.assertNotIn("/wait", program.seen)
+        # Whoever waits for the session wants to know of its latest turn.
+        self.program(wait=[(200, {"sessions": rows[:1], "counts": {}}), (200, over("all is well"))])
+        self.assertEqual(self.paihuo("wait", SID)[0], "all is well\n")
+
     def test_with_a_question(self):
         """It is not known whether there is a conclusion, so it does not ask the user."""
         answer = unread(attention="question", activity="waiting_for_input")
