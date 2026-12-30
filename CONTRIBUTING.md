@@ -32,6 +32,15 @@ python3 -m unittest discover -t . -s tests
 python3 tests/smoke.py
 ```
 
+`tests/test_dispatch_matrix.py` tries every way in (HTTP, MCP, A2A) with every kind of target, and every kind of agent as the one that gives a task to another. Its tests come from two lists: a new kind of target is one line in `KINDS`. `tests/stub_worker.py` plays the agents and does what its task says.
+
+What only real agents can show is in `tests/live_matrix.py`. Run it by hand on a computer where paihuo and some agents are set up; it is not part of the unit test suite, because every task costs tokens. It sends a very short task to each target that `paihuo scan` calls ready, then lets some agents give one to another, and says before it starts how many tasks that will be:
+
+```bash
+python3 tests/live_matrix.py --dry-run
+python3 tests/live_matrix.py --targets cli:claude,cli:codex --json
+```
+
 `tests/conformance` checks a running paihuo against [SPEC.md](SPEC.md) from outside, and `tests/test_conformance.py` runs it in the unit test suite. A change to a rule in SPEC.md needs a change to its check, and to the broken rule in the test that proves that the check notices it:
 
 ```bash

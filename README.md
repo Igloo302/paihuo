@@ -1450,6 +1450,15 @@ The smoke test starts two real copies of `paihuo.py` and sends four tasks to `ex
 python3 tests/smoke.py
 ```
 
+想用真实的 agent 试一遍，就手动运行 `tests/live_matrix.py`。它给正在运行的 paihuo 里每个可用的目标派一个很短的任务，要对方原样说回一个词，再让其中几个 agent 经过 paihuo 派给别的 agent。每个任务都会消耗额度，所以它先说最多派几个（agent 自己多派的不算），同时最多做两个，到时间就停；加上 `--dry-run` 只列出会派给谁，什么都不派。没装、没登录的目标会跳过并写明原因；`grokbot:desktop` 这类实验性目标和别的机器上的目标，要用 `--targets` 写出来才试。`--from` 写由谁来转派，它要在这台机器上，还要能运行命令；不写时是 `permission` 为 `work` 的 `acp:` 目标。`--by mcp` 让它用 MCP 工具转派，`--json` 只输出一行 JSON。报告里的原因是 agent 的原话，看着像密钥的会换成 `[key]`，但发给别人之前还是先看一遍。
+
+To try real agents, run `tests/live_matrix.py` by hand. It sends a very short task to each target of your running paihuo that is ready, which has to say a word back, and then asks some of these agents to give such a task to another one through paihuo. Every task costs tokens. So it says first how many it will send at most (without those that an agent starts on its own), runs no more than two at once, and stops those that take too long; with `--dry-run` it only lists who would get one, and sends nothing. Targets that are not installed or not logged in are skipped, with the reason. Experimental ones such as `grokbot:desktop`, and those on other machines, are tried only if you name them with `--targets`. `--from` names who gives a task to another; it has to be on this computer and able to run commands. Without it, those are the `acp:` targets with the `permission` `work`. `--by mcp` lets them use the MCP tools for it, and `--json` prints one line of JSON. The reasons in the report are the agents' own words. What looks like a key is replaced with `[key]`, but read them before you pass the report on.
+
+```bash
+python3 tests/live_matrix.py --dry-run
+python3 tests/live_matrix.py --targets cli:claude,cli:codex
+```
+
 检查一份正在运行的 paihuo 是否符合 [SPEC.md](SPEC.md)，用别的语言写的实现也行：只要地址和密钥文件。它默认不派任何任务；加上 `--target <目标>`，那个目标会收到最多六条短消息（服务没守规则时可能更多），要选一个不会造成影响的；再加上 `--queue`，会同时多发五条，看名额不够时排不排队。每行写明对应的章节、应该怎样、实际怎样；`--json` 只输出一行 JSON。
 
 Check a running paihuo against [SPEC.md](SPEC.md), or an implementation in another language: this needs only its address and a key file. By default it starts no task. With `--target <target>`, that target gets up to six short messages (more only if the server breaks a rule), so name one that can do no harm; `--queue` sends it five more at the same time, to see whether they wait for a free slot. Each line names the section, what was expected and what came; `--json` prints one line of JSON instead.
