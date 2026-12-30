@@ -28,8 +28,27 @@ export interface Clock {
   after(ms: number, call: () => void): () => void;
 }
 
-export function sleep(clock: Clock, ms: number): Promise<void> {
-  return new Promise((resolve) => void clock.after(ms, resolve));
+/** `signal` ends it earlier. */
+export async function sleep(clock: Clock, ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const end = (): void => resolve();
+  const callOff = clock.after(ms, end);
+  signal?.addEventListener("abort", end);
+  await promise;
+  callOff();
+  signal?.removeEventListener("abort", end);
+}
+
+/** Aborted as soon as one of these is. Whoever does not need it any more calls `drop`: some signals last as long as paihuo. */
+export function firstOf(...signals: readonly AbortSignal[]): { readonly signal: AbortSignal; readonly drop: () => void } {
+  const first = endForAll();
+  const end = (): void => first.abort();
+  for (const signal of signals) {
+    if (signal.aborted) end();
+    signal.addEventListener("abort", end);
+  }
+  return { signal: first.signal, drop: () => signals.forEach((signal) => signal.removeEventListener("abort", end)) };
 }
 
 /** What a promise gives, or undefined if that takes longer than `ms`. */

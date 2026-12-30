@@ -6,10 +6,9 @@ import { VERSION } from "../version.ts";
 
 /** What has no step yet counts as not set up, whatever the folder has. */
 const BRIDGES = { grokbot: 0, gemini: 0, doubao: 0 };
-const NODES = 0;
 
 export async function health(core: Core): Promise<Answer> {
-  const { acp, cli, a2a, plugins } = await core.counts();
-  const targets = { island: null, acp, cli, a2a, ...BRIDGES, plugins, nodes: NODES };
+  const { acp, cli, a2a, plugins, nodes } = await core.counts();
+  const targets = { island: null, acp, cli, a2a, ...BRIDGES, plugins, nodes };
   return { status: 200, body: { status: "ok", version: VERSION, targets, island: ISLAND } };
 }

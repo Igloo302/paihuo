@@ -734,11 +734,11 @@ class MachineTest(NodeCase):
             data["sessions"][sid]["at"] = at
         self.mac.write("registry.json", json.dumps(data))
         self.mac.start(PAIHUO_KEEP_DAYS="3")
-        kept = self.mac.read("registry.json")
-        self.assertEqual([sid for sid in aged if sid in kept], [])
-        self.assertIn(mixed[1], kept)
         for run in ("old", "orphan"):
             self.assertEqual(self.mac.call("GET", "/wait?timeout=1&run=" + run)[0], 404)
+        kept = self.mac.read("registry.json")  # Not earlier: another version may say that it is up while it still removes them.
+        self.assertEqual([sid for sid in aged if sid in kept], [])
+        self.assertIn(mixed[1], kept)
         self.assertEqual(list(self.wait_run("mixed")[1]), [mixed[1]])
         row = self.row(old)
         self.assertEqual((row["mine"], row.get("run")), (False, None))

@@ -1,7 +1,7 @@
 /** What a request wants to know from the Core, whether it comes as a query or as the arguments of a tool. */
 
 import { WAIT_MAX_SEC } from "../core/core.ts";
-import type { IslandQuestion, ShowQuestion, WaitQuestion } from "../core/core.ts";
+import type { IslandQuestion, SendQuestion, ShowQuestion, WaitQuestion } from "../core/core.ts";
 import { isJsonList } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import { strip } from "../os/text.ts";
@@ -30,11 +30,17 @@ export function wordsIn(fields: Fields): string {
   return text;
 }
 
-/** The sid and the text of a message. `model` and `effort` are only for sessions of a bridge. */
-export function sendQuestion(fields: Fields): { readonly sid: string; readonly text: string } {
+/** The sid and the text of a message. All else is for Vibe Island, a bridge or a node, and stays as it came. */
+export function sendQuestion(fields: Fields): SendQuestion {
   const [sid, text] = [sidIn(fields), wordsIn(fields)];
   for (const name of ["model", "effort"]) textOrNull(fields(name), name);
-  return { sid, text };
+  return { sid, text, more: givenIn(fields, ["steer", "model", "effort"]) };
+}
+
+/** Those of the fields that are there, with their values as they came. */
+export function givenIn(fields: Fields, names: readonly string[]): JsonObject {
+  const given = names.map((name) => [name, fields(name)] as const);
+  return new Map(given.filter((field): field is [string, JsonValue] => field[1] !== undefined));
 }
 
 export function showQuestion(fields: Fields): ShowQuestion {

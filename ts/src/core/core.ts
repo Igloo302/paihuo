@@ -1,35 +1,37 @@
 /**
  * What paihuo does, for whoever asks: HTTP, MCP and A2A today, later an inbox.
  *
- * Nothing here knows how a request gets in. Tasks go to acp:, cli: and a2a: targets and plugins.
+ * Nothing here knows how a request gets in. Tasks go to acp:, cli: and a2a: targets, to plugins and
+ * to the paihuo of other machines.
  */
 
 import { join } from "node:path";
 
 import { endForAll, within } from "../os/clock.ts";
-import type { JsonObject } from "../os/json.ts";
+import type { JsonObject, JsonValue } from "../os/json.ts";
 import { strip } from "../os/text.ts";
 import { A2aError } from "./a2a-protocol.ts";
 import { refusal } from "./answer.ts";
 import type { Answer, Caller } from "./answer.ts";
 import { archive } from "./archive.ts";
-import { startBatch, waitForBatch } from "./batches.ts";
+import { isSecondHop, startBatch, waitForBatch } from "./batches.ts";
 import type { BatchQuestion } from "./batches.ts";
 import { CleanUp } from "./cleanup.ts";
 import type { ClientTasks } from "./client-tasks.ts";
-import { openedFor, toolsFor } from "./core-parts.ts";
+import { openedFor, prepareFiles, toolsFor } from "./core-parts.ts";
 import type { CoreParts, Opened, Tools } from "./core-parts.ts";
-import { listOf } from "./island.ts";
 import type { IslandQuestion } from "./island.ts";
+import { listSessions, listTargets } from "./lists.ts";
+import type { FarTask, NodeSessions } from "./node-sessions.ts";
+import { SECOND_HOP } from "./nodes.ts";
 import { endAllIn } from "./places.ts";
-import { rowsOfPlugins, statesOf } from "./plugins.ts";
-import { entryNow, needsSomething, nodeProblem, rowsOf, sessionOf, sidOf, sidProblem } from "./session.ts";
+import { entryNow, sessionOf, sidOf, sidProblem } from "./session.ts";
 import { settleSessions } from "./settle.ts";
 import { conclusionAnswer, showAnswer } from "./show.ts";
 import type { ShowQuestion } from "./show.ts";
 import { Store } from "./store.ts";
 import { sendText, startTask, stopSession } from "./tasks.ts";
-import type { StartQuestion } from "./tasks.ts";
+import type { SendQuestion, StartQuestion } from "./tasks.ts";
 import { transcriptQuestion } from "./transcript.ts";
 import { STOP_MS } from "./turns.ts";
 import { onceSaved, wait } from "./wait.ts";
@@ -44,7 +46,7 @@ export type { IslandQuestion } from "./island.ts";
 export type { Programs } from "./conversations.ts";
 export type { CoreParts } from "./core-parts.ts";
 export type { ShowQuestion } from "./show.ts";
-export type { StartQuestion } from "./tasks.ts";
+export type { SendQuestion, StartQuestion } from "./tasks.ts";
 export { SIDS_MAX, WAIT_MAX_SEC } from "./wait.ts";
 export type { WaitQuestion } from "./wait.ts";
 
@@ -59,17 +61,12 @@ export class Core {
   /** paihuo ends, and with it all waits. */
   readonly #ending = endForAll();
   #cleanUp: CleanUp | null = null;
+  #far: NodeSessions | null = null;
 
   /** Makes the files that are missing. It does not touch the sessions: the port may be taken. */
   static async prepare(parts: CoreParts): Promise<Core> {
     const core = new Core(parts);
-    const { logs, handoffs, targets, plugins } = core.#tools;
-    await logs.prepare();
-    await handoffs.prepare();
-    await targets.prepare();
-    await targets.a2a(); // It warns of tokens.
-    await targets.tokenNames(); // From now on they are known, whatever becomes of the files.
-    await plugins.prepare(); // It tells of mistakes in the list.
+    await prepareFiles(core.#tools);
     return core;
   }
 
@@ -93,7 +90,9 @@ export class Core {
       await store.saved();
       this.#cleanUp = new CleanUp({ ...this.#tools, store, keepDays });
       await this.#cleanUp.begin();
-      this.#begun.resolve(openedFor(this.#tools, store, this.#ending.signal));
+      const opened = openedFor(this.#tools, store, this.#ending.signal);
+      this.#far = opened.far;
+      this.#begun.resolve(opened);
     } catch (error) {
       this.#begun.reject(error);
       await store?.end(); // Else it would go on trying, and the program would not end.
@@ -109,7 +108,7 @@ export class Core {
     const { batches, turns, places, remotes, agents, clock } = this.#tools;
     this.#cleanUp?.end();
     const areOver = batches.end(STOPPED); // First: they must not begin a task in a place that gets free.
-    await Promise.all([turns.endAll(STOPPED), endAllIn(places, STOPPED), endAllIn(remotes, STOPPED)]);
+    await Promise.all([turns.endAll(STOPPED), endAllIn(places, STOPPED), endAllIn(remotes, STOPPED), this.#far?.close()]);
     await agents.endAll(); // None should be left. If one is, it must not outlive us.
     await within(clock, STOP_MS, areOver);
   }
@@ -132,10 +131,10 @@ export class Core {
   }
 
   /** How many targets the config files have. It needs no key, so it says nothing else. */
-  async counts(): Promise<Readonly<Record<"acp" | "cli" | "a2a" | "plugins", number>>> {
-    const { targets, plugins } = this.#tools;
-    const [counts, count] = await Promise.all([targets.counts(), plugins.count()]);
-    return { ...counts, plugins: count };
+  async counts(): Promise<Readonly<Record<"acp" | "cli" | "a2a" | "plugins" | "nodes", number>>> {
+    const { targets, plugins, nodes } = this.#tools;
+    const [counts, some, others] = await Promise.all([targets.counts(), plugins.count(), nodes.count()]);
+    return { ...counts, plugins: some, nodes: others };
   }
 
   /**
@@ -156,28 +155,24 @@ export class Core {
   }
 
   targets(caller: Caller): Promise<Answer> {
-    return this.#with(caller, async () => {
-      const { targets, plugins } = this.#tools;
-      const [rows, listed] = await Promise.all([targets.rows(), plugins.prepare()]);
-      const { status, body } = listOf({ folders: [], targets: [...rows, ...rowsOfPlugins(listed)] });
-      return { status, body: listed.length === 0 ? body : { ...body, plugins: statesOf(listed) } };
-    });
+    return this.#with(caller, (opened) => listTargets(this.#tools, opened, caller));
   }
 
   sessions(caller: Caller): Promise<Answer> {
-    return this.#with(caller, ({ store }) => onceSaved(store, listOf({ sessions: rowsOf(store) })));
+    return this.#with(caller, (opened) => listSessions(opened, caller, "sessions"));
   }
 
   /** The sessions that need something from the user. */
   pending(caller: Caller): Promise<Answer> {
-    return this.#with(caller, ({ store }) => {
-      return onceSaved(store, listOf({ sessions: rowsOf(store).filter((row) => needsSomething(row["attention"])) }));
-    });
+    return this.#with(caller, (opened) => listSessions(opened, caller, "pending"));
   }
 
-  show(caller: Caller, { sid: given, limit, offset, extract }: ShowQuestion): Promise<Answer> {
-    return this.#about(caller, given, async ({ store }, sid) => {
-      if (extract !== "" && extract !== "result") return refusal(400, "extract must be result");
+  show(caller: Caller, question: ShowQuestion): Promise<Answer> {
+    const { sid: given, limit, offset, extract, isTool = false } = question;
+    const wrong = extract === "" || extract === "result" ? null : refusal(400, "extract must be result");
+    const elsewhere = async (far: NodeSessions, sid: string): Promise<Answer | null> => (await far.show(caller, sid, question)) ?? (isTool ? wrong : null);
+    return this.#about(caller, given, elsewhere, async ({ store }, sid) => {
+      if (wrong !== null) return wrong;
       const entry = sid === null ? undefined : entryNow(store, sid);
       if (sid === null || entry === undefined) return extract ? this.#tools.island.conclusion() : this.#tools.island.show();
       const isRunning = store.isRunning(sid);
@@ -191,7 +186,16 @@ export class Core {
    * nobody waits for that any more.
    */
   start(caller: Caller, question: StartQuestion): Promise<Answer> {
-    return this.#with(caller, (opened) => startTask(this.#partsFrom(opened), question));
+    return this.#with(caller, (opened) => startTask(this.#partsFrom(opened), question, null, caller.hop));
+  }
+
+  /**
+   * The same for the target of another machine, which checks all but the run. Null if it is none:
+   * then nobody has asked for the `task`.
+   */
+  async startFar(caller: Caller, target: string, task: () => Omit<FarTask, "target">): Promise<Answer | null> {
+    const route = await this.#tools.nodes.route(target);
+    return route && this.#with(caller, async ({ far }) => (caller.hop ? SECOND_HOP : far.start(route, { target, ...task() })));
   }
 
   /** The same for several tasks. It may also wait for the end of all. */
@@ -199,31 +203,33 @@ export class Core {
     return this.#with(caller, (opened) => startBatch(this.#partsFrom(opened), caller, question));
   }
 
-  /** The next message in a session. */
-  send(caller: Caller, { sid, text }: { readonly sid: string; readonly text: string }): Promise<Answer> {
+  /** The next message in a session. `more` is only for Vibe Island, and for nodes, which may have one. */
+  send(caller: Caller, { sid, text, more = new Map() }: SendQuestion): Promise<Answer> {
     return this.#with(caller, async (opened) => {
-      return nodeProblem(opened.store, strip(sid)) ?? (await sendText(this.#partsFrom(opened), strip(sid), text));
+      const fields = new Map<string, JsonValue>([["text", text], ...more]);
+      return (await opened.far.post(caller, "/send", strip(sid), fields)) ?? (await sendText(this.#partsFrom(opened), strip(sid), text));
     });
   }
 
   /** Ends the turn of a session, with everything that its agent has started. */
   stop(caller: Caller, sid: string): Promise<Answer> {
     return this.#with(caller, async (opened) => {
-      return nodeProblem(opened.store, strip(sid)) ?? (await stopSession(this.#partsFrom(opened), strip(sid)));
+      return (await opened.far.post(caller, "/stop", strip(sid))) ?? (await stopSession(this.#partsFrom(opened), strip(sid)));
     });
   }
 
   /** Answers when the turns are over or the time is up. Fails with the reason of `caller.gone`. */
   wait(caller: Caller, question: WaitQuestion): Promise<Answer> {
-    return this.#with(caller, (opened) => {
+    return this.#with(caller, async (opened) => {
       const parts = this.#partsFrom(opened);
       const batch = "run" in question ? this.#tools.batches.get(question.run) : undefined;
-      return batch === undefined ? wait(parts, caller, question) : waitForBatch(parts, caller, batch, question);
+      if (batch === undefined) return wait(parts, caller, question);
+      return (await isSecondHop(parts, caller, batch)) ? SECOND_HOP : waitForBatch(parts, caller, batch, question);
     });
   }
 
   archive(caller: Caller, sid: string): Promise<Answer> {
-    return this.#about(caller, sid, async (opened, found) => {
+    return this.#about(caller, sid, (far, asked) => far.post(caller, "/archive", asked), async (opened, found) => {
       return found === null ? this.#tools.island.command() : archive(this.#partsFrom(opened), found);
     });
   }
@@ -238,13 +244,14 @@ export class Core {
       const question = transcriptQuestion(fields);
       if ("status" in question) return question;
       if ("target" in question) return this.#tools.transcripts.ofNative(question.target, question.nativeId);
-      return this.#about(caller, question.sid, ({ store }, sid, asked) => this.#tools.transcripts.ofSid(store, sid, asked));
+      // Of one on a node that is still there, the one that reads them says why it cannot.
+      return this.#about(caller, question.sid, (far, sid) => far.problem(sid), ({ store }, sid, asked) => this.#tools.transcripts.ofSid(store, sid, asked));
     });
   }
 
   /** Only sessions of Vibe Island have that. Which of the two it is counts when there is a bridge. */
-  resume(caller: Caller, _command: "resume" | "restart", sid: string): Promise<Answer> {
-    return this.#about(caller, sid, async ({ store }, _full, asked) => {
+  resume(caller: Caller, command: "resume" | "restart", sid: string): Promise<Answer> {
+    return this.#about(caller, sid, (far, asked) => far.post(caller, `/${command}`, asked), async ({ store }, _full, asked) => {
       const found = sessionOf(store, asked);
       return found === null ? this.#tools.island.command() : refusal(400, `${found.kind} session cannot resume or restart`);
     });
@@ -266,17 +273,21 @@ export class Core {
     return opened === null ? refusal(503, STOPPING) : work(opened);
   }
 
-  /** Finds the session of a sid. `work` gets null if only Vibe Island may know it, and what was asked for. */
+  /**
+   * Finds the session of a sid. `far` answers if it is on a node. If not, `work` gets null if only
+   * Vibe Island may know it, and what was asked for.
+   */
   #about(
     caller: Caller,
     given: string,
+    far: (nodes: NodeSessions, sid: string) => Promise<Answer | null>,
     work: (opened: Opened, sid: string | null, asked: string) => Promise<Answer>,
   ): Promise<Answer> {
     return this.#with(caller, async (opened) => {
       const { store } = opened;
       const asked = strip(given);
       if (asked === "") return refusal(400, "sid required");
-      return nodeProblem(store, asked) ?? sidProblem(store, asked) ?? (await work(opened, sidOf(store, asked), asked));
+      return (await far(opened.far, asked)) ?? sidProblem(store, asked) ?? (await work(opened, sidOf(store, asked), asked));
     });
   }
 }

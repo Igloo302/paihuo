@@ -25,12 +25,12 @@ from tests.test_installer import _isolated_env
 TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
 # Each is a script that prints what is in the file next to it.
-VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "a2a_vectors", "a2a_server_vectors", "plugin_vectors")
+VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "a2a_vectors", "a2a_server_vectors", "node_vectors", "plugin_vectors")
 LIMIT = 240  # Seconds for one file. The slowest takes less than a minute.
 TEST_LIMIT = 200  # For one test. The slowest takes 15 seconds, and a minute on slow processors.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
 # Those files of ts/test that take longest. The first ones ask paihuo.py the same, side by side.
-WITH_BOTH = ("side", "side-a2a", "side-a2a-server", "side-acp", "side-batches", "side-cli", "side-plugins")
+WITH_BOTH = ("side", "side-a2a", "side-a2a-server", "side-acp", "side-batches", "side-cli", "side-nodes", "side-plugins")
 WITH_SERVERS = ("check", "cli-rough", "conformance")
 # Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
 # Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
@@ -116,7 +116,9 @@ OUTSIDE = {
     "test_dispatch_matrix.MatrixTest": """
         a_loop_ends_when_no_place_is_left_and_leaves_none_taken acp_gives_to_cli cli_gives_to_plugin http_to_acp
         http_to_cli http_to_plugin many_at_once_do_not_mix_up_their_answers mcp_to_acp mcp_to_cli mcp_to_plugin
-        plugin_gives_to_acp trouble_with_one_harms_no_other""",
+        plugin_gives_to_acp trouble_with_one_harms_no_other
+        a2a_gives_to_node a_loop_over_two_machines_ends_too a_node_passes_no_request_on_to_another_node a2a_to_cli
+        an_a2a_target_of_a_node_is_a_way_around_that http_to_node mcp_to_a2a node_gives_to_node node_gives_to_plugin""",
     "test_fanout.FanoutTest": """
         async_batch_and_wait_via_http_and_mcp backpressure_and_acp_batch_yield batch_start_failure_and_timeout_isolation
         legacy_run_unchanged_and_summary_opt_in multi_sid_wait_window_timeout_returns_completed_results""",
@@ -141,6 +143,14 @@ OUTSIDE = {
         a_body_may_come_in_chunks initialize_ping_and_tools_list notifications_and_batches""",
     "test_mcp_routes.RouteTest": """
         every_route_has_a_tool without_island""",
+    "test_nodes.HopTest": """
+        two_machines_that_know_each_other""",
+    "test_nodes.SessionTest": """
+        the_files_of_a_plugin_are_paths_on_the_node the_folder_is_a_path_on_the_node""",
+    "test_nodes_errors.ErrorTest": """
+        a_node_that_sends_our_key_back a_slow_node_next_to_a_fast_one""",
+    "test_nodes_errors.MachineTest": """
+        old_sessions_are_forgotten_here_only the_answer_to_a_start_gets_lost the_node_restarts_during_a_wait""",
     "test_plugin_check.DocsTest": """
         every_message_of_the_session_is_the_real_one""",
     "test_plugin_check.ExampleTest": """

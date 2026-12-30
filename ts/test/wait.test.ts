@@ -4,12 +4,16 @@ import type { TestContext } from "node:test";
 
 import type { Answer, Caller } from "../src/core/answer.ts";
 import { Island } from "../src/core/island.ts";
+import { NodeSessions } from "../src/core/node-sessions.ts";
+import { Nodes } from "../src/core/nodes.ts";
 import type { Store } from "../src/core/store.ts";
+import { Targets } from "../src/core/targets.ts";
 import { wait } from "../src/core/wait.ts";
 import type { WaitQuestion } from "../src/core/wait.ts";
 import { endForAll } from "../src/os/clock.ts";
 import type { Clock } from "../src/os/clock.ts";
 import { Float, writeJson } from "../src/os/json.ts";
+import { Queue } from "../src/os/queue.ts";
 import { full, handStore, turn } from "./store-help.ts";
 
 // What it answers about sessions that do not run is in the vectors, see core.test.ts.
@@ -60,7 +64,10 @@ async function waiting(t: TestContext, registry: object = { runs: {}, sessions: 
   const { store, disk } = place;
   const count = new Counter();
   const ending = endForAll();
-  const parts = { store, clock: count.watch(store, place.clock), island: new Island("/nonexistent"), ending: ending.signal };
+  const { folder, say } = place;
+  const [clock, nodes] = [count.watch(store, place.clock), new Nodes(new Targets(folder, folder, say), say)];
+  const far = new NodeSessions({ store, nodes, clock, folder, home: folder, say, queue: new Queue(), environment: {}, ownKey: null, ending: ending.signal });
+  const parts = { store, clock, far, island: new Island("/nonexistent"), ending: ending.signal };
   const leave = new AbortController();
   const me: Caller = { hop: false, may: "all", gone: leave.signal };
   const ask = (question: WaitQuestion, caller = me) => {

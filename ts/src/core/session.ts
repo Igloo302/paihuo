@@ -84,7 +84,7 @@ export function sidProblem(store: Store, sid: string): Answer | null {
   return fitsSome ? refusal(409, "ambiguous sid") : refusal(404, "sid not found");
 }
 
-/** No node can be asked yet, so each of them is like one that is not in nodes.json any more. */
+/** For a sid that begins with no node of nodes.json: whether it is a session on one that was there. */
 export function nodeProblem(store: Store, sid: string): Answer | null {
   if (!sid.includes("/")) return null;
   const isThere = store.entries().some(([key, entry]) => isOnNode(entry) && key.startsWith(sid));

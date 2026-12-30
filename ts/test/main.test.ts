@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { connect, createServer } from "node:net";
 import type { AddressInfo } from "node:net";
@@ -6,11 +7,13 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { systemClock, within } from "../src/os/clock.ts";
 import { Far, task } from "./a2a-help.ts";
 import { shell, writeTargets } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
 import { ask, freePort, run, served } from "./http-help.ts";
 import type { Start } from "./http-help.ts";
+import { Box, writeNodes } from "./node-help.ts";
 import { ClaudeCode, Codex, ID, claudePath, codexPath } from "./transcript-help.ts";
 
 const root = process.getuid?.() === 0;
@@ -203,6 +206,33 @@ test("the key of paihuo goes to no other machine, and a token to no agent", asyn
   assert.ok(variables.includes("PATH=") && !variables.includes("t-1"));
   server.kill("SIGTERM");
   assert.equal(await server.over, 0);
+});
+
+test("names that nobody can look up keep no other node from being found, and paihuo from no end", async (t) => {
+  const [place, box] = [folder(t), await Box.listening(t)];
+  writeTargets(place, [shell("env", "env")]);
+  const names = Array.from({ length: 8 }, (_, n) => `off-${n}`);
+  assert.equal(spawnSync("mkfifo", names.map((name) => join(place, name))).status, 0);
+  // As for the name of a machine that is off, each lookup keeps a thread of Node busy, for as long as nobody writes into the pipe.
+  const hook = join(place, "hook.mjs");
+  fs.writeFileSync(hook, `
+    import { open } from "node:fs"; import dns from "node:dns/promises"; import { syncBuiltinESMExports } from "node:module";
+    const { lookup } = dns;
+    dns.lookup = (host, options) => host.startsWith("off-") ? new Promise((resolve) => open(host, "r", resolve)) : lookup(host, options);
+    syncBuiltinESMExports();`);
+  const server = await served(t, { folder: place, env: { LANG: "en_US.UTF-8" }, command: [process.execPath, "--import", hook, join(import.meta.dirname, "../src/main.ts")] });
+  const { sid } = JSON.parse((await server.ask("POST", "/start", '{"target": "cli:env", "text": "x"}')).body) as { sid: string };
+  await server.ask("GET", `/wait?sid=${sid}`);
+  assert.doesNotMatch(fs.readFileSync(join(place, `logs/${sid}.md`), "utf8"), /UV_THREADPOOL_SIZE/); // That is only for paihuo itself.
+  const token_file = "box.token";
+  const off = names.map((name) => [name, { url: `https://${name}`, token_file }] as const);
+  writeNodes(place, [...off, ["near", box], ["box", { url: box.url.replace("127.0.0.1", "localhost"), token_file: "near.token" }]]);
+  fs.writeFileSync(join(place, token_file), "x");
+  const { nodes } = JSON.parse((await server.ask("GET", "/targets")).body) as { nodes: object };
+  const late = "node unreachable: cannot connect: timed out";
+  assert.deepEqual(nodes, { ...Object.fromEntries(names.map((name) => [name, late])), near: "ok", box: "ok" });
+  server.kill("SIGTERM");
+  assert.equal(await within(systemClock, 10_000, server.over), 0);
 });
 
 test("200 who wait for a turn keep nobody else waiting, and at the end they are told so", async (t) => {

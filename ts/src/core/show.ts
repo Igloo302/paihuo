@@ -1,15 +1,15 @@
 /** What a session has said, in answers that never fill the context of the one who asks. */
 
-import { isJsonList, writeJson } from "../os/json.ts";
-import { countCharacters, firstCharacters, lastCharacters, resultOf, splitLines } from "../os/text.ts";
+import { isJsonList } from "../os/json.ts";
+import type { JsonValue } from "../os/json.ts";
+import { resultOf, splitLines } from "../os/text.ts";
 import type { Answer } from "./answer.ts";
 import { extractOf, jsonFieldWords } from "./conclusion.ts";
+import { ANSWER_MAX, fitted } from "./fitted.ts";
 import type { Entry } from "./frozen.ts";
 import type { Logs } from "./logs.ts";
 import { detailsOf, isKind, stateOf } from "./session.ts";
 
-/** Characters of `stdout`. */
-const ANSWER_MAX = 6000;
 const LIMIT = 20;
 
 export interface ShowQuestion {
@@ -20,12 +20,9 @@ export interface ShowQuestion {
   readonly offset: number;
   /** "result" for the conclusion only, "" for the output; anything else is refused. */
   readonly extract: string;
+  /** Whether MCP asks. As in paihuo.py, a wrong `extract` is named there before an unknown sid, unless that is on a node. */
+  readonly isTool?: boolean;
 }
-
-type Item = { readonly text: string };
-type Shown = { readonly sid: string; readonly markdown: string; readonly items: readonly Item[] } & {
-  readonly [name: string]: string | boolean | readonly Item[] | readonly string[];
-};
 
 /** The output of the latest turn. `offset` is how many of the newest lines to leave out. */
 export async function showAnswer(
@@ -40,9 +37,10 @@ export async function showAnswer(
   const lines = splitLines(markdown);
   const end = Math.max(lines.length - offset, 0);
   const count = Math.min(limit ?? LIMIT, ANSWER_MAX); // More never fit, and a log may have millions.
-  const items = lines.slice(Math.max(end - count, 0), end).map((text) => ({ text }));
+  const items = lines.slice(Math.max(end - count, 0), end).map((text) => new Map([["text", text]]));
   const files = filesOf(entry);
-  const stdout = fitted({ sid, markdown, items, ...(files.length > 0 ? { files } : {}) });
+  const page = { sid, markdown, items, ...(files.length > 0 ? { files } : {}) };
+  const stdout = fitted(new Map<string, JsonValue>(Object.entries(page)));
   return { status: 200, body: { exit_code: 0, stdout, stderr: "", ...detailsOf(entry) } };
 }
 
@@ -69,61 +67,4 @@ export async function conclusionAnswer(sid: string, entry: Entry, logs: Logs, is
 export function filesOf(entry: Entry): readonly string[] {
   const files = entry.get("files");
   return isJsonList(files) ? files.filter((path): path is string => typeof path === "string" && path !== "") : [];
-}
-
-/**
- * The JSON of it with at most 6000 characters, keeping the newest items. To cut the JSON itself
- * would leave the caller with something that cannot be parsed.
- */
-function fitted(data: Shown): string {
-  const whole = ifItFits(data);
-  if (whole !== null) return whole;
-  const { sid, items, markdown } = data;
-  const bare: Shown = markdown === "" ? data : { ...data, markdown: "", markdown_truncated: true };
-  // Nobody has asked for items, so the end of the text may take the place.
-  const ends = halves(markdown !== "" && items.length === 0);
-  const ended = firstThatFits(ends, (size) => ({ ...bare, markdown: lastCharacters(markdown, size) }));
-  if (ended !== null) return ended;
-  const text = ifItFits(bare);
-  if (text !== null) return text;
-  const cut: Shown = { ...bare, items: [], truncated: true };
-  const kept = newest(items, ANSWER_MAX - countCharacters(writeJson(cut)));
-  const last = kept.length === 0 ? items.at(-1) : undefined;
-  const short = firstThatFits(halves(last !== undefined), (size) => ({
-    ...cut,
-    items: [{ text: firstCharacters(last?.text ?? "", size) }],
-  }));
-  return short ?? ifItFits({ ...cut, items: kept }) ?? writeJson({ sid, items: [], truncated: true });
-}
-
-/** 6000, 3000, 1500 ... 1. */
-function halves(isWanted: boolean): number[] {
-  const count = isWanted ? Math.floor(Math.log2(ANSWER_MAX)) + 1 : 0;
-  return Array.from({ length: count }, (_, index) => Math.floor(ANSWER_MAX / 2 ** index));
-}
-
-function firstThatFits(sizes: readonly number[], data: (size: number) => Shown): string | null {
-  for (const size of sizes) {
-    const text = ifItFits(data(size));
-    if (text !== null) return text;
-  }
-  return null;
-}
-
-function ifItFits(data: Shown): string | null {
-  // A character has one or two units. To write down millions only to count them would take long.
-  if (data.markdown.length > 2 * ANSWER_MAX || data.items.length > ANSWER_MAX) return null;
-  const text = writeJson(data);
-  return countCharacters(text) <= ANSWER_MAX ? text : null;
-}
-
-/** As many of the last items as have a place in so many characters. */
-function newest(items: readonly Item[], room: number): readonly Item[] {
-  let left = room;
-  let from = items.length;
-  for (; from > 0; from -= 1) {
-    left -= countCharacters(writeJson({ text: items[from - 1]?.text })) + 2; // ", "
-    if (left < 0) break;
-  }
-  return items.slice(from);
 }

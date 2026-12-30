@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import type { Caller, Core } from "../src/core/core.ts";
 import { writeJson } from "../src/os/json.ts";
 import { httpVectors } from "./http-help.ts";
+import { Box, said, writeNodes } from "./node-help.ts";
 import { enable, writePlugin } from "./plugin-help.ts";
 import { KEY, bodyOf, refusal, request, routesOf, served, spy } from "./route-help.ts";
+import type { Asked } from "./route-help.ts";
 
 test("without the key there is /health, and nothing else", async (t) => {
   const ask = await served(t);
@@ -124,16 +124,26 @@ describe("routes", () => {
     }
   });
 
-  test("say what comes later", async (t) => {
-    const ask = await served(t);
-    writeFileSync(join(ask.folder, "nodes.json"), '[{"name": "box", "url": "http://127.0.0.1:1/", "token_file": "x"}]');
-    const words = (what: string) => [501, `${what} is not in the TypeScript version of paihuo yet`];
-    const start = (fields: object) => refusal(ask("POST", "/start", { body: JSON.stringify({ text: "x", ...fields }) }));
-    assert.deepEqual(await start({ target: "box/cli:x" }), words("/start on another machine"));
-    // In a batch only its own task has failed.
-    const both = await ask("POST", "/start", { body: JSON.stringify({ wait: true, text: "x", tasks: [{ target: "box/cli:x" }, { target: "x" }] }) });
-    const { sessions } = JSON.parse(both.text ?? "") as { sessions: { status: string; error: string }[] };
-    assert.deepEqual([both.status, sessions.map(({ status }) => status), sessions[0]?.error], [200, ["failed", "failed"], words("/start on another machine")[1]]);
+  test("leave it to another machine to check what is for its targets and sessions", async (t) => {
+    const [ask, box] = [await served(t), await Box.listening(t)];
+    writeNodes(ask.folder, { box });
+    const start = (fields: object, more: Asked = {}) => ask("POST", "/start", { ...more, body: JSON.stringify(fields) });
+    const odd = { text: "", report: [1.5], folder: 5, model: null };
+    assert.equal(bodyOf(await start({ target: " box/cli:stub ", run: " r ", more: 1, ...odd }))["run"], "r");
+    await start({ target: "box/cli:stub" });
+    assert.deepEqual(box.asked("/start"), [{ ...odd, target: "cli:stub" }, { target: "cli:stub" }]);
+    assert.match(box.heard[0]?.body ?? "", /"report": \[1\.5\]/);
+    // The run is only for this one, and so is the question whether the node may be asked.
+    for (const run of [5, "", " "]) assert.deepEqual(await refusal(start({ target: "box/cli:stub", run })), [400, "run must be a string"]);
+    assert.deepEqual(await refusal(start({ target: "box/cli:stub", run: 5 }, { headers: { "X-Paihuo-Hop": "1" } })), [400, "no second hop"]);
+    const send = (fields: object) => ask("POST", "/send", { body: JSON.stringify({ sid: "box/cli-stub-1", ...fields }) });
+    await send({ text: "more", steer: [null], effort: "high", other: 1 });
+    assert.deepEqual(box.asked("/send"), [{ text: "more", steer: [null], effort: "high", sid: "cli-stub-1" }]);
+    assert.deepEqual([await refusal(send({ text: "" })), await refusal(send({ text: "x", model: 5 }))], [[400, "text required"], [400, "model must be a string"]]);
+    box.script("/show", said(400, { error: "extract must be result" }));
+    assert.deepEqual(bodyOf(await ask("GET", "/show?sid=box/x&limit=2&extract=all")), { error: "extract must be result", node: "box" });
+    assert.deepEqual([await refusal(ask("GET", "/show?sid=box/x&limit=x")), box.asked("/show")], [[400, "limit must be an integer"], [{ sid: "x", limit: "2", extract: "all" }]]);
+    assert.equal((bodyOf(await ask("GET", "/health", { key: null }))["targets"] as Record<string, unknown>)["nodes"], 1);
   });
 });
 

@@ -6,6 +6,7 @@
 import { existsSync } from "node:fs";
 
 import { writeJson } from "../os/json.ts";
+import type { JsonObject } from "../os/json.ts";
 import { expandUser } from "../os/paths.ts";
 import { pythonRepr } from "../os/text.ts";
 import { laterAnswer } from "./answer.ts";
@@ -63,6 +64,6 @@ export class Island {
 }
 
 /** An answer with lists has the state of Vibe Island next to them. */
-export function listOf(lists: { readonly [name: string]: readonly Row[] }): Answer {
+export function listOf(lists: { readonly [name: string]: readonly (Row | JsonObject)[] }): Answer {
   return { status: 200, body: { exit_code: 0, stdout: writeJson(lists), stderr: "", island: ISLAND } };
 }

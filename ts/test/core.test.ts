@@ -112,7 +112,7 @@ describe("the start", () => {
     const core = await Core.prepare({ folder, home: HOME, keepDays: 0, clock, say });
     let answered = false;
     const early = core.sessions(me).finally(() => (answered = true));
-    assert.deepEqual(await core.counts(), { acp: 0, cli: 0, a2a: 0, plugins: 0 }); // For /health, which does not wait.
+    assert.deepEqual(await core.counts(), { acp: 0, cli: 0, a2a: 0, plugins: 0, nodes: 0 }); // For /health, which does not wait.
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(answered, false);
     await core.begin();

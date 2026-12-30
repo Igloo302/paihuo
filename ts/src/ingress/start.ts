@@ -5,7 +5,7 @@ import type { Answer, BatchQuestion, Caller, Core, StartQuestion } from "../core
 import { Float, isJsonList, isJsonObject } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import { countCharacters, strip } from "../os/text.ts";
-import { wordsIn } from "./questions.ts";
+import { givenIn, wordsIn } from "./questions.ts";
 import type { Fields } from "./questions.ts";
 import { WrongValue, flagIn, isYes, textOrNull, wholeNumber } from "./values.ts";
 
@@ -16,15 +16,22 @@ const ID_MAX = 64;
 
 /** `usual` is the time of a wait, in seconds, if the batch wants one and names none. */
 export async function start(core: Core, caller: Caller, fields: Fields, usual: number): Promise<Answer> {
-  if (fields("tasks") === undefined) return core.start(caller, startQuestion(fields));
-  return core.startBatch(caller, batchQuestion(fields, usual));
+  if (fields("tasks") !== undefined) return core.startBatch(caller, batchQuestion(fields, usual));
+  // The machine that has the target checks a task: it may know more than this one.
+  const task = () => ({ run: runIn(fields), fields: givenIn(fields, ["text", "report", "folder", "model", "effort"]) });
+  return (await core.startFar(caller, targetIn(fields), task)) ?? core.start(caller, startQuestion(fields));
+}
+
+function targetIn(fields: Fields): string {
+  const target = fields("target");
+  if (typeof target !== "string" || strip(target) === "") throw new WrongValue("target required");
+  return strip(target);
 }
 
 export function startQuestion(fields: Fields): StartQuestion {
-  const target = fields("target");
-  if (typeof target !== "string" || strip(target) === "") throw new WrongValue("target required");
+  const target = targetIn(fields);
   const [text, options] = [wordsIn(fields), optionsIn(fields)];
-  return { target: strip(target), text, ...options, model: optionIn(fields, "model"), effort: optionIn(fields, "effort") };
+  return { target, text, ...options, model: optionIn(fields, "model"), effort: optionIn(fields, "effort") };
 }
 
 /** What a task can have over A2A too. */

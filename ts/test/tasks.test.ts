@@ -1,4 +1,4 @@
-/** Which agent gets a task. What a command does with it is in cli.test.ts, what an agent that stays does in acp.test.ts, one on another machine is in a2a.test.ts, and several at once are in batch.test.ts. */
+/** Which agent gets a task. What a command does with it is in cli.test.ts, what an agent that stays does in acp.test.ts, those on other machines are in a2a.test.ts and node-sessions.test.ts, and several at once are in batch.test.ts. */
 
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -38,8 +38,9 @@ async function begun(t: TestContext, sessions: object = {}) {
 }
 
 test("what has its own step says so, and what is not there is refused", async (t) => {
-  const { core, start, home } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a", expired: true }, "box/cli-1": { node: "box" } });
-  for (const target of ["box/cli:x", "box/echo:one"]) assert.deepEqual(await start({ target }), later("/start on another machine"));
+  const { core, start, home } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a", expired: true }, "old/cli-1": { node: "old" } });
+  const none = { error: "node unreachable", node: "box", stderr: "token_file cannot be read: No such file or directory" };
+  for (const target of ["box/cli:x", "box/echo:one"]) assert.deepEqual(await start({ target }), { status: 502, body: none });
   assert.deepEqual(await start({ target: "echo:none" }), { status: 400, body: { error: "unknown echo target" } });
   assert.deepEqual(await start({ target: "bad:one" }), { status: 400, body: { error: "plugin cannot be used", stderr: "there is no plugins/bad/plugin.json" } });
   for (const kind of ["acp", "a2a", "cli", "grokbot", "gemini", "doubao"]) {
@@ -48,7 +49,7 @@ test("what has its own step says so, and what is not there is refused", async (t
   assert.deepEqual(await core.send(me, { sid: "a2a-1", text: "x" }), { status: 410, body: { error: "a2a session expired" } });
   assert.deepEqual(await core.send(me, { sid: "acp-1", text: "x" }), { status: 410, body: { error: "acp session expired" } });
   const gone = { status: 410, body: { error: "node is gone" } };
-  assert.deepEqual([await core.send(me, { sid: "box/cli-1", text: "x" }), await core.stop(me, " box/cli-1 ")], [gone, gone]);
+  assert.deepEqual([await core.send(me, { sid: "old/cli-1", text: "x" }), await core.stop(me, " old/cli-1 ")], [gone, gone]);
   // Without Vibe Island as in Python. If it is there, nobody may think that it has failed.
   for (const target of ["claude", "echo", "Echo:one", "ech:one", "echo2:one", ":one"]) assert.equal((await start({ target })).body["exit_code"], 127, target);
   mkdirSync(join(home, ".vibe-island/bin"), { recursive: true });

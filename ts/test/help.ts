@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 /** tests/test_ts.py names the Python that it runs with. */
 export const PYTHON = process.env["PYTHON"] || "python3";
@@ -147,6 +149,14 @@ export async function until(what: string, check: () => boolean | Promise<boolean
     if (performance.now() > end) throw new Error(`waited in vain: ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+}
+
+/** Bytes that this process still needs, without what nobody can reach any more. */
+export function usedMemory(): number {
+  setFlagsFromString("--expose-gc");
+  (runInNewContext("gc") as () => void)();
+  const { heapUsed, external } = process.memoryUsage();
+  return heapUsed + external;
 }
 
 /** Milliseconds that this process has worked. Unlike a clock, it does not count what others do at the same time. */

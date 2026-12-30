@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -19,6 +20,8 @@ const PASS = [
   "show-refusals", "sid-refusals", "health-fields", "health-counts", "batch-refusals", "batch", "batch-tool", "batch-run",
   "batch-again", "batch-long", "wait-sids", "wait-island", "content-type",
 ];
+/** With other machines too: this one itself, and one that is not there. */
+const PASS_WITH_PEERS = ["targets-peers", "hop-lists", "hop-second", "peer-errors", "peer-gone", "wait-peers"];
 /** With a target that gets some tasks, a command, an agent that stays or a plugin. */
 const PASS_WITH_TARGET = [
   "start-fields", "start-folder", "start", "start-ignored", "wait-running", "send-running", "wait", "wait-run", "wait-timeout",
@@ -47,6 +50,9 @@ async function passed(t: TestContext, ...more: string[]): Promise<string[]> {
   writePlugin(place, "slow", { script: AGENT, accepts: ["folder", "model"] });
   enable(place, "slow");
   const server = await served(t, { folder: place });
+  // With a target, all of its sessions would be there twice.
+  const peers = more.length > 0 ? [] : [{ name: "self", url: `http://127.0.0.1:${server.port}` }, { name: "off", url: "http://127.0.0.1:1" }];
+  writeFileSync(join(place, "nodes.json"), JSON.stringify(peers.map((peer) => ({ ...peer, token_file: "api-key.txt" }))));
   const args = [`http://127.0.0.1:${server.port}`, "--key-file", join(place, "api-key.txt"), "--json", ...more];
   // Not spawnSync(): somebody has to read what the server says meanwhile.
   const child = spawn(PYTHON, [join(ROOT, "tests/conformance"), ...args], { stdio: ["ignore", "pipe", "inherit"] });
@@ -60,7 +66,9 @@ async function passed(t: TestContext, ...more: string[]): Promise<string[]> {
 }
 
 test("SPEC.md: what this version has is right, and all else says that it comes later", async (t) => {
-  assert.deepEqual(await passed(t), PASS);
+  const found = await passed(t);
+  assert.deepEqual(found.filter((name) => !PASS_WITH_PEERS.includes(name)), PASS);
+  assert.deepEqual(new Set(found), new Set([...PASS, ...PASS_WITH_PEERS]));
 });
 
 for (const target of ["cli:slow", "acp:slow", "slow:one"]) {

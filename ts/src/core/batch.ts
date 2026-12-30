@@ -6,14 +6,19 @@
  * session is none of the batch. No call ends a batch, and it goes on if nobody waits for it.
  */
 
-import { spentSeconds, within } from "../os/clock.ts";
+import { endForAll, spentSeconds, within } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import { describeError, errorCode, traceOf } from "../os/errors.ts";
 import { Float } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
-import { oneLine } from "../os/text.ts";
-import { refusal } from "./answer.ts";
+import { firstCharacters, oneLine } from "../os/text.ts";
+import { WORDS_MAX, refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
+import { frozen } from "./frozen.ts";
+import { wordsIn } from "./node-answers.ts";
+import { isRoute } from "./node-sessions.ts";
+import { FarFollower } from "./node-tasks.ts";
+import { OVER } from "./node-waits.ts";
 import { conclusionIn } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
 import { startTask, stopSession } from "./tasks.ts";
@@ -49,13 +54,20 @@ export class Batch {
   /** What there is to say about each task at this moment. */
   readonly #rows: (() => WaitRow)[];
   readonly #wakes = new Set<() => void>();
+  /** Whether another paihuo has sent it. Then no task of it goes on to a third one. */
+  readonly #hop: boolean;
+  /** Aborted when no more tasks begin. Nobody here ends those on other machines, so nobody waits for them any more. */
+  readonly #ending = endForAll();
+  /** The sessions on other machines whose conclusion did not come, and what becomes of their rows if it does. */
+  readonly #unclear = new Map<string, { readonly isLater: () => boolean; readonly clear: (row: WaitRow) => void }>();
   /** Why no more tasks begin. */
   #ended: string | null = null;
 
-  constructor(parts: BatchParts, run: string, most: number, tasks: readonly BatchTask[]) {
+  constructor(parts: BatchParts, run: string, most: number, tasks: readonly BatchTask[], hop = false) {
     this.run = run;
     this.most = most;
     this.#parts = parts;
+    this.#hop = hop;
     this.#rows = tasks.map((task) => {
       const row = rowOf(task, { activity: "queued", status: "queued" });
       return () => row;
@@ -80,6 +92,21 @@ export class Batch {
   /** Begins no more tasks: they have failed for this reason. Those that run are for others to end. */
   end(reason: string): void {
     this.#ended ??= reason;
+    this.#ending.abort();
+  }
+
+  /** The sessions whose turn is over, but nobody has said how it went. After the next message nobody can any more. */
+  get unclear(): string[] {
+    return [...this.#unclear].filter(([, { isLater }]) => !isLater()).map(([sid]) => sid);
+  }
+
+  /** What somebody has found out about them since, in the rows of a wait. */
+  clear(rows: readonly WaitRow[]): void {
+    const left = this.unclear;
+    for (const row of rows) {
+      const sid = String(row["sid"]);
+      if (left.includes(sid) && OVER.includes(row["activity"]) && !row["error"]) this.#unclear.get(sid)?.clear(row);
+    }
   }
 
   async #work(tasks: readonly BatchTask[]): Promise<void> {
@@ -101,10 +128,12 @@ export class Batch {
     try {
       const answer = await this.#start(task, joined);
       joined();
-      const { sid: found, ignored } = answer.body;
-      if (typeof found !== "string" || found === "") return this.#settle(n, this.#refusedRow(task, answer));
+      const { status, body: { sid: found, ignored } } = answer;
+      // A refusal may name a session, too. That one does not belong to this task.
+      if (status !== 200 || typeof found !== "string" || found === "") return this.#settle(n, this.#refusedRow(task, answer));
       sid = found;
-      await this.#follow(n, task, found, ignored as WaitRow[string]);
+      const unused = ignored as WaitRow[string];
+      await (found.includes("/") ? this.#followFar(n, task, found, unused) : this.#follow(n, task, found, unused));
     } catch (error) {
       if (errorCode(error) === "") this.#parts.say(traceOf(error)); // It is not a full disk but a mistake of ours.
       this.#settle(n, { ...failedRow(task, `internal error: ${describeError(error)}`), sid });
@@ -113,7 +142,7 @@ export class Batch {
 
   async #start({ task, limit }: BatchTask, joined: () => void): Promise<Answer> {
     if (this.#ended !== null) return refusal(503, this.#ended);
-    return startTask(this.#parts, { ...task, run: this.run }, { ms: (limit ?? LINE_SEC) * 1000, joined });
+    return startTask(this.#parts, { ...task, run: this.run }, { ms: (limit ?? LINE_SEC) * 1000, joined }, this.#hop);
   }
 
   /** For a task that has no session. That is no reason to refuse the batch. */
@@ -163,6 +192,29 @@ export class Batch {
     this.#settle(n, { ...row, sid, status: "timed_out", duration_sec: spent, process_exit_code: exit, ignored });
   }
 
+  /** The same for a session on another machine: that one is asked, again and again. */
+  async #followFar(n: number, task: BatchTask, sid: string, ignored: WaitRow[string]): Promise<void> {
+    const { far, clock } = this.#parts;
+    const began = clock.now();
+    const spent = (): Float => new Float(spentSeconds(clock.now() - began));
+    const failed = (reason: string): void => this.#settle(n, { ...failedRow(task, reason), sid, duration_sec: spent(), ignored });
+    let follower: FarFollower | null = null;
+    this.#rows[n] = () => rowOf(task, { sid, activity: "processing", status: "running", duration_sec: spent(), attention: follower?.attention, ignored });
+    const place = await far.placeOf(sid, false);
+    if (!isRoute(place)) return failed("node is gone");
+    follower = new FarFollower(far, clock, { route: place, began, limit: task.limit });
+    const end = await follower.end(this.#ending.signal);
+    if (end === null) return failed(this.#ended ?? "");
+    if (end.isUnclear) {
+      const clear = (row: WaitRow): void => {
+        this.#unclear.delete(sid);
+        this.#settle(n, rowOf(task, { ...row, ignored }));
+      };
+      this.#unclear.set(sid, { isLater: follower.isLater, clear });
+    }
+    this.#settle(n, rowOf(task, { ...end, sid, ignored }));
+  }
+
   /** As /stop does it. */
   async #stop(sid: string): Promise<void> {
     try {
@@ -172,8 +224,11 @@ export class Batch {
     }
   }
 
+  /** The row gets copies of its texts: one that was cut out of a long answer of a node would keep all of that in memory. */
   #settle(n: number, row: WaitRow): void {
-    this.#rows[n] = () => row;
+    const fields = Object.entries(row).map(([name, value]) => [name, value === undefined ? value : frozen(value)]);
+    const kept = Object.fromEntries(fields) as WaitRow;
+    this.#rows[n] = () => kept;
     for (const wake of this.#wakes) wake();
   }
 }
@@ -186,7 +241,7 @@ function rowOf({ id, task: { target } }: BatchTask, { sid = null, activity, stat
 
 function failedRow(task: BatchTask, reason: string, stderr?: Answer["body"][string]): WaitRow {
   const error = oneLine(reason) || "failed";
-  const more = stderr ? String(stderr) : undefined;
+  const more = firstCharacters(wordsOf(stderr), WORDS_MAX) || undefined;
   return rowOf(task, { activity: "failed", status: "failed", result: conclusionIn(`FAIL ${error}`), error, stderr: more });
 }
 
@@ -196,6 +251,7 @@ function reasonOf({ status, body: { error, stderr, stdout } }: Answer): string {
   return words.map(wordsOf).find((word) => word !== "") ?? "";
 }
 
+/** What a node calls an error may be anything. */
 function wordsOf(value: Answer["body"][string]): string {
-  return value ? oneLine(String(value)) : "";
+  return wordsIn(value as JsonValue | undefined);
 }

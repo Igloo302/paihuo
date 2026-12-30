@@ -12,10 +12,10 @@ import { HttpError } from "../os/http-client.ts";
 import type { Answer, HttpFault } from "../os/http-client.ts";
 import { askJson } from "../os/json-request.ts";
 import type { JsonQuestion } from "../os/json-request.ts";
-import type { JsonValue } from "../os/json.ts";
+import type { JsonObject, JsonValue } from "../os/json.ts";
 import { expandUser } from "../os/paths.ts";
-import { strip } from "../os/text.ts";
-import { isThisMachine, originOf } from "../os/url.ts";
+import { pythonRepr, strip } from "../os/text.ts";
+import { isHttpUrl, isThisMachine, originOf } from "../os/url.ts";
 import { VERSION } from "../version.ts";
 import { isSameFile } from "./folders.ts";
 
@@ -53,6 +53,25 @@ export interface Access {
   readonly tokenFile: string | null;
   /** Whether the token may go to another machine without TLS. */
   readonly allowHttp: boolean;
+}
+
+/** That of an entry in a config file; null if something is wrong with it. */
+export function accessIn(item: JsonObject): Access | null {
+  const url = item.get("url");
+  const allowHttp = item.has("allow_http") ? item.get("allow_http") : false;
+  const [tokenEnv, tokenFile] = [item.get("token_env") ?? null, item.get("token_file") ?? null];
+  if (typeof url !== "string" || !isHttpUrl(url) || typeof allowHttp !== "boolean") return null;
+  if (!isTextOrNull(tokenEnv) || !isTextOrNull(tokenFile) || (tokenEnv !== null && tokenFile !== null)) return null;
+  return { url, tokenEnv, tokenFile, allowHttp };
+}
+
+function isTextOrNull(value: JsonValue): value is string | null {
+  return value === null || (typeof value === "string" && strip(value) !== "");
+}
+
+/** For stderr, about an entry that has the token itself. */
+export function tokenInFile(kind: string, name: string): string {
+  return `${kind} ${pythonRepr(name)} is ignored: a token does not belong in the file; use token_env or token_file`;
 }
 
 /** What opens this paihuo. The core does not know it, and asks. */
@@ -119,8 +138,13 @@ async function firstLine(path: string): Promise<string> {
 
 /** Clean text to show or to keep: the other side may repeat what it was sent, also in JSON. */
 export function withoutToken(text: string, token: string | null): string {
-  const shapes = token === null || token === "" ? [] : new Set([token, JSON.stringify(token).slice(1, -1)]);
-  return [...shapes].reduce((found, shape) => found.replaceAll(shape, "[token]"), text).toWellFormed();
+  return tokenCleaner(token)(text);
+}
+
+/** The same for many texts. */
+export function tokenCleaner(token: string | null): (text: string) => string {
+  const shapes = token === null || token === "" ? [] : [...new Set([token, JSON.stringify(token).slice(1, -1)])];
+  return (text) => shapes.reduce((found, shape) => found.replaceAll(shape, "[token]"), text).toWellFormed();
 }
 
 /** How each fault of a request is called here, and whether another try may help. */

@@ -6,6 +6,7 @@
  * for them in stderr.log to explain a start that has failed.
  */
 
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
 
@@ -17,6 +18,7 @@ import { routes } from "./ingress/http.ts";
 import { HOST, listen } from "./ingress/listen.ts";
 import { StartError, UnsupportedSystemError, describeError, errorCode } from "./os/errors.ts";
 import { LockError, lockFolder } from "./os/lock.ts";
+import { NODE_NEEDS, isLookingUp } from "./os/names.ts";
 import { agentEnvironment, readSettings } from "./settings.ts";
 
 /** main.ts, or paihuo.mjs if this is the file that ts/pack makes of all of it. */
@@ -34,13 +36,22 @@ function say(line: string): void {
   }
 }
 
+/** Ends with 0. As long as a name is looked up, Node itself would not end, and with a machine that is off that takes long. */
+function leave(): never {
+  const nothing = ["/usr/bin/true", "/bin/true"].find((path) => existsSync(path));
+  if (isLookingUp() && nothing !== undefined) process.execve?.(nothing, [nothing], {});
+  process.exit(0);
+}
+
 async function start(folder: string): Promise<void> {
+  const environment = agentEnvironment({ ...process.env });
+  // Not for the agents, and before anything asks the system for a file or a name.
+  for (const [name, value] of Object.entries(NODE_NEEDS)) process.env[name] ??= value;
   const { port, ...settings } = readSettings(process.env, homedir());
   await lockFolder(folder); // Until the end of the process. Nothing is changed before.
   const text = await readOrCreateKey(folder, say);
   const [key, hide] = [new Key(text), withoutKey(text)];
   const sayWithoutKey = (line: string): void => say(hide(line));
-  const environment = agentEnvironment(process.env);
   const ownKey = { is: (token: string) => key.is(token), file: keyFile(folder) };
   const core = await Core.prepare({ ...settings, folder, environment, ownKey, say: sayWithoutKey });
   const server = await listen(port, routes(core, key, sayWithoutKey), sayWithoutKey);
@@ -50,7 +61,7 @@ async function start(folder: string): Promise<void> {
     core.giveUp();
     await server.end();
     await core.end();
-    process.exit(0);
+    leave();
   };
   let ending: Promise<void> | null = null;
   for (const signal of SIGNALS) process.on(signal, () => (ending ??= end()));

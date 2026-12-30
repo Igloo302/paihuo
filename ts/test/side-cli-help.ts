@@ -209,6 +209,11 @@ export class Pair {
     for (const [n, place] of this.#places.entries()) writeFileSync(join(place, name), JSON.stringify(rows[n]));
   }
 
+  /** The same file for both, such as one with a token. */
+  keep(name: string, text: string): void {
+    for (const place of this.#places) writeFileSync(join(place, name), text, { mode: 0o600 });
+  }
+
   /** What has another name in each folder is called the same in all that is compared. Both have to run. */
   call(name: string, ...texts: readonly [string, string]): void {
     for (const [n, { plain }] of this.#sides.entries()) plain.call(texts[n] ?? "", name);
