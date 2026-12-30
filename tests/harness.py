@@ -176,6 +176,15 @@ def load_module(path):
     return module
 
 
+def write_island(path, script):
+    """A stand-in for the command of Vibe Island, in Python. `args` is what it is asked."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write("#!%s\nimport json, sys\nargs = sys.argv[2:]\n" % sys.executable)
+        fh.write(script)
+    os.chmod(path, 0o755)
+
+
 PORT_SEC = 300  # So long a port that was chosen belongs to its test, even if nobody listens there.
 
 
@@ -278,10 +287,7 @@ class ServerCase(unittest.TestCase):
 
     def fake_island(self, script):
         path = os.path.join(self.dir, "fake-island")
-        with open(path, "w") as fh:
-            fh.write("#!%s\nimport json, sys\nargs = sys.argv[2:]\n" % sys.executable)
-            fh.write(script)
-        os.chmod(path, 0o755)
+        write_island(path, script)
         self.mod.ISLAND = path
 
     def call(self, method, path, body=None, key=None, raw=None):

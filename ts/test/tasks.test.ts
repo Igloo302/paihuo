@@ -1,7 +1,7 @@
 /** Which agent gets a task. What a command does with it is in cli.test.ts, what an agent that stays does in acp.test.ts, one on another machine is in a2a.test.ts, and several at once are in batch.test.ts. */
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -12,6 +12,7 @@ import { writeSpeakers } from "./acp-help.ts";
 import { Far, task } from "./a2a-help.ts";
 import { cliVectors, shell, writeTargets } from "./cli-help.ts";
 import { installation } from "./core-help.ts";
+import { writeIsland } from "./island-help.ts";
 import { enable, writePlugin } from "./plugin-help.ts";
 
 const me: Caller = { hop: false, may: "all", gone: new AbortController().signal };
@@ -31,14 +32,14 @@ async function begun(t: TestContext, sessions: object = {}) {
   writePlugin(folder, "echo", { script: 'open; say "RESULT: $PWD"; over; hear', accepts: ["effort"] });
   // The first one would like to be a node.
   enable(folder, "echo", "box/echo", "bad");
-  const core = await Core.prepare({ folder, home, keepDays: 0, say, environment: process.env });
+  const core = await Core.prepare({ folder, home, keepDays: 0, say, environment: process.env, running: async () => "" });
   await core.begin();
   t.after(() => core.stopAgents().then(() => core.end()));
   return { ...place, core, home, start: (task: Partial<StartQuestion>) => core.start(me, { ...TASK, ...task }) };
 }
 
 test("what has its own step says so, and what is not there is refused", async (t) => {
-  const { core, start, home } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a", expired: true }, "box/cli-1": { node: "box" } });
+  const { core, start } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a", expired: true }, "box/cli-1": { node: "box" } });
   for (const target of ["box/cli:x", "box/echo:one"]) assert.deepEqual(await start({ target }), later("/start on another machine"));
   assert.deepEqual(await start({ target: "echo:none" }), { status: 400, body: { error: "unknown echo target" } });
   assert.deepEqual(await start({ target: "bad:one" }), { status: 400, body: { error: "plugin cannot be used", stderr: "there is no plugins/bad/plugin.json" } });
@@ -49,13 +50,18 @@ test("what has its own step says so, and what is not there is refused", async (t
   assert.deepEqual(await core.send(me, { sid: "acp-1", text: "x" }), { status: 410, body: { error: "acp session expired" } });
   const gone = { status: 410, body: { error: "node is gone" } };
   assert.deepEqual([await core.send(me, { sid: "box/cli-1", text: "x" }), await core.stop(me, " box/cli-1 ")], [gone, gone]);
-  // Without Vibe Island as in Python. If it is there, nobody may think that it has failed.
-  for (const target of ["claude", "echo", "Echo:one", "ech:one", "echo2:one", ":one"]) assert.equal((await start({ target })).body["exit_code"], 127, target);
-  mkdirSync(join(home, ".vibe-island/bin"), { recursive: true });
-  writeFileSync(join(home, ".vibe-island/bin/island"), "");
-  chmodSync(join(home, ".vibe-island/bin/island"), 0o755);
-  assert.deepEqual(await start({ target: "claude" }), later("/start for Vibe Island"));
-  assert.deepEqual([await core.send(me, { sid: "none", text: "x" }), await core.stop(me, "none")], ["/send", "/stop"].map((what) => later(`${what} for Vibe Island`)));
+});
+
+test("what is none of ours goes to Vibe Island", async (t) => {
+  const { core, start, home } = await begun(t);
+  const targets = ["claude", "echo", "Echo:one", "ech:one", "echo2:one", ":one"];
+  for (const target of targets) assert.equal((await start({ target })).body["exit_code"], 127, target);
+  const path = writeIsland(home, 'printf "%s|" "$@"');
+  for (const target of targets) assert.deepEqual((await start({ target, model: "m" })).body, { exit_code: 0, stdout: `start|${target}|x|--model|m|`, stderr: "" });
+  const answers = [await core.send(me, { sid: " none ", text: "x" }), await core.stop(me, "none"), await core.archive(me, "none"), await core.resume(me, "restart", "none")];
+  assert.deepEqual(answers.map(({ body }) => body["stdout"]), ["send|none|x|", "stop|none|", "archive|none|", "restart|none|"]);
+  writeFileSync(path, "#!/bin/sh\necho no >&2; exit 3");
+  assert.deepEqual((await start({ target: "claude" })).body, { exit_code: 3, stdout: "", stderr: "no\n" }); // Nobody knows which programs run.
 });
 
 test("a task that names what its target cannot use is told so, if it has begun", async (t) => {

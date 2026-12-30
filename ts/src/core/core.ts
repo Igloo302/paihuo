@@ -1,7 +1,8 @@
 /**
  * What paihuo does, for whoever asks: HTTP, MCP and A2A today, later an inbox.
  *
- * Nothing here knows how a request gets in. Tasks go to acp:, cli: and a2a: targets and plugins.
+ * Nothing here knows how a request gets in. Tasks go to acp:, cli: and a2a: targets, to plugins and
+ * to Vibe Island.
  */
 
 import { join } from "node:path";
@@ -19,17 +20,17 @@ import { CleanUp } from "./cleanup.ts";
 import type { ClientTasks } from "./client-tasks.ts";
 import { openedFor, toolsFor } from "./core-parts.ts";
 import type { CoreParts, Opened, Tools } from "./core-parts.ts";
-import { listOf } from "./island.ts";
-import type { IslandQuestion } from "./island.ts";
+import type { IslandState } from "./island-health.ts";
+import type { IslandQuestion } from "./island-words.ts";
+import { listSessions, listTargets } from "./lists.ts";
 import { endAllIn } from "./places.ts";
-import { rowsOfPlugins, statesOf } from "./plugins.ts";
-import { entryNow, needsSomething, nodeProblem, rowsOf, sessionOf, sidOf, sidProblem } from "./session.ts";
+import { entryNow, needsSomething, nodeProblem, sessionOf, sidOf, sidProblem } from "./session.ts";
 import { settleSessions } from "./settle.ts";
 import { conclusionAnswer, showAnswer } from "./show.ts";
 import type { ShowQuestion } from "./show.ts";
 import { Store } from "./store.ts";
 import { sendText, startTask, stopSession } from "./tasks.ts";
-import type { StartQuestion } from "./tasks.ts";
+import type { SendQuestion, StartQuestion } from "./tasks.ts";
 import { transcriptQuestion } from "./transcript.ts";
 import { STOP_MS } from "./turns.ts";
 import { onceSaved, wait } from "./wait.ts";
@@ -39,12 +40,13 @@ export { A2A_CODES, A2A_STATES, A2aError, envelope, isA2aVersion, textParts, wro
 export type { Answer, Caller } from "./answer.ts";
 export type { BatchQuestion } from "./batches.ts";
 export type { ClientTask, TaskPlace } from "./client-tasks.ts";
-export { ISLAND } from "./island.ts";
-export type { IslandQuestion } from "./island.ts";
+export { HINT } from "./island.ts";
+export type { IslandCommand } from "./island-program.ts";
+export type { IslandQuestion } from "./island-words.ts";
 export type { Programs } from "./conversations.ts";
 export type { CoreParts } from "./core-parts.ts";
 export type { ShowQuestion } from "./show.ts";
-export type { StartQuestion } from "./tasks.ts";
+export type { SendQuestion, StartQuestion } from "./tasks.ts";
 export { SIDS_MAX, WAIT_MAX_SEC } from "./wait.ts";
 export type { WaitQuestion } from "./wait.ts";
 
@@ -106,10 +108,10 @@ export class Core {
    * so, and whoever has waited for one of them is told.
    */
   async stopAgents(): Promise<void> {
-    const { batches, turns, places, remotes, agents, clock } = this.#tools;
+    const { batches, turns, places, remotes, island, agents, clock } = this.#tools;
     this.#cleanUp?.end();
     const areOver = batches.end(STOPPED); // First: they must not begin a task in a place that gets free.
-    await Promise.all([turns.endAll(STOPPED), endAllIn(places, STOPPED), endAllIn(remotes, STOPPED)]);
+    await Promise.all([turns.endAll(STOPPED), endAllIn(places, STOPPED), endAllIn(remotes, STOPPED), island.end()]);
     await agents.endAll(); // None should be left. If one is, it must not outlive us.
     await within(clock, STOP_MS, areOver);
   }
@@ -138,6 +140,11 @@ export class Core {
     return { ...counts, plugins: count };
   }
 
+  /** Whether Vibe Island can be used. It may take a few seconds to find out, and needs no key either. */
+  islandState(): Promise<IslandState> {
+    return this.#tools.island.state();
+  }
+
   /**
    * The `acp:` or `cli:` target of this machine with this id, or null. It needs no key either:
    * whoever asks for the card of an agent knows its name.
@@ -156,30 +163,24 @@ export class Core {
   }
 
   targets(caller: Caller): Promise<Answer> {
-    return this.#with(caller, async () => {
-      const { targets, plugins } = this.#tools;
-      const [rows, listed] = await Promise.all([targets.rows(), plugins.prepare()]);
-      const { status, body } = listOf({ folders: [], targets: [...rows, ...rowsOfPlugins(listed)] });
-      return { status, body: listed.length === 0 ? body : { ...body, plugins: statesOf(listed) } };
-    });
+    return this.#with(caller, () => listTargets(this.#tools));
   }
 
   sessions(caller: Caller): Promise<Answer> {
-    return this.#with(caller, ({ store }) => onceSaved(store, listOf({ sessions: rowsOf(store) })));
+    return this.#with(caller, ({ store }) => listSessions(store, this.#tools.island));
   }
 
   /** The sessions that need something from the user. */
   pending(caller: Caller): Promise<Answer> {
-    return this.#with(caller, ({ store }) => {
-      return onceSaved(store, listOf({ sessions: rowsOf(store).filter((row) => needsSomething(row["attention"])) }));
-    });
+    return this.#with(caller, ({ store }) => listSessions(store, this.#tools.island, (row) => needsSomething(row["attention"])));
   }
 
   show(caller: Caller, { sid: given, limit, offset, extract }: ShowQuestion): Promise<Answer> {
-    return this.#about(caller, given, async ({ store }, sid) => {
+    return this.#about(caller, given, async ({ store }, sid, asked) => {
       if (extract !== "" && extract !== "result") return refusal(400, "extract must be result");
+      const { island } = this.#tools;
       const entry = sid === null ? undefined : entryNow(store, sid);
-      if (sid === null || entry === undefined) return extract ? this.#tools.island.conclusion() : this.#tools.island.show();
+      if (sid === null || entry === undefined) return extract ? island.conclusion(asked) : island.show(asked, limit, offset);
       const isRunning = store.isRunning(sid);
       if (extract) return onceSaved(store, conclusionAnswer(sid, entry, this.#tools.logs, isRunning));
       return onceSaved(store, showAnswer(sid, entry, this.#tools.logs, isRunning, limit, offset));
@@ -200,9 +201,9 @@ export class Core {
   }
 
   /** The next message in a session. */
-  send(caller: Caller, { sid, text }: { readonly sid: string; readonly text: string }): Promise<Answer> {
+  send(caller: Caller, { sid, ...message }: SendQuestion): Promise<Answer> {
     return this.#with(caller, async (opened) => {
-      return nodeProblem(opened.store, strip(sid)) ?? (await sendText(this.#partsFrom(opened), strip(sid), text));
+      return nodeProblem(opened.store, strip(sid)) ?? (await sendText(this.#partsFrom(opened), { ...message, sid: strip(sid) }));
     });
   }
 
@@ -223,8 +224,8 @@ export class Core {
   }
 
   archive(caller: Caller, sid: string): Promise<Answer> {
-    return this.#about(caller, sid, async (opened, found) => {
-      return found === null ? this.#tools.island.command() : archive(this.#partsFrom(opened), found);
+    return this.#about(caller, sid, async (opened, found, asked) => {
+      return found === null ? this.#tools.island.tell(["archive", asked]) : archive(this.#partsFrom(opened), found);
     });
   }
 
@@ -242,17 +243,17 @@ export class Core {
     });
   }
 
-  /** Only sessions of Vibe Island have that. Which of the two it is counts when there is a bridge. */
-  resume(caller: Caller, _command: "resume" | "restart", sid: string): Promise<Answer> {
+  /** Only sessions of Vibe Island have that. */
+  resume(caller: Caller, command: "resume" | "restart", sid: string): Promise<Answer> {
     return this.#about(caller, sid, async ({ store }, _full, asked) => {
       const found = sessionOf(store, asked);
-      return found === null ? this.#tools.island.command() : refusal(400, `${found.kind} session cannot resume or restart`);
+      return found === null ? this.#tools.island.tell([command, asked]) : refusal(400, `${found.kind} session cannot resume or restart`);
     });
   }
 
-  /** For everything else that only Vibe Island has. The question counts when there is a bridge. */
-  island(caller: Caller, _question: IslandQuestion): Promise<Answer> {
-    return this.#with(caller, async () => this.#tools.island.command());
+  /** For everything else that only Vibe Island has. */
+  island(caller: Caller, question: IslandQuestion): Promise<Answer> {
+    return this.#with(caller, () => this.#tools.island.answer(question));
   }
 
   /** All that tasks, batches and waits need. */

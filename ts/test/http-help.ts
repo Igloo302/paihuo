@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -191,6 +191,7 @@ export interface Program {
 }
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
+const PS_PRELOAD = join(import.meta.dirname, "ps-preload.ts");
 export const ROOT = join(import.meta.dirname, "../..");
 const LISTENS = /^paihuo listening on http:\/\/127\.0\.0\.1:(\d+)$/m;
 
@@ -203,6 +204,8 @@ export interface Start {
   readonly old?: boolean;
   /** What starts the new version, if it is not src/main.ts. */
   readonly command?: readonly string[];
+  /** A program in the place of /bin/ps. It has to be there if there is a stand-in for Vibe Island that may fail. */
+  readonly ps?: string;
 }
 
 /**
@@ -215,13 +218,14 @@ export function variables(env: Readonly<Record<string, string>> = {}): Record<st
 }
 
 /** Starts paihuo in a process of its own, for such a user. The test ends it. */
-export function run(t: TestContext, { folder, env = {}, args = [], old = false, command = [process.execPath, MAIN] }: Start): Program {
-  if (old) return runOld(t, { folder, args, env: variables(env) });
+export function run(t: TestContext, { folder, env = {}, args = [], old = false, ps, command = [process.execPath, ...(ps === undefined ? [] : ["--import", PS_PRELOAD]), MAIN] }: Start): Program {
+  if (old) return runOld(t, { folder, args, env: variables({ ...(ps === undefined ? {} : { TEST_PS: ps }), ...env }), script: ps === undefined ? "paihuo.py" : "with-ps.py" });
   // With it a start of this version takes a quarter of the processor time.
   const cache = process.env["NODE_COMPILE_CACHE"];
   const quick = cache === undefined ? {} : { NODE_COMPILE_CACHE: cache };
   const [name = "", ...words] = [...command, ...args];
-  const child = spawn(name, words, { cwd: folder, env: variables({ ...quick, ...env }), stdio: ["ignore", "pipe", "pipe"] });
+  const all = variables({ ...quick, ...(ps === undefined ? {} : { TEST_PS: ps }), ...env });
+  const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
   let [said, complaints] = ["", ""];
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding("utf8").on("data", (piece: string) => {
@@ -241,12 +245,16 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false, 
   return { said: () => said, complained: () => complaints, deafen, kill: (signal) => void child.kill(signal), over };
 }
 
+/** What starts paihuo.py with the program in TEST_PS in the place of /bin/ps. */
+const WITH_PS = "import os\nimport paihuo\npaihuo.PS = os.environ['TEST_PS']\npaihuo.main()\n";
+
 /** paihuo.py, which says its words into files. */
-function runOld(t: TestContext, { folder, args, env }: Required<Omit<Start, "old" | "command">>): Program {
+function runOld(t: TestContext, { folder, args, env, script }: Required<Pick<Start, "folder" | "args" | "env">> & { readonly script: string }): Program {
   copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
+  if (script !== "paihuo.py") writeFileSync(join(folder, script), WITH_PS);
   const place = newFolder(t);
   const [out, err] = [join(place, "out"), join(place, "err")];
-  const { pid, over } = fork({ args: [join(folder, "paihuo.py"), ...args], cwd: folder, env, out, err });
+  const { pid, over } = fork({ args: [join(folder, script), ...args], cwd: folder, env, out, err });
   const read = (path: string): string => (existsSync(path) ? readFileSync(path, "utf8") : "");
   let isOver = false;
   void over.then(() => (isOver = true));

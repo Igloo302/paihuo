@@ -87,12 +87,14 @@ describe("unpacked, with the Node of its archive", { skip: WITHOUT_ESBUILD || WI
     // All of them would take too long, and side.test.ts asks them. These say whether something got lost on the way.
     const some = questions(KEY, packed.sids, []).filter(({ slow = false }, n) => !slow && n % 5 === 0);
     assert.ok(some.length > 100, `${some.length}`);
+    let silent = 0; // To an empty line, neither says anything.
     for (const { name, bytes, half = false } of some) {
       const answers = await Promise.all([here, there].map(({ port }) => ask(port, bytes, { half })));
       const [ours, theirs] = answers.map(({ all }) => all.replace(/^Date: .*$/m, "Date: X"));
-      assert.match(ours ?? "", /^HTTP\/1\.1 \d/, name);
+      if (!/^HTTP\/1\.1 \d/.test(ours ?? "")) silent += 1;
       assert.equal(ours, theirs, name);
     }
+    assert.ok(silent < 5, `${silent} of ${some.length}`);
     const health = JSON.parse((await here.ask("GET", "/health")).body) as { version: string };
     assert.equal(health.version, VERSION);
     await there.ask("GET", "/health");

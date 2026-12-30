@@ -8,6 +8,12 @@ What the module only reads is still that of paihuo.py, so its texts and limits c
 that tests change in it have another way in: the usual time limit of a turn, the end of idle
 sessions, the folders that are allowed, and HOME. The pauses over A2A do not change.
 And check_plugin() runs the command for that.
+
+A stand-in for Vibe Island goes to where the server looks for the real one, in the HOME of the test.
+If it fails, the server also wants to know which programs run, and those of this computer must not
+matter. So these tests need a stand-in for that too, which says that nobody knows:
+
+    PAIHUO_TEST_SERVER="node --import ts/test/ps-preload.ts ts/src/main.ts" python3 -m unittest tests.test_sessions
 """
 
 import contextlib
@@ -33,6 +39,7 @@ HOME = os.environ.get("HOME")
 KINDS = ("acp", "cli", "a2a")  # Of the agents that the other server can start. Each step makes it longer.
 # So often an A2A agent is asked. With the usual times a test only takes longer.
 FASTER = ("REMOTE_POLL_SEC", "REMOTE_POLL_MAX_SEC", "REMOTE_SETTLE_SEC")
+NO_PROGRAMS = os.path.join("ts", "test", "ps-preload.ts")
 LISTENS = re.compile(r"^paihuo listening on http://127\.0\.0\.1:(\d+)$", re.M)
 
 
@@ -169,6 +176,7 @@ class Server(object):
         self.started_with = settings
         env = dict(os.environ, **{name: value or "" for name, value in settings.items()})
         env.update(PAIHUO_PORT=str(self.wanted), PAIHUO_EXPERIMENTAL="0")
+        env.pop("PAIHUO_TEST_SERVER", None)  # It is none of a user.
         before = len(self.said())
         with open(os.path.join(self.folder, "stderr.log"), "ab") as log:
             streams = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": log}
@@ -220,8 +228,11 @@ def take_over(case, harness):
         module.ensure_logs_dir()
         self.addCleanup(self.outside.end)
 
-    def no_island(_self, _script):
-        raise unittest.SkipTest("it needs a stand-in for Vibe Island")
+    def fake_island(self, script):
+        if os.path.join(ROOT, NO_PROGRAMS) not in command():
+            raise unittest.SkipTest("it needs a server that does not see the programs of this computer")
+        path = os.path.join(self.outside.settings()["HOME"], ".vibe-island", "bin", "island")
+        harness.write_island(path, script)
 
     @contextlib.contextmanager
     def stderr(self):
@@ -230,6 +241,6 @@ def take_over(case, harness):
         yield lambda: [line for line in self.outside.said()[before:].splitlines() if " HTTP/1.1" not in line]
 
     case.setUp = set_up
-    case.fake_island = no_island
+    case.fake_island = fake_island
     case.stderr = stderr
     case.port = property(lambda self: self.outside.port())

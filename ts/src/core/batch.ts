@@ -6,7 +6,7 @@
  * session is none of the batch. No call ends a batch, and it goes on if nobody waits for it.
  */
 
-import { spentSeconds, within } from "../os/clock.ts";
+import { endForAll, spentSeconds, within } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import { describeError, errorCode, traceOf } from "../os/errors.ts";
 import { Float } from "../os/json.ts";
@@ -14,7 +14,9 @@ import type { JsonValue } from "../os/json.ts";
 import { oneLine } from "../os/text.ts";
 import { refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
-import { conclusionIn } from "./summary.ts";
+import { followTurn } from "./island-turn.ts";
+import { sidOf } from "./session.ts";
+import { conclusionIn, isTurnOver, statusOf } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
 import { startTask, stopSession } from "./tasks.ts";
 import type { StartQuestion, TaskParts } from "./tasks.ts";
@@ -49,8 +51,11 @@ export class Batch {
   /** What there is to say about each task at this moment. */
   readonly #rows: (() => WaitRow)[];
   readonly #wakes = new Set<() => void>();
-  /** Why no more tasks begin. */
+  /** Why no more tasks begin, and who has to know of it. */
   #ended: string | null = null;
+  readonly #ending = endForAll();
+  /** The tasks that are over, but whose conclusions did not come, by their sids. */
+  readonly #lost = new Map<string, (row: WaitRow) => void>();
 
   constructor(parts: BatchParts, run: string, most: number, tasks: readonly BatchTask[]) {
     this.run = run;
@@ -77,9 +82,23 @@ export class Batch {
     return () => void this.#wakes.delete(wake);
   }
 
-  /** Begins no more tasks: they have failed for this reason. Those that run are for others to end. */
+  /**
+   * Begins no more tasks: they have failed for this reason. Those that run are for others to end;
+   * in Vibe Island they go on, but nobody follows them any more.
+   */
   end(reason: string): void {
     this.#ended ??= reason;
+    this.#ending.abort();
+  }
+
+  /** The sids of the tasks that are over, but nobody knows how. */
+  get lost(): string[] {
+    return [...this.#lost.keys()];
+  }
+
+  /** For somebody who has waited for one of these sessions once more: how its turn has ended. */
+  learn(row: WaitRow): void {
+    if (isTurnOver(row["activity"]) && row["error"] === undefined) this.#lost.get(String(row["sid"]))?.(row);
   }
 
   async #work(tasks: readonly BatchTask[]): Promise<void> {
@@ -104,7 +123,8 @@ export class Batch {
       const { sid: found, ignored } = answer.body;
       if (typeof found !== "string" || found === "") return this.#settle(n, this.#refusedRow(task, answer));
       sid = found;
-      await this.#follow(n, task, found, ignored as WaitRow[string]);
+      if (sidOf(this.#parts.store, found) === null) await this.#followInIsland(n, task, found);
+      else await this.#follow(n, task, found, ignored as WaitRow[string]);
     } catch (error) {
       if (errorCode(error) === "") this.#parts.say(traceOf(error)); // It is not a full disk but a mistake of ours.
       this.#settle(n, { ...failedRow(task, `internal error: ${describeError(error)}`), sid });
@@ -161,6 +181,43 @@ export class Batch {
     const exit = store.get(sid)?.get("process_exit_code") ?? null;
     const spent = new Float(spentSeconds(clock.now() - began));
     this.#settle(n, { ...row, sid, status: "timed_out", duration_sec: spent, process_exit_code: exit, ignored });
+  }
+
+  /** The same for a task in Vibe Island, which tells only what it is asked for. */
+  async #followInIsland(n: number, task: BatchTask, sid: string): Promise<void> {
+    const { clock } = this.#parts;
+    const { limit } = task;
+    const began = clock.now();
+    const spent = (): Float => new Float(spentSeconds(clock.now() - began));
+    let attention: WaitRow[string];
+    const needs = (found: WaitRow[string]): void => void (attention = found);
+    this.#rows[n] = () => rowOf(task, { sid, activity: "processing", status: "running", duration_sec: spent(), attention });
+    const end = await followTurn(this.#parts, { sid, limit: limit && limit * 1000, ending: this.#ending.signal, needs });
+    const failed = (reason: string, more: WaitRow = {}): void => {
+      this.#settle(n, { ...failedRow(task, reason, more["stderr"]), sid, duration_sec: spent(), attention, ...more });
+    };
+    switch (end.how) {
+      case "missing":
+        return failed("sid not found", { activity: "missing" });
+      case "ended":
+        return failed(this.#ended ?? "paihuo is stopping");
+      case "trouble":
+        return failed(end.why, end.stderr === "" ? {} : { stderr: end.stderr });
+      case "late":
+        await this.#stop(sid);
+        return failed(`task timeout after ${limit}s`, { status: "timed_out" });
+      case "over": {
+        const over = (row: WaitRow): void => this.#settle(n, rowOf(task, { ...row, sid }));
+        const { fields, fetched } = end;
+        if (fetched.error !== undefined) {
+          this.#lost.set(sid, (row) => {
+            this.#lost.delete(sid);
+            over(row);
+          });
+        }
+        over({ ...fields, attention, ...fetched, status: statusOf(fields.activity, fetched.result, fetched.error ?? "") });
+      }
+    }
   }
 
   /** As /stop does it. */

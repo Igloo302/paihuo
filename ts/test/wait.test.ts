@@ -10,6 +10,7 @@ import type { WaitQuestion } from "../src/core/wait.ts";
 import { endForAll } from "../src/os/clock.ts";
 import type { Clock } from "../src/os/clock.ts";
 import { Float, writeJson } from "../src/os/json.ts";
+import { HandCommand } from "./island-help.ts";
 import { full, handStore, turn } from "./store-help.ts";
 
 // What it answers about sessions that do not run is in the vectors, see core.test.ts.
@@ -60,7 +61,8 @@ async function waiting(t: TestContext, registry: object = { runs: {}, sessions: 
   const { store, disk } = place;
   const count = new Counter();
   const ending = endForAll();
-  const parts = { store, clock: count.watch(store, place.clock), island: new Island("/nonexistent"), ending: ending.signal };
+  const [clock, command] = [count.watch(store, place.clock), new HandCommand()];
+  const parts = { store, clock, island: new Island(command, clock), ending: ending.signal };
   const leave = new AbortController();
   const me: Caller = { hop: false, may: "all", gone: leave.signal };
   const ask = (question: WaitQuestion, caller = me) => {
@@ -72,7 +74,7 @@ async function waiting(t: TestContext, registry: object = { runs: {}, sessions: 
     for (const sid of sids) store.change(sid, "begin", { ...RUNS, run: "r" });
     await disk.end();
   };
-  return { ...place, count, ending, leave, ask, begin };
+  return { ...place, command, count, ending, leave, ask, begin };
 }
 
 function bodyOf(answer: Answer | null): Record<string, unknown> {
