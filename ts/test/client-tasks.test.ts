@@ -261,7 +261,7 @@ test("the options of a start count here too", async (t) => {
 });
 
 test("a start that fails makes no task, and the context is free again", async (t) => {
-  const { sent, refused, list, send, folder } = await offered(t, { acp: { crash: 'echo "no licence" >&2; exit 3', echo: ECHO } });
+  const { sent, refused, list, send, folder } = await offered(t, { acp: { crash: 'hear; echo "no licence" >&2; exit 3', echo: ECHO } });
   for (let n = 0; n < 2; n += 1) {
     const [code, message] = await refused(sent("acp:crash", "x", { context: "c" }));
     assert.equal(code, -32603);
