@@ -826,7 +826,7 @@ describe("a stop", () => {
 
 describe("the end of paihuo", () => {
   test("ends all turns side by side, and gives nobody a place any more", async (t) => {
-    const { far, a2a, parts, start, end } = await begun(t);
+    const { far, a2a, parts, start, end, entry } = await begun(t);
     const idle = await start();
     await end(idle);
     let asked = 0;
@@ -836,6 +836,8 @@ describe("the end of paihuo", () => {
       return task("canceled");
     });
     const sids = await Promise.all([start(), start(), start()]);
+    // Without its id nobody can cancel a task, and the first two would wait for the third in vain.
+    await until("each has its task", () => sids.every((sid) => (entry(sid)["remote"] as { task: string }).task !== ""));
     await endAllIn(parts.remotes, "paihuo stopped");
     for (const sid of sids) assert.deepEqual(await end(sid), ["failed", "FAIL paihuo stopped", ""]);
     assert.equal((await end(idle))[0], "waiting_for_input");
