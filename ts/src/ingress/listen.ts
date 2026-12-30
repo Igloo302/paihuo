@@ -89,6 +89,8 @@ class Front {
         request.socket.destroy();
       });
     };
+    // close() would also end those whose answer is written but not yet with the client. We end the idle ones ourselves.
+    this.server.closeIdleConnections = () => undefined;
     this.server.on("request", take).on("checkExpectation", take);
     this.server.on("connect", (request, socket) => {
       if (this.#exchanges.has(socket)) dropRest(socket);
