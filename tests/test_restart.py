@@ -24,13 +24,14 @@ class RestartTest(unittest.TestCase):
         write_state_dir(self.dir)
         self.port = free_port()
 
-    def boot(self, sigint="default_int_handler", stderr=subprocess.DEVNULL):
+    def boot(self, sigint="default_int_handler", stderr=subprocess.DEVNULL, **limits):
+        """`limits` are other values for constants of paihuo.py."""
         code = (
             # nohup and a shell with "&" start the tests with these ignored.
             "import signal; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
             "signal.signal(signal.SIGINT, signal.%s); "
             "import paihuo; paihuo.PORT = %d; paihuo.WAIT_POLL_SEC = 0.05; "
-            "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % (sigint, self.port)
+            "paihuo.ISLAND = '/nonexistent/island'; vars(paihuo).update(%r); paihuo.main()" % (sigint, self.port, limits)
         )
         command, env = [sys.executable, "-c", code], None
         if outside.command():
@@ -145,7 +146,8 @@ class RestartTest(unittest.TestCase):
     def test_a_signal_ends_the_agents_and_paihuo_exits_cleanly(self):
         for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signum):
-                self.check_exit(signum)
+                # One of the agents does not listen. Once it gets as long as it does for a user.
+                self.check_exit(signum, **({} if signum == signal.SIGTERM else {"ACP_CANCEL_WAIT_SEC": 0.5}))
 
     def test_a_signal_is_not_lost_while_a_request_comes_in(self):
         """Python drops an exception that is raised where an object is cleaned up."""
@@ -202,8 +204,8 @@ class RestartTest(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (0, "ready\n"), done.stderr)
         self.assertIn("paihuo listening on", done.stderr)
 
-    def check_exit(self, signum):
-        proc = self.boot()
+    def check_exit(self, signum, **limits):
+        proc = self.boot(**limits)
         # Neither of them ends by itself when paihuo goes away.
         sids = [self.start("acp:deaf"), self.start("cli:sleep")]
         deadline = time.monotonic() + 15

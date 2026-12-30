@@ -4,8 +4,10 @@ import { describe, test } from "node:test";
 import { A2A_CODES, A2A_ENDS, A2A_STATES } from "../src/core/a2a-protocol.ts";
 import { ID_MAX, answerIn, cardPlaces, chooseInterface, failLine, failureOf, holdsLines, isTask, stateIn, wordsOf } from "../src/core/a2a-words.ts";
 import { RemoteError } from "../src/core/remote.ts";
-import { isJsonObject, parsePythonJson } from "../src/os/json.ts";
+import { LOG_MAX } from "../src/os/files.ts";
+import { isJsonObject, parseJson, parsePythonJson, writeJson } from "../src/os/json.ts";
 import type { JsonObject } from "../src/os/json.ts";
+import { resultOf } from "../src/os/text.ts";
 import { isHttpUrl } from "../src/os/url.ts";
 import { a2aVectors } from "./a2a-help.ts";
 import { like, workedMs } from "./help.ts";
@@ -98,5 +100,26 @@ describe("an answer", () => {
       assert.equal(wordsOf(answer, "completed").text.length, length, text.slice(0, 120));
       assert.ok(workedMs() - began < 2000, `${workedMs() - began} ms for ${text.slice(0, 120)}`);
     }
+  });
+
+  test("data in many levels does not become a thousand times as much, and the log does not show it", () => {
+    const deep = (zeros: number): string => `${"[".repeat(900)}"\u6d3e"${",0".repeat(zeros)}${"]".repeat(900)}`;
+    const parts = (...all: readonly string[]): string => `{"parts": [${all.map((data) => `{"data": ${data}}`).join(",")}, {"text": "RESULT: x"}]}`;
+    const wordsIn = (note: string, ...artifacts: readonly string[]) => {
+      const answer = parseJson(`{"id": "t", "status": {"message": ${note}}, "artifacts": [${artifacts.join(",")}]}`, 1000);
+      return wordsOf(answerIn(answer), "completed");
+    };
+    const [large, few, began] = [deep(270_000), deep(2000), workedMs()];
+    for (const { output, text } of [
+      wordsIn("null", ...Array<string>(5).fill(parts(large))), wordsIn("null", parts(...Array<string>(5).fill(large))), wordsIn(parts(large), parts(large)),
+      wordsIn("null", ...Array<string>(800).fill(parts(few))),
+    ]) {
+      assert.ok(text.length < 3 * LOG_MAX, `${text.length}`);
+      assert.equal(resultOf(output), "x");
+    }
+    assert.ok(workedMs() - began < 5000, `${workedMs() - began} ms`);
+    const whole = writeJson(parseJson(few, 1000), 2);
+    assert.ok(whole.length > 2 * LOG_MAX);
+    assert.ok(wordsIn("null", parts(few)).text.startsWith(whole.slice(0, LOG_MAX)));
   });
 });

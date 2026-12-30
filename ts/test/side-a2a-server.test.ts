@@ -25,7 +25,8 @@ const OTHERS = {
   polite: 'open; mine=$id; hear; say "stopped early\\n"; id=$mine; over cancelled; hear',
   deaf: "open; nap",
   where: TURNS('say "$PWD"; over'),
-  crash: 'echo "missing credentials" >&2; exit 3',
+  // It reads the first message: paihuo.py has other words if nobody does, and that is a matter of chance.
+  crash: 'hear; echo "missing credentials" >&2; exit 3',
   v2: "hear; result '{\"protocolVersion\": 2}'; nap",
 };
 const NONE = { name: "none", cmd: "/nonexistent/agent", permission: "work" };

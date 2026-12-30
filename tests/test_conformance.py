@@ -16,7 +16,6 @@ import re
 import shlex
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import socketserver
@@ -25,17 +24,19 @@ import threading
 import time
 import unittest
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+from tests import quick
 from tests.conformance import client, command  # First: this gives the checks their order.
 from tests.conformance.batches import is_summary
 from tests.conformance.client import CHECKS, TEXT
 from tests.conformance.lifecycle import checks as lifecycle
+from tests.conformance.lifecycle import command as lifecycle_command
 from tests.conformance.lifecycle import router
-from tests.conformance.lifecycle.command import visit
-from tests.harness import ROOT, PluginCase, load_module, write_state_dir
+from tests.conformance.lifecycle.command import LONG_ONES, each_check, visit
+from tests.harness import ROOT, PluginCase, free_port, load_module, write_state_dir
 from tests.test_cli_sessions import memory_targets
 
 CHECKER = os.path.join(ROOT, "tests", "conformance")
@@ -88,7 +89,7 @@ class Proxy(object):
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
-        serve = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        serve = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         serve.daemon = True
         serve.start()
 
@@ -111,6 +112,86 @@ class Proxy(object):
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+class Found(dict):
+    """The `found` of a visit, which tells Reach what a check takes from others."""
+
+    def __init__(self, reach):
+        super().__init__()
+        self.reach = reach
+
+    def __setitem__(self, name, value):
+        self.reach.makers[name] = self.reach.now
+        super().__setitem__(name, value)
+
+    def __getitem__(self, name):
+        self.reach.takes[self.reach.now].add(name)
+        return super().__getitem__(name)
+
+    def __contains__(self, name):
+        self.reach.takes[self.reach.now].add(name)
+        return super().__contains__(name)
+
+    def get(self, name, default=None):
+        return self[name] if name in self else default
+
+
+class Reach(object):
+    """Which checks a broken rule can reach at all.
+
+    It notes everything that the checks ask in a visit without a mistake, and every answer. A rule that leaves
+    all requests of a check and all answers to them as they are cannot change what this check finds. So only
+    the others have to run again for this rule, and there are more than a hundred rules.
+    """
+
+    ALL_ANSWERS = "content-type"  # This check is about the answers to all the others.
+
+    def __init__(self):
+        self.now, self.calls = None, []  # [(name of the check, request, answer)]
+        self.makers, self.takes = {}, {None: set()}  # Of what the checks find for each other.
+        self.takes.update((check.name, set()) for check in CHECKS)
+
+    def rule(self, call, ask):
+        reply = ask(call)
+        self.calls.append((self.now, call, reply))
+        return reply
+
+    @contextlib.contextmanager
+    def watch(self):
+        outcome = command.outcome
+
+        def note(item, visit):
+            self.now = item.name
+            return outcome(item, visit)
+
+        def start(*args):
+            visit = client.Visit(*args)
+            visit.found = Found(self)
+            return visit
+
+        with mock.patch.multiple(command, outcome=note, Visit=start):
+            yield
+
+    def changed(self, rule):
+        """The checks of which the rule changes a request or an answer."""
+        for name, call, reply in self.calls:
+            passed = []
+            if rule(call, lambda new: passed.append(new) or reply) != reply or passed != [call]:  # noqa: B023
+                yield name
+
+    def checks(self, name, rule):
+        """Those that have to run: what the rule changes, all that builds on it, and what these need."""
+        builds_on = {check: {self.makers.get(key) for key in keys} - {check} for check, keys in self.takes.items()}
+        reached, more = set(), {name, self.ALL_ANSWERS} | set(self.changed(rule))
+        while more - reached:
+            reached |= more
+            more = {check for check, others in builds_on.items() if others & reached}
+        needed, more = set(), reached
+        while more - needed:
+            needed |= more
+            more = set().union(*(builds_on[check] for check in needed if check))
+        return [check for check in CHECKS if check.name in needed]
 
 
 # How a rule is broken. Each of these returns a rule for Proxy.
@@ -773,7 +854,7 @@ class ConformanceCase(PluginCase):
         mod.ISLAND = os.path.join(folder, "no-island")
         mod.ensure_logs_dir()
         httpd = mod.Server(("127.0.0.1", 0), mod.Handler)
-        thread = threading.Thread(target=httpd.serve_forever, args=(0.05,), daemon=True)
+        thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(mod.stop_all, "test over")
         self.addCleanup(httpd.server_close)
@@ -840,20 +921,33 @@ class ConformanceCase(PluginCase):
         proxy.rule = rule
         return proxy.url
 
-    def sees(self, rules, *options):
-        """Every rule, broken by a proxy, is the only one that is reported."""
-        proxy = Proxy(self.port)
-        self.addCleanup(proxy.close)
-        self.assertEqual(self.report(*options, url=proxy.url)[0], 0)
-        for number, (name, rule) in enumerate(rules):
+    def reach(self, *options):
+        """What a visit without a mistake asks and gets."""
+        reach = Reach()
+        with reach.watch():
+            code, states, came = self.report(*options, url=self.through(reach.rule))
+        self.assertEqual(code, 0, came)
+        return reach, states
+
+    def failures(self, reach, name, rules, *options):
+        """(exit code, {check: what came} of those that fail) with a rule, of which two are needed: some work only once."""
+        rule, to_try = rules
+        url = self.through(rule)
+        with mock.patch.object(command, "CHECKS", reach.checks(name, to_try)):
+            for _ in range(3):
+                code, states, came = self.report(*options, url=url)
+                if states.get(name) != "skip":
+                    break  # Else the server was busy, which says nothing about the check.
+        return code, {key: came[key] for key in states if states[key] == "FAIL"}
+
+    def sees(self, make_rules, *options):
+        """Every rule, broken by a proxy, is the only one that is reported. Returns their names."""
+        reach, _states = self.reach(*options)
+        for number, ((name, rule), (_name, same)) in enumerate(zip(make_rules(), make_rules())):
             with self.subTest(check=name, number=number):
-                proxy.rule = rule
-                for _ in range(3):
-                    code, states, came = self.report(*options, url=proxy.url)
-                    if states.get(name) != "skip":
-                        break  # Else the server was busy, which says nothing about the check.
-                failed = {key: came[key] for key in states if states[key] == "FAIL"}
+                code, failed = self.failures(reach, name, (rule, same), *options)
                 self.assertEqual((code, list(failed)), (1, [name]), failed)
+        return {name for name, _rule in make_rules()}
 
 
 QUEUE = {"batch-slots"}  # Skipped without --queue.
@@ -891,8 +985,7 @@ class PaihuoTest(ConformanceCase):
             self.assertEqual(self.passes("--target", name), set(), name)
 
     def test_a_turn_that_takes_a_while(self):
-        _code, states, came = self.report("--target", "cli:slow", "--queue")
-        self.assertEqual(set(states.values()), {"ok"}, came)
+        """One that takes longer, and more of them than there are slots for, is where BrokenTurnsTest begins."""
         self.assertEqual(self.passes("--target", "acp:slow-second"), ONE_LINE)
 
     def test_a_turn_that_ends_before_the_message(self):
@@ -1047,24 +1140,30 @@ class OtherServerTest(ConformanceCase):
 
 class BrokenBasicsTest(ConformanceCase):
     def test_every_mistake_is_seen(self):
+        seen = self.sees(lambda: basic_rules(self.mod.API_KEY))
+        self.assertEqual(seen, {check.name for check in CHECKS} - NEED_TARGET - QUEUE)
+
+    def test_a_rule_that_breaks_more_than_one_check(self):
+        """Although only those checks run that it can reach, it is seen in all of them."""
+        reach, _states = self.reach()
         rules = basic_rules(self.mod.API_KEY)
-        self.sees(rules)
-        basics = {check.name for check in CHECKS} - NEED_TARGET - QUEUE
-        self.assertEqual({name for name, _rule in rules}, basics)
+        for one, other in (("show-refusals", "tool-list"), ("health-fields", "batch-long"), ("key-free", "mcp-origin")):
+            make = lambda: both(*(dict(basic_rules(self.mod.API_KEY))[name] for name in (one, other)))  # noqa: B023, E731
+            code, failed = self.failures(reach, one, (make(), make()))
+            self.assertEqual((code, set(failed)), (1, {one, other}), failed)
+        self.assertLess(len(reach.checks("mcp-array", dict(rules)["mcp-array"])), 5)
 
     def test_a_wait_that_ends_when_vibe_island_fails_once(self):
         self.fake_island("sys.exit('no app')\n")
-        self.sees([("wait-island", edits(waits("sids=conformance-"), ends_with_it))])
+        self.sees(lambda: [("wait-island", edits(waits("sids=conformance-"), ends_with_it))])
 
 
 class BrokenTasksTest(ConformanceCase):
     def test_every_mistake_is_seen(self):
-        rules = task_rules()
-        self.sees(rules, "--target", "acp:mock")
-        self.assertEqual({name for name, _rule in rules}, NEED_TARGET - RUNNING)
+        self.assertEqual(self.sees(task_rules, "--target", "acp:mock"), NEED_TARGET - RUNNING)
 
     def test_mistakes_with_a_conclusion_that_is_long_or_a_failure(self):
-        self.sees(echo_rules(), "--target", "cli:echo")
+        self.sees(echo_rules, "--target", "cli:echo")
 
     def test_a_429_that_does_not_say_concurrency_limit(self):
         """Over MCP nobody could tell it from any other error."""
@@ -1092,25 +1191,36 @@ class BrokenTasksTest(ConformanceCase):
 
 
 class BrokenTurnsTest(ConformanceCase):
+    LONG = True  # tests/side_by_side.py begins with these.
+
     def test_every_mistake_is_seen(self):
-        """Every turn takes some seconds, so several checkers run at the same time."""
+        """Every turn takes some seconds, so several visits happen at the same time. In the first one, each check has
+        something to look at."""
+        reach, states = self.reach("--target", "cli:slow", "--queue")
+        self.assertEqual(set(states.values()), {"ok"}, states)
         self.mod.CLI_MAX_CONCURRENT = 99
-        rules = ((None, None),) + turn_rules()
-        urls = [self.through(rule) for _name, rule in rules]
 
-        def visit(url, name):
-            more = ["--queue"] if name in QUEUE else []
-            options = ["--key-file", self.key_file, "--target", "cli:slow", "--json"] + more
-            return self.run_it(url, *options)
+        def visit(name, rule, same):
+            """As command.run(), which can only take all checks."""
+            guest = client.Client(self.through(rule), self.mod.API_KEY)
+            command.meet(guest, "cli:slow")
+            visit = client.Visit(guest, "cli:slow", 300, queue=name in QUEUE)
+            try:
+                rows = {check.name: command.outcome(check, visit) for check in reach.checks(name, same)}
+            finally:
+                visit.tidy()
+            return {check: came for check, (status, came) in rows.items() if status == "FAIL"}
 
+        # The one with the most checks first: at the end it would run alone.
+        rules = zip(turn_rules(), turn_rules(), turn_rules())
+        rules = sorted(rules, key=lambda three: -len(reach.checks(*three[2])))
         with ThreadPoolExecutor(4) as pool:
-            visits = list(pool.map(visit, urls, [name for name, _rule in rules]))
-        for (name, _rule), done in zip(rules, visits):
-            with self.subTest(check=name):
-                code, states, came = self.read(done.returncode, done.stdout.decode("ascii"))
-                failed = {key: came[key] for key in states if states[key] == "FAIL"}
-                self.assertEqual((code, list(failed)), (1, [name]) if name else (0, []), failed)
-        self.assertEqual({name for name, _rule in rules if name}, RUNNING | QUEUE)
+            jobs = [(name, pool.submit(visit, name, rule, same)) for (name, rule), (_name, same), _used in rules]
+            for name, job in jobs:
+                with self.subTest(check=name):
+                    failed = job.result()
+                    self.assertEqual(list(failed), [name], failed)
+        self.assertEqual({name for name, _job in jobs}, RUNNING | QUEUE)
 
     def test_a_batch_that_does_not_wait_for_a_slot(self):
         start = self.mod.exec_start
@@ -1168,23 +1278,22 @@ class CommandTest(ConformanceCase):
         self.assertIn(", 1 failed, ", said)
 
     def test_wrong_usage_and_no_connection(self):
-        with socket.socket() as taken:
-            taken.bind(("127.0.0.1", 0))  # Nobody listens there.
-            nobody = "http://127.0.0.1:%d" % taken.getsockname()[1]
-            asked = (
-                ([], "usage:"),
-                ([self.url], "--key-file"),
-                ([self.url, "--key-file", self.key_file, "--target", "cli:nope"], "cli:nope"),
-                (["ftp://127.0.0.1", "--key-file", self.key_file], "http"),
-                ([self.url + "/\u00fc", "--key-file", self.key_file], "ASCII"),
-                (["http://paihuo.test:8977", "--key-file", self.key_file], "https"),
-                ([nobody, "--key-file", self.key_file], "no connection"),
-                ([self.url, "--key-file", self.key_file, "--queue"], "--target"),
-            )
-            for arguments, reason in asked:
-                done = self.run_it(*arguments)
-                self.assertEqual((done.returncode, done.stdout), (2, b""), arguments)
-                self.assertIn(reason, done.stderr.decode("utf-8"))
+        # Not one that is bound but does not listen: macOS lets whoever asks there wait for eight seconds.
+        nobody = "http://127.0.0.1:%d" % free_port()
+        asked = (
+            ([], "usage:"),
+            ([self.url], "--key-file"),
+            ([self.url, "--key-file", self.key_file, "--target", "cli:nope"], "cli:nope"),
+            (["ftp://127.0.0.1", "--key-file", self.key_file], "http"),
+            ([self.url + "/\u00fc", "--key-file", self.key_file], "ASCII"),
+            (["http://paihuo.test:8977", "--key-file", self.key_file], "https"),
+            ([nobody, "--key-file", self.key_file], "no connection"),
+            ([self.url, "--key-file", self.key_file, "--queue"], "--target"),
+        )
+        for arguments, reason in asked:
+            done = self.run_it(*arguments)
+            self.assertEqual((done.returncode, done.stdout), (2, b""), arguments)
+            self.assertIn(reason, done.stderr.decode("utf-8"))
 
     def test_a_key_in_place_of_its_file_is_not_repeated(self):
         key = self.mod.API_KEY
@@ -1253,7 +1362,7 @@ class CommandTest(ConformanceCase):
 
         with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Drip) as server:
             url = "http://127.0.0.1:%d" % server.server_address[1]
-            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
             thread.start()
             began = time.monotonic()
             with mock.patch.object(command, "HELLO_SEC", 0.3):
@@ -1479,6 +1588,7 @@ if os.path.isdir(os.path.realpath(tempfile.gettempdir()).swapcase()):  # As usua
 class LifecycleCase(unittest.TestCase):
     """The second part, which starts paihuo.py itself."""
 
+    LONG = True
     command = [sys.executable, "paihuo.py"]
 
     def setUp(self):
@@ -1566,6 +1676,16 @@ class LifecycleTest(LifecycleCase):
         self.assertEqual((code, json.loads(said)["ok"]), (2, False))
         self.assertEqual(len(os.listdir(os.path.dirname(in_use))), 2)  # It was not started.
 
+    def test_the_agents_keep_nothing_in_the_home_folder(self):
+        """One that has just started can outlive the folder. If it kept what it has compiled, it would make it again."""
+        with router.Router(self.command, [os.path.join(ROOT, "paihuo.py")]) as server:
+            server.up()
+            for target in ("cli:plain", "acp:plain", "acp:loads", "plain:agent"):
+                name = target.replace(":", "-")
+                self.assertEqual(server.told(target, "stay " + name), "heard stay " + name)
+                self.assertTrue(server.until(lambda: server.began(name + "-child")))
+            self.assertEqual(os.listdir(server.path("home")), [])
+
     def test_a_signal_ends_the_servers(self):
         for signals in ((signal.SIGHUP,), (signal.SIGINT,) * 3):
             code, _said, errors = self.run_it(*self.paihuo(), signals=signals)
@@ -1573,6 +1693,12 @@ class LifecycleTest(LifecycleCase):
             self.assertIn("ending the servers", errors)
 
 
+def quick_popen(command, cwd, env, stdin, stdout, stderr, start_new_session, umask):
+    """subprocess.Popen() for the servers of a Router. Half of the processor time was for their starts."""
+    return quick.start(command[1:], cwd, env, None, stdout.name, stderr.name, start_new_session, umask)
+
+
+@mock.patch.object(router, "subprocess", mock.Mock(Popen=quick_popen, DEVNULL=subprocess.DEVNULL))
 class BrokenLifecycleTest(LifecycleCase):
     def test_what_may_take_longer_is_not_wrong(self):
         checks = {check.name: check for check in lifecycle.CHECKS}
@@ -1580,12 +1706,12 @@ class BrokenLifecycleTest(LifecycleCase):
         with open(router.AGENT, encoding="utf-8") as fh, open(agent, "w", encoding="utf-8") as out:
             out.write(fh.read().replace("\nSTATE, WAY", "\ntime.sleep(0.8)\nSTATE, WAY", 1))
         # An old agent that may still end by itself, and programs that start slowly.
-        cases = [("kill-send", "ACP_LEAVE_SEC = 17"), ("group-limit", "")]
+        cases = [("kill-send", "ACP_LEAVE_SEC = 12"), ("group-limit", "")]
 
         def look(case):
             return visit(checks[case[0]], self.command, [self.without(*case)])
 
-        with mock.patch.multiple(router, PATIENCE_SEC=15, AGENT=agent):
+        with mock.patch.multiple(router, PATIENCE_SEC=10, AGENT=agent):
             with ThreadPoolExecutor(len(cases)) as pool:
                 rows = list(pool.map(look, cases))
         self.assertEqual([row["status"] for row in rows], ["ok", "ok"], rows)
@@ -1595,16 +1721,40 @@ class BrokenLifecycleTest(LifecycleCase):
 
         def look(case):
             number, (name, code, _words) = case
+            if isinstance(code, str):  # Else it looks only every three seconds whether a turn is over.
+                code += "\nWAIT_POLL_SEC = 0.05"
             return visit(checks[name], self.command, [self.without(number, code)])
 
+        # Most of the long ones wait in vain for something. At the end they would run alone.
+        cases = sorted(enumerate(WITHOUT), key=lambda case: case[1][0] not in LONG_ONES)
         with mock.patch.multiple(router, PATIENCE_SEC=15, SEND_SEC=15):
             with ThreadPoolExecutor(6) as pool:
-                rows = list(pool.map(look, enumerate(WITHOUT)))
-        for (name, code, words), row in zip(WITHOUT, rows):
+                rows = list(pool.map(look, cases))
+        for (_number, (name, code, words)), row in zip(cases, rows):
             with self.subTest(check=name, code=code):
                 self.assertEqual(row["status"], "FAIL", row)
                 self.assertIn(words, row["got"])
         self.assertEqual({name for name, _code, _words in WITHOUT}, set(checks))
+
+
+class EachCheckTest(unittest.TestCase):
+    def test_no_more_checks_begin_if_nobody_reads_on(self):
+        """As with `| head -1`: the rest would take a while."""
+        works = {}
+
+        def submit(_func, item):
+            work = works[item.name] = Future()
+            if item is lifecycle.CHECKS[0]:
+                work.set_result("a row")
+            return work
+
+        with mock.patch.object(lifecycle_command, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.submit = submit
+            rows = each_check(None, 1)
+            self.assertEqual(next(rows), "a row")
+            rows.close()
+        self.assertEqual(set(works), {check.name for check in lifecycle.CHECKS})
+        self.assertEqual([name for name, work in works.items() if not work.cancelled()], [lifecycle.CHECKS[0].name])
 
 
 class SpecTest(unittest.TestCase):

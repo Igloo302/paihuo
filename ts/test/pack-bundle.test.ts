@@ -105,7 +105,7 @@ describe("unpacked, with the Node of its archive", { skip: WITHOUT_ESBUILD || WI
     assert.deepEqual(ours, theirs);
   });
 
-  test("it checks a plugin like src/main.ts, and says its own name in the usage", async (t) => {
+  test("it checks a plugin and says its version like src/main.ts, and says its own name in the usage", async (t) => {
     const command = await unpacked(t);
     const place = folder(t);
     const words = ["--check-plugin", join(dirname(command[1] ?? ""), "examples/plugin-echo"), "--prompt", "派活"];
@@ -114,6 +114,9 @@ describe("unpacked, with the Node of its archive", { skip: WITHOUT_ESBUILD || WI
     const plain = (said: string): string => said.replace(/paihuo-check-\w+/g, "X").replace(/after \d+\.\d s/g, "after N s");
     assert.equal(plain(ours.said()), plain(theirs.said()));
     assert.match(ours.said(), /RESULT: words sent back: 1\n[^]*\n\nReady to use\. /);
+    const [version, theirVersion] = [run(t, { folder: place, command, args: ["--version"] }), run(t, { folder: place, args: ["--version"] })];
+    assert.deepEqual([await version.over, await theirVersion.over], [0, 0], version.said());
+    assert.equal(version.said(), theirVersion.said());
     const wrong = run(t, { folder: place, command, args: ["--help"] });
     assert.equal(await wrong.over, 2);
     assert.match(wrong.said(), /^usage: node paihuo\.mjs \[folder\], or node paihuo\.mjs --check-plugin <folder> /);

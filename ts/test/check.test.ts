@@ -2,6 +2,7 @@
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
@@ -10,9 +11,10 @@ import { isCheck, readLine } from "../src/check-arguments.ts";
 import { CheckReport } from "../src/core/check-report.ts";
 import { checkPlugin } from "../src/core/plugin-check.ts";
 import { HandClock } from "../src/os/clock.ts";
+import { agentEnvironment } from "../src/settings.ts";
 import { passing } from "./acp-help.ts";
 import { PYTHON, folder, until } from "./help.ts";
-import { ROOT, run } from "./http-help.ts";
+import { ROOT, run, variables } from "./http-help.ts";
 import type { Program } from "./http-help.ts";
 import { pluginVectors, writePlugin } from "./plugin-help.ts";
 
@@ -56,42 +58,70 @@ function plain(said: string): string {
   return said.replace(/paihuo-check-[A-Za-z0-9_]+/g, "paihuo-check-X").replace(/after \d+\.\d s/g, "after N s");
 }
 
+type Env = Readonly<Record<string, string>>;
+
 interface Check {
   /** A folder with paihuo.py in it, in which both run. */
   readonly place: string;
   /** Runs both with these words, and compares the exit codes and all that they say. */
-  both(words: readonly string[], env?: Readonly<Record<string, string>>): Promise<string>;
+  both(words: readonly string[], env?: Env): Promise<string>;
+  /** The same without main.ts and check.ts around this version: most of a short check is the start of Node. */
+  inside(words: readonly string[], env?: Env): Promise<string>;
   /** The same for a new plugin that is tests/stub_plugin.py: `start` and the target say what it does. */
   stub(start: string, target: string, prompt?: string | null, fields?: object): Promise<string>;
-  begin(words: readonly string[], env?: Readonly<Record<string, string>>): Program;
+  begin(words: readonly string[], env?: Env): Program;
 }
 
 function checks(t: TestContext): Check {
   const place = folder(t);
   let count = 0;
-  const begin = (words: readonly string[], env: Readonly<Record<string, string>> = {}, old = false): Program => {
+  const begin = (words: readonly string[], env: Env = {}, old = false): Program => {
     return run(t, { folder: place, args: words, old, env: { PYTHONDONTWRITEBYTECODE: "1", ...env } });
   };
-  const both = async (words: readonly string[], env?: Readonly<Record<string, string>>): Promise<string> => {
-    const programs = [begin(words, env, true), begin(words, env)];
-    const [old, here] = await Promise.all(programs.map(async (program) => {
-      const [code, complaints] = [await program.over, program.complained()];
-      // Nobody can tell in which order the lines of two pipes have come.
-      const lines = complaints.split("\n").filter(Boolean);
-      return { code, complaints, said: plain(lines.reduce((said, line) => said.replace(`${line}\n`, ""), program.said())) };
-    }));
+  const ended = async (program: Program): Promise<Result> => {
+    const [code, complaints] = [await program.over, program.complained()];
+    // Nobody can tell in which order the lines of two pipes have come.
+    const lines = complaints.split("\n").filter(Boolean);
+    return { code, complaints, said: plain(lines.reduce((said, line) => said.replace(`${line}\n`, ""), program.said())) };
+  };
+  const compared = async (words: readonly string[], env: Env | undefined, work: Promise<Result>): Promise<string> => {
+    const [old, here] = await Promise.all([ended(begin(words, env, true)), work]);
     assert.deepEqual(here, old, words.join(" "));
-    assert.equal(here?.code, /^FAIL /m.test(here?.said ?? "") || here?.complaints.startsWith("usage") ? 1 : 0);
-    return here?.said ?? "";
+    assert.equal(here.code, /^FAIL /m.test(here.said) || here.complaints.startsWith("usage") ? 1 : 0);
+    return here.said;
+  };
+  const both: Check["both"] = (words, env) => compared(words, env, ended(begin(words, env)));
+  const inside: Check["inside"] = (words, env) => {
+    const all = { TMPDIR: tmpdir(), ...env }; // Their names are in what is said about files.
+    return compared(words, all, checkedHere(place, words, all));
   };
   const stub = async (start: string, target: string, prompt: string | null = "hi", fields: object = {}): Promise<string> => {
     const name = `echo${(count += 1)}`;
     const path = writePlugin(place, name, { cmd: PYTHON, args: [STUB, "./heard.txt", start], targets: [target], ...fields });
     // It exists already, or it would be a note that it does not.
     fs.writeFileSync(join(path, "heard.txt"), "");
-    return both(["--check-plugin", path, ...(prompt === null ? [] : ["--prompt", prompt])], { ECHO_TOKEN: SECRET });
+    return inside(["--check-plugin", path, ...(prompt === null ? [] : ["--prompt", prompt])], { ECHO_TOKEN: SECRET });
   };
-  return { place, both, stub, begin };
+  return { place, both, inside, stub, begin };
+}
+
+interface Result {
+  readonly code: number | string | null;
+  readonly complaints: string;
+  readonly said: string;
+}
+
+/** What check() of check.ts does for main.ts, but in this process. */
+async function checkedHere(place: string, words: readonly string[], env: Env = {}): Promise<Result> {
+  const line = readLine(words);
+  assert.ok("asked" in line, words.join(" "));
+  const all = variables({ PYTHONDONTWRITEBYTECODE: "1", ...env });
+  let [said, complaints] = ["", ""];
+  const print = (lines: string): void => void (said += `${lines}\n`);
+  const say = (one: string): void => void (complaints += `${one}\n`);
+  const parts = { folder: place, home: all["HOME"] ?? "", environment: agentEnvironment(all), print, say, ending: new AbortController().signal };
+  const isFine = await checkPlugin(parts, line.asked);
+  return { code: isFine ? 0 : 1, complaints, said: plain(said) };
 }
 
 describe("a check says the same as paihuo.py", { concurrency: 4 }, () => {
@@ -115,8 +145,8 @@ describe("a check says the same as paihuo.py", { concurrency: 4 }, () => {
   });
 
   test("of a manifest", async (t) => {
-    const { both, place } = checks(t);
-    const variables = { ECHO_TOKEN: SECRET, BOX_KEY: `${SECRET}-box`, PAIHUO_PORT: "1" };
+    const { both, inside, place } = checks(t);
+    const mine = { ECHO_TOKEN: SECRET, BOX_KEY: `${SECRET}-box`, PAIHUO_PORT: "1" };
     const write = (path: string, manifest: object | string): string => {
       fs.mkdirSync(join(place, path), { recursive: true });
       fs.writeFileSync(join(place, path, "plugin.json"), typeof manifest === "string" ? manifest : JSON.stringify(manifest));
@@ -125,15 +155,17 @@ describe("a check says the same as paihuo.py", { concurrency: 4 }, () => {
     // It reads the first message. Python has other words if there is nobody to read it.
     const good = { api: 1, name: "echo", version: "1", cmd: "/bin/sh", args: ["-c", "read x"], targets: ["one"] };
     fs.writeFileSync(join(place, "nodes.json"), '[{"name": "box", "token_env": "BOX_KEY"}]');
+    // What is said of these depends on the folder, the home and the variables that check.ts hands on. inside() does not try that.
+    const whole: readonly string[] = ["plugins/other", "plugins/echo", "names"];
     for (const [path, manifest, ...more] of [
       ["plugins/other", good], ["my-repo", good], ["plugins/echo", { ...good, args: [...good.args, "--config=./x.json", "-u", "@a/b", " ./派.sh ", "~/none"] }],
       ["all", { api: 2, version: 5, targets: [], env: ["A B", "NOT_SET", 5, "BOX_KEY"], homepage: "x", "\u{1f600}": 1, "\uff5e": 2, Icon: "y" }],
       ["empty", "{}"], ["list", "[]"], ["names", { ...good, env: ["ECHO_TOKEN", "NOT_SET", "BOX_KEY", "PAIHUO_PORT", "BOX_KEY", "HOME"], about: `The key is ${SECRET}.` }],
       ["target", good, "--target", "two"], ["target", good, "--target", ""], ["target", good, "--target", SECRET],
     ] as const) {
-      await both(["--check-plugin", write(path, manifest), ...more], variables);
+      await (whole.includes(path) ? both : inside)(["--check-plugin", write(path, manifest), ...more], mine);
     }
-    await both(["--check-plugin", "plugins/../my-repo/"], variables);
+    await both(["--check-plugin", "plugins/../my-repo/"], mine);
   });
 
   test("of a plugin that does not get ready", async (t) => {

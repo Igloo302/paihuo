@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from tests import test_restart  # Not its class: that would run here too.
-from tests.harness import ROOT, A2aCase, PluginCase, ServerCase, is_running
+from tests.harness import LEAN, ROOT, A2aCase, PluginCase, ServerCase, is_running
 
 STUB = os.path.join(ROOT, "tests", "stub_acp_memory.py")
 STAYS = "the conversation stays: send continues it"
@@ -49,7 +49,7 @@ class Memory(object):
 
     def configure(self, leave_out=(), **fields):
         rows = [
-            dict(name=name, cmd=sys.executable, args=[STUB, self.memory, ways], permission="work")
+            dict(name=name, cmd=sys.executable, args=[LEAN, STUB, self.memory, ways], permission="work")
             for name, ways in WAYS.items()
             if name not in leave_out
         ]
@@ -979,7 +979,7 @@ class AcpRestartTest(Memory, unittest.TestCase):
             log = os.path.join(self.dir, "logs", each + ".md")
             self.until(lambda: os.path.exists(log) and os.path.getsize(log))
         self.end(proc, signal.SIGKILL)
-        self.boot()
+        self.boot(ACP_LEAVE_SEC=4)
         self.assertEqual(self.outcome(sid), "FAIL paihuo restarted")
         began = time.monotonic()
         sent = self.in_background(send, sid)
@@ -990,7 +990,7 @@ class AcpRestartTest(Memory, unittest.TestCase):
         self.assertEqual(sent(), (409, {"error": RUNS_ON}))
         # Nobody may think that it has been stopped.
         self.assertEqual(stopped(), (409, {"error": RUNS_ON}))
-        self.assertLess(time.monotonic() - began, 13)
+        self.assertLess(time.monotonic() - began, 7)
         # One that cannot go on anyway answers as it always did.
         self.assertEqual(send(forgetful), GONE)
         for path in ("/stop", "/archive"):

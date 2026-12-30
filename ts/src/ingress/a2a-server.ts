@@ -25,9 +25,9 @@ export async function a2aCard(core: Core, path: string, request: Request): Promi
 
 /** `say` takes a line for stderr. */
 export async function a2aCall(core: Core, path: string, query: string, request: Request, say: (line: string) => void): Promise<Reply> {
+  const body = await request.body();
   const target = targetIn(path, CALL_ENDS);
   if ((await core.agent(target)) === null) return unknown();
-  const body = await request.body();
   if (body === null) return refuseCall(413, INVALID_REQUEST, `The request is larger than ${BODY_MAX} bytes`);
   const version = request.header("A2A-Version") || queryFields(query).get("A2A-Version")?.[0] || "";
   const call = { target, body, type: request.header("Content-Type") ?? "", version };

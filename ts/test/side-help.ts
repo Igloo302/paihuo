@@ -12,16 +12,16 @@ import { PYTHON, folder, until } from "./help.ts";
 import { ROOT, served } from "./http-help.ts";
 
 const stub = (name: string): string => join(ROOT, "tests", `stub_${name}.py`);
-const acp = (name: string) => ({ name, cmd: PYTHON, args: [stub("agent"), name], permission: "work" });
+const acp = (name: string) => ({ name, cmd: PYTHON, args: ["-S", stub("agent"), name], permission: "work" });
 const cli = (name: string, more: object = {}) => {
-  return { name, cmd: PYTHON, args: [stub("cli"), name, "{prompt}"], extract: "last-line", ...more };
+  return { name, cmd: PYTHON, args: ["-S", stub("cli"), name, "{prompt}"], extract: "last-line", ...more };
 };
 
 /** The stand-in agents that make the sessions, and entries that both versions have to skip. */
 function writeConfigs(place: string): void {
-  const args = [stub("cli_memory"), join(place, "../memory"), "--rights", "read", "{session}", "{prompt}"];
+  const args = ["-S", stub("cli_memory"), join(place, "../memory"), "--rights", "read", "{session}", "{prompt}"];
   const conversation = { new: ["--new", "{id}"], resume: ["--resume", "{id}"], extract: "json-field:item.text" };
-  const does = { cmd: PYTHON, args: [stub("plugin"), join(place, "../heard.txt")] };
+  const does = { cmd: PYTHON, args: ["-S", stub("plugin"), join(place, "../heard.txt")] };
   const plugin = { ...does, targets: ["plain", "files"], files: true };
   const acps = ["ok", "long", "emoji", "refusal", "crash-in-turn", "hang", "echo"].map(acp);
   const clis = [cli("echo"), cli("json", { extract: "json-field:out.0.text" }), cli("long"), cli("fail"), cli("scripted")];

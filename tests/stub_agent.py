@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """ACP stub whose behaviour is picked by argv[1]. Stdlib only."""
 
-import json
 import os
-import subprocess
 import sys
 import time
+
+import stub_json as json
 
 
 def send(obj):
@@ -33,6 +33,8 @@ def spawn_stubborn_child():
         "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
         "print('ready', flush=True); time.sleep(30)"
     )
+    import subprocess  # Few need it, and it takes as long as all else at the start.
+
     child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
     child.stdout.readline()
     return child.pid
@@ -156,6 +158,8 @@ def main():
                 time.sleep(30)
         elif method == "session/prompt":
             if mode == "crash-with-child":
+                import subprocess
+
                 subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
                 os._exit(3)
             if mode == "crash-in-turn":

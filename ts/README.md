@@ -2,7 +2,7 @@
 
 **English** | [中文](#中文)
 
-This folder is the next version of `paihuo.py`, written step by step. **It is not finished, and `install.sh` leaves it out.** Until it can do everything, `paihuo.py` is the one to use.
+This folder is the next version of `paihuo.py`, written step by step. **It is not finished, and `install.sh` leaves it out.** Until it can do everything, `paihuo.py` is the one to use. Those who want to try it switch to it with `paihuo server ts`, and back with `paihuo server python`: see "Try the new server" in the [README](../README.md).
 
 It works in the same folder with the same files, so both versions can take turns: what one has written, the other one reads. Never both at once: they share the lock `paihuo.lock`, and the second one ends with an error.
 
@@ -122,7 +122,7 @@ PAIHUO_TEST_SERVER="node --import ts/test/ps-preload.ts ts/src/main.ts" python3 
 
 ## Make the packages
 
-Nobody can install this version yet: nothing is published, and `install.sh` does not know it. But this is how the packages for it are made:
+Nothing is published yet, and `install.sh` does not know this version. But this is how the packages for it are made, and `paihuo server ts dist/paihuo-<platform>.tar.xz` switches your own paihuo to one of them:
 
 ```bash
 cd ts
@@ -135,7 +135,7 @@ npm run build -- bundle         # no archives; this fetches nothing
 It also needs `git`, `tar` and `xz`. For each platform it takes about half a minute. In `ts/dist` there is then:
 
 - `paihuo.mjs`, the whole program in one file. esbuild makes it of `src/`. It is not minified, so everybody can read it, and the names in a trace are ours.
-- `paihuo-<platform>.tar.xz` and the same as `.tar.gz`, for macOS and Linux, each for arm64 and x64. In it is one folder `paihuo` with `node`, the official Node 24, unchanged; its licence `LICENSE.node`; `RUNTIME`, which says its version; `paihuo.mjs`; and what `install.sh` puts next to the Python version too: `examples/`, `docs/`, `skills/`, `AGENTS.md` and the example configs. `./node paihuo.mjs <folder>` starts it.
+- `paihuo-<platform>.tar.xz` and the same as `.tar.gz`, for macOS and Linux, each for arm64 and x64. In it is one folder `paihuo` with `node`, the official Node 24, unchanged; its licence `LICENSE.node`; `RUNTIME`, which says its version; `paihuo.mjs`; and what `install.sh` puts next to the Python version too: `examples/`, `docs/`, `skills/`, `AGENTS.md` and the example configs. `./node paihuo.mjs <folder>` starts it. In `~/.paihuo/app`, where `paihuo server ts` puts all of this, `node` is called `paihuo`, so that `killall node` does not end it.
 - `npm/`, a folder that `npm publish` could take: the same without Node, for `npx` and the user's own Node.
 - `SHA256SUMS`, for `shasum -a 256 -c SHA256SUMS`, and `RUNTIME` once more.
 - `paihuo.mjs.map`, which is in no package. It leads from a trace back to `src/`: take the version that the user has, build it, and
@@ -153,7 +153,7 @@ Good to know:
 - Only files that git knows get into a package, but as they are in your folder now.
 - To run a test of `ServerCase` against an unpacked archive, give it both files: `PAIHUO_TEST_SERVER="/tmp/x/paihuo/node /tmp/x/paihuo/paihuo.mjs" python3 -m unittest tests.test_cli -v`.
 
-What is missing: the switch in `install.sh`, updates, a command `paihuo` in the packages, a lock file for the tools, a job of CI that builds and tries the archives on each platform, and Windows.
+What is missing: the switch for everybody in `install.sh`, updates, a command `paihuo` in the packages, a lock file for the tools, a job of CI that builds and tries the archives on each platform, and Windows.
 
 ## What is different on purpose
 
@@ -179,9 +179,9 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 - A plugin gets `SHLVL=1`, although that is not in the list of its variables, and an agent of an `acp:` target gets it if paihuo has no such variable. Their input is a socket here, and `bash` would take that for a login from another computer and read `~/.bashrc`.
 - If the certificate of an A2A agent is wrong, the reason is in the words of Node. Whom it trusts is a list of its own, or the file in `SSL_CERT_FILE`, and not what the system trusts.
 - An answer of an A2A agent that is nested more than 1,000 levels deep ends the turn with `FAIL invalid answer: nested too deeply`. How many levels `paihuo.py` reads depends on its Python.
-- If an A2A agent refuses the `contextId` that paihuo has made up, paihuo does not use it any more. `paihuo.py` tries it again with the next message, unless the agent has named one of its own.
+- If an A2A agent refuses the `contextId` that paihuo has made up, paihuo does not use it any more. `paihuo.py` tries it again with the next message if the agent has then answered without a task and without a context of its own.
 - If somebody stops a turn with an A2A agent before its message has gone out, the message is not sent.
-- What an A2A agent has said at the end of its task is not lost if the disk is full: the end is written later. In `paihuo.py` the turn may fail then.
+- If the disk is full at the end of its task, the conclusion of an A2A agent, or its reason for a failure, is not lost: it is written later. The rest of its answer may be missing from the log. If the log cannot be written and there is no conclusion, the turn ends with `FAIL paihuo cannot write`. `paihuo.py` ends it so whenever the log cannot be written.
 - The line that says that an A2A agent may still be working is in the log also if that is full.
 - If the disk is full when the task of an A2A client ends, the client is told how it has ended, and that is written later. For `paihuo.py` the task is at work until there is room.
 - A `token_file` has to be a file, not a pipe, and its first line has at most 65,536 bytes.
@@ -189,7 +189,8 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 - If that command ends while something that it has started still holds its output open, the answer is there a second later. `paihuo.py` waits for the end of all until the time limit, and then says `timeout`.
 - Of an answer of Vibe Island only the first 16 MB are read. A list that is longer counts as broken.
 - When paihuo ends, a command of Vibe Island has three seconds to finish: it may just be handing over a task. Then it is ended, but not what it has started, and whoever waits for it gets `503`. With `paihuo.py` it goes on, and whoever waits for it is cut off at once.
-- Only a command line with `--check-plugin` in it is read as `paihuo.py` reads it. Of all others the only word is the folder of paihuo, and anything that begins with `-`, `--help` too, is refused with `2`.
+- Only a command line with `--check-plugin` in it is read as `paihuo.py` reads it. Of all others the only word is the folder of paihuo, and anything else that begins with `-`, `--help` too, is refused with `2`. `--version` says which version this is, with its Node and the platform, and starts nothing. `--instead-of <folder>/paihuo.py` is how the command `paihuo` names the folder: it finds the process by that path, and so does an old version of it.
+- The command `paihuo` does not pass on a `NODE_OPTIONS` of your terminal to this server, so agents do not get it either. One that you add to the service file counts.
 - Of `~name/...`, in a config or as a `folder`, only the user's own name is known.
 - Node reads variables only as UTF-8. If a value is something else, the agents get U+FFFD in it, and a variable with such a name does not reach them.
 - The agents get the limit for open files that Node has raised for itself, not the one that paihuo was started with. Signals that were ignored or blocked when paihuo was started work as usual in them.
@@ -202,7 +203,7 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 
 ## 中文
 
-这个目录是 `paihuo.py` 的下一个版本，一步一步在写。**还没写完，`install.sh` 也不会装它。** 在它什么都能做之前，请继续用 `paihuo.py`。
+这个目录是 `paihuo.py` 的下一个版本，一步一步在写。**还没写完，`install.sh` 也不会装它。** 在它什么都能做之前，请继续用 `paihuo.py`。想试用的人可以用 `paihuo server ts` 换过来，用 `paihuo server python` 换回去，见主 [README](../README.md) 的「试用新版服务」。
 
 它用同一个目录、同样的文件，所以两个版本可以轮着用：一个写下的，另一个读得懂。但不能同时运行：两者用同一把锁 `paihuo.lock`，后启动的那个会报错退出。
 
@@ -322,7 +323,7 @@ PAIHUO_TEST_SERVER="node --import ts/test/ps-preload.ts ts/src/main.ts" python3 
 
 ### 打包
 
-这个版本现在还不能安装：什么都没有发布，`install.sh` 也不认识它。不过安装包已经可以这样做出来：
+现在什么都没有发布，`install.sh` 也不认识这个版本。不过安装包已经可以这样做出来，再用 `paihuo server ts dist/paihuo-<平台>.tar.xz` 把你自己的 paihuo 换过去：
 
 ```bash
 cd ts
@@ -335,7 +336,7 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 另外还需要 `git`、`tar` 和 `xz`。每个平台大约半分钟。做完以后，`ts/dist` 里有：
 
 - `paihuo.mjs`：整个程序，就这一个文件，由 esbuild 从 `src/` 合成。没有压缩混淆，谁都能读，报错信息里的函数名也还是原来的。
-- `paihuo-<平台>.tar.xz`，以及内容相同的 `.tar.gz`：macOS 和 Linux，各有 arm64 和 x64。里面是一个 `paihuo` 目录，有 `node`（官方的 Node 24，原样未改）、它的许可证 `LICENSE.node`、写着它版本的 `RUNTIME`、`paihuo.mjs`，还有 `install.sh` 现在也会放在 Python 版旁边的那些：`examples/`、`docs/`、`skills/`、`AGENTS.md` 和示例配置。用 `./node paihuo.mjs <目录>` 启动。
+- `paihuo-<平台>.tar.xz`，以及内容相同的 `.tar.gz`：macOS 和 Linux，各有 arm64 和 x64。里面是一个 `paihuo` 目录，有 `node`（官方的 Node 24，原样未改）、它的许可证 `LICENSE.node`、写着它版本的 `RUNTIME`、`paihuo.mjs`，还有 `install.sh` 现在也会放在 Python 版旁边的那些：`examples/`、`docs/`、`skills/`、`AGENTS.md` 和示例配置。用 `./node paihuo.mjs <目录>` 启动。`paihuo server ts` 把这些放进 `~/.paihuo/app`，在那里 `node` 改名叫 `paihuo`，这样 `killall node` 不会把它一起结束。
 - `npm/`：可以直接交给 `npm publish` 的目录。内容相同，只是不带 Node，给 `npx` 用，跑在用户自己的 Node 上。
 - `SHA256SUMS`：用 `shasum -a 256 -c SHA256SUMS` 核对。旁边还有一份 `RUNTIME`。
 - `paihuo.mjs.map`：不进任何安装包，用来把报错位置对应回 `src/`。先切到用户用的那个版本，打好包，然后运行：
@@ -353,7 +354,7 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 - 只有 git 里有的文件才会打进去，但内容取的是你目录里现在的样子。
 - 想用基于 `ServerCase` 的测试来测解压出来的包，把两个文件都写上：`PAIHUO_TEST_SERVER="/tmp/x/paihuo/node /tmp/x/paihuo/paihuo.mjs" python3 -m unittest tests.test_cli -v`。
 
-还缺：`install.sh` 里的切换、更新、包里的 `paihuo` 命令、开发工具的 lock 文件、在每个平台上打包并试用的 CI 任务，以及 Windows。
+还缺：`install.sh` 里给所有人的切换、更新、包里的 `paihuo` 命令、开发工具的 lock 文件、在每个平台上打包并试用的 CI 任务，以及 Windows。
 
 ### 有意做得不一样的地方
 
@@ -379,9 +380,9 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 - 插件会多得到一个 `SHLVL=1`，虽然它不在插件能拿到的变量清单里；`acp:` 目标的 agent 只在 paihuo 自己没有这个变量时才会得到。这里它们的输入是 socket，不这样做，`bash` 会当成是从别的电脑登录，去读 `~/.bashrc`。
 - A2A agent 的证书有问题时，原因用的是 Node 的话。信任哪些证书，看的是 Node 自带的清单，或者 `SSL_CERT_FILE` 指定的文件，不看系统信任什么。
 - A2A agent 的一个回答如果嵌套超过 1000 层，这一轮以 `FAIL invalid answer: nested too deeply` 结束。`paihuo.py` 能读多少层取决于 Python。
-- A2A agent 拒绝了 paihuo 自己生成的 `contextId` 以后，paihuo 不会再用它。`paihuo.py` 下一条消息还会再试一次，除非对方给了自己的编号。
+- A2A agent 拒绝了 paihuo 自己生成的 `contextId` 以后，paihuo 不会再用它。`paihuo.py` 在一种情况下会在下一条消息里再试一次：对方随后的回答既没有任务，也没有它自己的编号。
 - 消息还没发出去，这一轮就被叫停时，消息不会再发给 A2A agent。
-- 磁盘满了，A2A agent 在任务结束时说的话也不会丢：结果稍后再写。在 `paihuo.py` 里，这一轮可能会算作失败。
+- A2A agent 的任务结束时如果磁盘满了，它的结论（失败时则是原因）不会丢，稍后再写；其余的话可能不在日志里。如果日志写不进去，对方又没有给结论，这一轮以 `FAIL paihuo cannot write` 结束；在 `paihuo.py` 里，只要日志写不进去就是这样。
 - 日志已经写满时，最后那行「对方可能还在运行」照样会写进去。
 - A2A 客户端的任务结束时如果磁盘满了，客户端照样得知结果，记录稍后再写。在 `paihuo.py` 里，这个任务在腾出空间之前一直显示还在运行。
 - `token_file` 必须是普通文件，不能是管道；第一行最多 65,536 字节。
@@ -389,7 +390,8 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 - 这个命令结束了，而它启动的东西还占着它的输出时，回答一秒后就到。`paihuo.py` 会一直等到时限，等不到全部结束就说 `timeout`。
 - Vibe Island 的一个回答只读前 16 MB。更长的列表当作坏的处理。
 - paihuo 退出时，Vibe Island 的命令还有三秒可以做完，因为它可能正在交出一个任务。之后这个命令会被结束，它启动的东西不动，还在等它的客户端收到 `503`。`paihuo.py` 会让命令继续跑，但马上断开客户端。
-- 只有带 `--check-plugin` 的命令行才按 `paihuo.py` 的方式解读。其他情况下只能写一个词，就是 paihuo 的目录；以 `-` 开头的一律拒绝，退出码 `2`，`--help` 也是。
+- 只有带 `--check-plugin` 的命令行才按 `paihuo.py` 的方式解读。其他情况下只能写一个词，就是 paihuo 的目录；其他以 `-` 开头的一律拒绝，退出码 `2`，`--help` 也是。`--version` 说出版本、Node 的版本和平台，什么都不启动。`--instead-of <目录>/paihuo.py` 是 `paihuo` 命令用来指定目录的写法：它靠这个路径找到进程，旧版本的命令也是。
+- `paihuo` 命令不会把你终端里的 `NODE_OPTIONS` 传给这个服务，所以 agent 也拿不到。写进服务文件的仍然有效。
 - 配置里或者 `folder` 写的 `~名字/...`，只认当前用户自己的名字。
 - Node 只按 UTF-8 读环境变量。值不是 UTF-8 时，agent 拿到的里面会有 U+FFFD；名字不是 UTF-8 的变量，agent 拿不到。
 - agent 能同时打开多少文件，用的是 Node 给自己调高后的上限，不是启动 paihuo 时的那个。启动 paihuo 时被忽略或屏蔽的信号，在 agent 里恢复正常。

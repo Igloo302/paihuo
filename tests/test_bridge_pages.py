@@ -49,6 +49,11 @@ class PageCase(ServerCase):
         self.gemini.PASTE_SETTLE_SEC = 0.0
         self.gemini.IMG_DL_BTN_GRACE_SEC = 0.0
         self.gemini.TRANSIENT_RETRY_DELAY_SEC = 0.0
+        for bridge in (self.grok, self.gemini, self.doubao):
+            # A real page needs a moment after a click. This one has always done it already.
+            pause = bridge._pause
+            bridge._pause = lambda event, seconds=0, pause=pause: pause(event, min(seconds, 0.05))
+            bridge.STOP_AGAIN_SEC = 0.05
         self.gemini._MANAGED_TABS.clear()
         self.gemini._OWN_CHROME_LAUNCHED = False
         self.gemini._LAST_ACTIVITY = None
@@ -161,6 +166,7 @@ class StopTest(PageCase):
             self.assertEqual(stub.happened("SEND", "TYPE"), [])
 
     def test_a_stop_before_the_answer_shows_that_it_can_be_stopped(self):
+        self.grok.STOP_AGAIN_SEC = self.gemini.STOP_AGAIN_SEC = 0.3  # As for a user: seven tries take longer than that.
         for target in BOTH:
             stub = self.new_stub(busy_after_sec=0.8, answer_sec=None)
             sid = self.start(target)
@@ -183,8 +189,8 @@ class StopTest(PageCase):
             self.assertEqual(stub.happened("SEND", "STOP")[1:], [("STOP", "")])
 
     def test_a_page_that_hangs_holds_up_neither_stop_nor_the_shutdown(self):
-        self.mod.BRIDGE_STOP_WAIT_SEC = 1
-        self.grok.STOP_TRY_SEC = self.gemini.STOP_TRY_SEC = 2
+        self.mod.BRIDGE_STOP_WAIT_SEC = 0.5
+        self.grok.STOP_TRY_SEC = self.gemini.STOP_TRY_SEC = 1
         for shutdown in (False, True):
             for target in BOTH:
                 stub = self.new_stub(answer_sec=None)
@@ -835,8 +841,8 @@ class DoubaoPageTest(PageCase):
         self.assertEqual(len(stub.happened("STOP")), 1)
 
     def test_frozen_page_does_not_hold_up_stop_or_shutdown(self):
-        self.mod.BRIDGE_STOP_WAIT_SEC = 1
-        self.doubao.STOP_TRY_SEC = 2
+        self.mod.BRIDGE_STOP_WAIT_SEC = 0.5
+        self.doubao.STOP_TRY_SEC = 1
         for shutdown in (False, True):
             stub = self.new_stub(answer_sec=None)
             sid = self.start(DOUBAO)

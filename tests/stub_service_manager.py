@@ -4,6 +4,7 @@
 
 It knows only the calls that paihuo_cli.py makes. The process gets the variables of the
 file on top of the environment of the caller, which keeps it away from the real apps.
+What it was asked is in tools/asked.txt, each time in one line.
 """
 
 import os
@@ -86,4 +87,6 @@ def systemctl(args):
 
 
 if __name__ == "__main__":
+    with open(os.path.join(HERE, "tools", "asked.txt"), "a", encoding="utf-8") as asked:
+        asked.write(" ".join(sys.argv[1:]) + "\n")
     {"launchctl": launchctl, "systemctl": systemctl}.get(sys.argv[1], lambda args: None)(sys.argv[2:])

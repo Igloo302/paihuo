@@ -120,7 +120,7 @@ class ConclusionTest(ErrorCase):
         ):
             for way, query in self.ways(trouble):
                 with self.subTest(way=way, reason=reason):
-                    self.mod.FANOUT_FETCH_SEC = 1
+                    self.mod.FANOUT_FETCH_SEC = 0.6
                     asked = time.monotonic()
                     answer, [row] = self.ask(query)
                     self.assertLess(time.monotonic() - asked, 10)
@@ -373,7 +373,7 @@ class IslandTest(ErrorCase):
                     self.assertFalse(answer["timed_out"])
 
     def test_it_is_never_ok_without_its_conclusion(self):
-        self.mod.FANOUT_FETCH_SEC = 1
+        self.mod.FANOUT_FETCH_SEC = 0.6
         for name, trouble in self.WAYS.items():
             reason = "timeout" if name == "it is slow" else "show failed"
             for way, query in self.ways(trouble):

@@ -2,6 +2,7 @@
 
 import contextlib
 import http.client
+import importlib.machinery
 import importlib.util
 import io
 import json
@@ -9,12 +10,14 @@ import os
 import random
 import shutil
 import socket
+import ssl
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import uuid
+from unittest import mock
 
 from tests import outside
 
@@ -27,12 +30,17 @@ os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
 os.environ.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
 for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "DOUBAO_PROFILE"):
     os.environ.pop(name, None)
+# Apple's Python keeps below HOME what it has compiled, also its own modules. Many tests give a
+# program another HOME, and there each start would compile them anew.
+if sys.pycache_prefix:
+    os.environ.setdefault("PYTHONPYCACHEPREFIX", sys.pycache_prefix)
 # The stub servers look up their host name, which takes half a minute on some Macs.
 socket.getfqdn = lambda name="": name
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")
 STUB_PLUGIN = os.path.join(ROOT, "tests", "stub_plugin.py")
+LEAN = "-S"  # They use nothing that is installed, and without a look for it Python starts sooner.
 MISSING = object()  # Leaves a field out of a manifest.
 CLI_MODES = ("echo", "json", "long", "cwd", "fail", "sleep")
 MODES = (
@@ -96,7 +104,7 @@ def write_state_dir(path):
         {
             "name": "permission-readonly",
             "cmd": sys.executable,
-            "args": [STUB, "permission"],
+            "args": [LEAN, STUB, "permission"],
             "permission": "readonly",
         },
         {
@@ -111,7 +119,7 @@ def write_state_dir(path):
             {
                 "name": mode,
                 "cmd": sys.executable,
-                "args": [STUB, mode],
+                "args": [LEAN, STUB, mode],
                 "permission": "work",
             }
         )
@@ -121,7 +129,7 @@ def write_state_dir(path):
         {
             "name": mode,
             "cmd": sys.executable,
-            "args": [STUB_CLI, mode, "{prompt}"],
+            "args": [LEAN, STUB_CLI, mode, "{prompt}"],
             "extract": "json-field:out.0.text" if mode == "json" else "last-line",
         }
         for mode in CLI_MODES
@@ -130,13 +138,39 @@ def write_state_dir(path):
         json.dump(clis, fh)
 
 
+class CompiledOnce(importlib.machinery.SourceFileLoader):
+    """Loads a copy of a file of ours without compiling it again: that took longer than most tests."""
+
+    known = {}  # name of the file: (its bytes, the code)
+
+    def get_code(self, fullname):
+        name, source = os.path.basename(self.path), self.get_data(self.path)
+        if self.known.get(name, (None, None))[0] == source:
+            return self.known[name][1]
+        original = os.path.join(ROOT, name)
+        if self.path == original or not os.path.exists(original) or self.get_data(original) != source:
+            return super().get_code(fullname)  # A test has changed it.
+        # Python keeps the code of this one in __pycache__, for all processes.
+        code = importlib.machinery.SourceFileLoader(fullname, original).get_code(fullname)
+        self.known[name] = source, code
+        return code
+
+
+usual_spec = importlib.util.spec_from_file_location
+
+
+def spec_of(name, path):
+    return usual_spec(name, path, loader=CompiledOnce(name, path))
+
+
 def load_module(path):
     name = "paihuo_" + uuid.uuid4().hex
-    spec = importlib.util.spec_from_file_location(
-        name, os.path.join(path, "paihuo.py")
-    )
+    spec = spec_of(name, os.path.join(path, "paihuo.py"))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The bridges talk to this computer only. Newer Pythons read all certificates for each of them.
+    no_certificates = mock.patch.object(ssl.SSLContext, "load_default_certs", lambda *_args: None)
+    with mock.patch.object(importlib.util, "spec_from_file_location", spec_of), no_certificates:
+        spec.loader.exec_module(module)
     if module.gemini_web is not None:
         module.gemini_web.DEVTOOLS_ACTIVE_PORT_PATHS = ()  # Not of the real Chrome.
     return module
@@ -218,7 +252,8 @@ class ServerCase(unittest.TestCase):
         self.mod.ensure_logs_dir()
         self.httpd = self.mod.Server(("127.0.0.1", 0), self.mod.Handler)
         self.port = self.httpd.server_address[1]
-        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        # So often it looks whether it has to end, and until then the end of a test waits.
+        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         thread.daemon = True
         thread.start()
         self.addCleanup(self._shutdown)
@@ -412,7 +447,7 @@ class PluginCase(ServerCase):
             "name": name,
             "version": "0.1.0",
             "cmd": sys.executable,
-            "args": [STUB_PLUGIN, self.heard],
+            "args": [LEAN, STUB_PLUGIN, self.heard],
             "targets": ["plain", "loud"],
         }
         manifest.update(fields)

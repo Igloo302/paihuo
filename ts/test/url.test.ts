@@ -46,6 +46,7 @@ test("where a path in a document leads", () => { // More of them are in a2a-word
   assert.equal(pathFrom("http://x/a/b?c", "d?e#f"), "/a/d?e");
   assert.equal(pathFrom("http://x/a/b?c", " \0 \thttp://y"), "/"); // Newer versions of Python take these away, and older ones do not.
   assert.equal(pathFrom("http://x/a", "mailto:x"), null);
+  assert.equal(pathFrom("http://x/a.json", "../b"), "/b"); // There is nothing above the root.
 });
 
 test("a name as a part of a path", () => { // More of them are in a2a-server.test.ts.
