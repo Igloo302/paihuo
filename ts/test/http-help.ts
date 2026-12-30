@@ -191,6 +191,7 @@ export interface Program {
 }
 
 const MAIN = join(import.meta.dirname, "../src/main.ts");
+const PS_PRELOAD = join(import.meta.dirname, "ps-preload.ts");
 export const ROOT = join(import.meta.dirname, "../..");
 const LISTENS = /^paihuo listening on http:\/\/127\.0\.0\.1:(\d+)$/m;
 
@@ -203,10 +204,15 @@ export interface Start {
   readonly old?: boolean;
   /** What starts the new version, if it is not src/main.ts. */
   readonly command?: readonly string[];
+  /** A program in the place of /bin/ps. It has to be there if there is a stand-in for Vibe Island that may fail. */
+  readonly ps?: string;
 }
 
+/** paihuo.py with it. */
+const WITH_PS = "import os, paihuo; paihuo.PS = os.environ['TEST_PS']; paihuo.main()";
+
 /** Starts paihuo in a process of its own, for a user who has nothing. The test ends it. */
-export function run(t: TestContext, { folder, env = {}, args = [], old = false, command = [process.execPath, MAIN] }: Start): Program {
+export function run(t: TestContext, { folder, env = {}, args = [], old = false, ps, command = [process.execPath, ...(ps === undefined ? [] : ["--import", PS_PRELOAD]), MAIN] }: Start): Program {
   if (old) copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
   // Nothing of the user's own paihuo. The bridges would look for apps and browsers, and some
   // versions of Node say on stderr that they can run TypeScript.
@@ -214,8 +220,9 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false, 
   // With it a start of this version takes a quarter of the processor time.
   const cache = old ? undefined : process.env["NODE_COMPILE_CACHE"];
   const quick = cache === undefined ? {} : { NODE_COMPILE_CACHE: cache };
-  const all = { PATH: process.env["PATH"] ?? "", ...none, ...quick, ...env };
-  const [name = "", ...words] = [...(old ? [PYTHON, join(folder, "paihuo.py")] : command), ...args];
+  const all = { PATH: process.env["PATH"] ?? "", ...none, ...quick, ...(ps === undefined ? {} : { TEST_PS: ps }), ...env };
+  const python = ps === undefined ? [PYTHON, join(folder, "paihuo.py")] : [PYTHON, "-c", WITH_PS];
+  const [name = "", ...words] = [...(old ? python : command), ...args];
   const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
   let [said, complaints] = ["", ""];
   for (const stream of [child.stdout, child.stderr]) {

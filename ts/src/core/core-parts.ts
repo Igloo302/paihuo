@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { systemClock } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import { Agents } from "../os/process.ts";
+import { runningPrograms } from "../os/programs.ts";
 import { Queue } from "../os/queue.ts";
 import { A2a } from "./a2a.ts";
 import type { A2aTurn } from "./a2a-turn.ts";
@@ -18,6 +19,8 @@ import type { Programs } from "./conversations.ts";
 import { Folders } from "./folders.ts";
 import { Handoffs } from "./handoffs.ts";
 import { Island } from "./island.ts";
+import { IslandProgram } from "./island-program.ts";
+import type { IslandCommand } from "./island-program.ts";
 import { Logs } from "./logs.ts";
 import { Places } from "./places.ts";
 import { Plugins } from "./plugins.ts";
@@ -50,6 +53,10 @@ export interface CoreParts extends StoreParts {
   readonly environment?: Readonly<Record<string, string | undefined>>;
   /** What must never be sent to another machine as a token; by default there is none. */
   readonly ownKey?: OwnKey;
+  /** The command of Vibe Island; by default the one in the folder of the user. */
+  readonly island?: IslandCommand;
+  /** The paths of all programs that run, to see whether its app is among them; by default as the system says. */
+  readonly running?: () => Promise<string>;
 }
 
 /** All that does not need the sessions, which have to be read first. */
@@ -83,15 +90,17 @@ export interface Tools {
 
 export function toolsFor(parts: CoreParts): Tools {
   const { folder, home = homedir(), environment = {}, folders: roots = null, ownKey = null } = parts;
-  const { clock = systemClock, say = sayOnStderr } = parts;
+  const { clock = systemClock, say = sayOnStderr, running = runningPrograms } = parts;
   const [logs, targets, plugins, handoffs] = [new Logs(folder), new Targets(folder, home, say), new Plugins(folder, home, say), new Handoffs(folder)];
   const { programs = { claude: join(home, ".claude"), codex: join(home, ".codex") } } = parts;
+  const agents = new Agents(clock);
+  const { island = new IslandProgram({ home, folder, targets, environment, agents, clock, running }) } = parts;
   return {
     ...{ folder, home, ownKey, clock, say, environment, logs, targets, plugins, handoffs },
     transcripts: new Transcripts({ logs, targets, plugins, handoffs, programs, clock }),
     folders: new Folders({ base: folder, home, roots, environment }),
-    island: new Island(home),
-    ...{ agents: new Agents(clock), batches: new Batches(), queue: new Queue(), turns: new Turns("cli", COMMANDS_MAX, clock) },
+    island: new Island(island, clock),
+    ...{ agents, batches: new Batches(), queue: new Queue(), turns: new Turns("cli", COMMANDS_MAX, clock) },
     places: new Places({ kind: "acp", most: SESSIONS_MAX, clock, say }),
     remotes: new Places({ kind: "a2a", most: REMOTES_MAX, clock, say }),
   };

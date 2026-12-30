@@ -5,18 +5,25 @@
  * for the sessions that were started with it, like that of single tasks.
  */
 
+import { unlessEnded, within } from "../os/clock.ts";
+import { describeError } from "../os/errors.ts";
 import { refusal } from "./answer.ts";
 import type { Answer, Caller } from "./answer.ts";
 import { Batch } from "./batch.ts";
 import type { BatchParts, BatchTask } from "./batch.ts";
 import { countsOf, summaryOf } from "./summary.ts";
-import { isRowOver, untilOver } from "./wait.ts";
+import type { WaitRow } from "./summary.ts";
+import { isRowOver, untilOver, wait } from "./wait.ts";
 import type { WaitParts, WaitQuestion } from "./wait.ts";
 
 /** So many are remembered. */
 const KEPT_MAX = 64;
 /** So many that are not over there may be. */
 const ACTIVE_MAX = 16;
+/** So many seconds somebody waits for the conclusions that did not come. */
+const AGAIN_SEC = 10;
+/** paihuo itself. It does not leave. */
+const NOBODY: Caller = { hop: false, may: "all", gone: new AbortController().signal };
 
 export interface BatchQuestion {
   /** The label of the batch. Without one it gets a new one. */
@@ -78,14 +85,33 @@ export async function startBatch(
 }
 
 /** The wait for a batch that is remembered. Its rows are there with or without a summary. */
-export function waitForBatch(parts: WaitParts, caller: Caller, batch: Batch, question: WaitQuestion): Promise<Answer> {
+export async function waitForBatch(parts: BatchParts & WaitParts, caller: Caller, batch: Batch, question: WaitQuestion): Promise<Answer> {
   const { run, most } = batch;
-  const wantsNone = "summary" in question && question.summary === false;
-  return untilOver(parts, caller, (wake) => batch.on(wake), question.timeout, () => {
+  const { clock } = parts;
+  const [wantsNone, began] = ["summary" in question && question.summary === false, clock.now()];
+  if (batch.lost.length > 0) {
+    // It may go on after our time. Then the conclusions are there for the next one who waits.
+    await unlessEnded([caller.gone, parts.ending], within(clock, question.timeout * 1000, askAgain(parts, batch, Math.min(question.timeout, AGAIN_SEC))));
+  }
+  const left = Math.max(0, question.timeout - (clock.now() - began) / 1000);
+  return untilOver(parts, caller, (wake) => batch.on(wake), left, () => {
     const sessions = batch.rows();
     const isOver = sessions.every(isRowOver);
     const words = wantsNone ? {} : { counts: countsOf(sessions), summary: summaryOf(sessions) };
     const body = { run, max_concurrent: most, sessions, timed_out: !isOver, ...words };
     return { isOver, answer: () => ({ status: 200, body }) };
   });
+}
+
+/**
+ * Asks once more for the conclusions that did not come. It is a wait and not only a look: after a
+ * /send, a later turn may be running.
+ */
+async function askAgain(parts: BatchParts & WaitParts, batch: Batch, timeout: number): Promise<void> {
+  try {
+    const { body } = await wait(parts, NOBODY, { sids: batch.lost, timeout, summary: true });
+    for (const row of (body["sessions"] ?? []) as readonly WaitRow[]) batch.learn(row);
+  } catch (error) {
+    parts.say(`cannot ask for the conclusions of ${batch.run}: ${describeError(error)}`);
+  }
 }

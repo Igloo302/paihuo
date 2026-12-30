@@ -28,6 +28,14 @@ export interface StartQuestion {
   readonly effort: string | null;
 }
 
+/** The next message in a session. */
+export interface SendQuestion {
+  readonly sid: string;
+  readonly text: string;
+  /** Only for Vibe Island: whether it is for the turn that runs just now. By default it is not. */
+  readonly steer?: boolean;
+}
+
 export interface TaskParts {
   readonly store: Store;
   readonly targets: Targets;
@@ -45,11 +53,8 @@ export interface TaskParts {
  * place then (see Places), because whoever has sent a batch does not end its sessions. A kind
  * without places calls `joined` as soon as it no longer matters who comes first.
  */
-export async function startTask(
-  { targets, plugins, acp, cli, a2a, island }: TaskParts,
-  question: StartQuestion,
-  line: Line | null = null,
-): Promise<Answer> {
+export async function startTask(parts: TaskParts, question: StartQuestion, line: Line | null = null): Promise<Answer> {
+  const { targets, plugins, acp, cli, a2a, island } = parts;
   const { target, run, folder } = question;
   const text = question.report ? withReport(question.text) : question.text;
   const colon = Math.max(0, target.indexOf(":"));
@@ -69,12 +74,13 @@ export async function startTask(
   const [node = ""] = target.split("/", 1);
   if (node !== target && (await targets.hasNode(node))) return laterAnswer("/start on another machine");
   if (kind !== "" && (await plugins.find(kind)) !== undefined) return acp.start({ ...question, kind, name, text }, line);
-  return island.act("/start");
+  line?.joined(); // It has places enough.
+  return island.start(parts, { ...question, text });
 }
 
-export async function sendText({ store, acp, cli, a2a, island }: TaskParts, sid: string, text: string): Promise<Answer> {
+export async function sendText({ store, acp, cli, a2a, island }: TaskParts, { sid, text, steer = false }: SendQuestion): Promise<Answer> {
   const found = sessionOf(store, sid);
-  if (found === null) return sidProblem(store, sid) ?? island.act("/send");
+  if (found === null) return sidProblem(store, sid) ?? island.tell(["send", sid, text, ...(steer ? ["--steer"] : [])]);
   if (found.kind === "acp") return acp.send(found.sid, text);
   if (found.kind === "a2a") return a2a.send(found.sid, text);
   return found.kind === "cli" ? cli.send(found.sid, text) : laterAnswer(`/send for ${found.kind}: sessions`);
@@ -84,7 +90,7 @@ export async function stopSession({ store, acp, cli, a2a, island }: TaskParts, s
   const problem = sidProblem(store, sid);
   if (problem !== null) return problem;
   const found = sessionOf(store, sid);
-  if (found === null) return island.act("/stop");
+  if (found === null) return island.tell(["stop", sid]);
   if (found.kind === "acp") return acp.stop(found.sid);
   if (found.kind === "a2a") return a2a.stop(found.sid);
   return found.kind === "cli" ? cli.stop(found.sid) : laterAnswer(`/stop for ${found.kind}: sessions`);

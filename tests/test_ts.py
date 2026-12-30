@@ -25,13 +25,14 @@ from tests.test_installer import _isolated_env
 TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
 # Each is a script that prints what is in the file next to it.
-VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "a2a_vectors", "a2a_server_vectors", "plugin_vectors")
+VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "a2a_vectors", "a2a_server_vectors", "plugin_vectors", "island_vectors")
 LIMIT = 240  # Seconds for one file. The slowest takes less than a minute.
 TEST_LIMIT = 200  # For one test. The slowest takes 15 seconds, and a minute on slow processors.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
-# Those files of ts/test that take longest. The first ones ask paihuo.py the same, side by side.
+# Those files of ts/test that take longest. The first ones ask paihuo.py the same, side by side. So does
+# side-island, but the job for them has no time left.
 WITH_BOTH = ("side", "side-a2a", "side-a2a-server", "side-acp", "side-batches", "side-cli", "side-plugins")
-WITH_SERVERS = ("check", "cli-rough", "conformance")
+WITH_SERVERS = ("check", "cli-rough", "conformance", "side-island")
 # Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
 # Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
 # Of what ts/test compares with paihuo.py itself (requests, prompts, outcomes, spellings of folders) there are only a few.
@@ -90,6 +91,8 @@ OUTSIDE = {
         three_turns_with_the_same_rights""",
     "test_cli_tasks.CancelTest": """
         a_label_with_tasks_in_line without_a_word_the_service_goes_on""",
+    "test_cli_tasks.IslandTaskTest": """
+        a_question_of_island_is_named_while_it_waits""",
     "test_cli_tasks.ListTest": """
         no_targets sessions targets the_time_is_that_of_this_computer""",
     "test_cli_tasks.PluginTaskTest": """
@@ -431,7 +434,8 @@ class ReferenceTest(CachedCase):
         if node is None:
             self.skipTest(version)
         env = {name: value for name, value in os.environ.items() if name not in NOT_FOR_NODE}
-        env["PAIHUO_TEST_SERVER"] = shlex.join([node, os.path.join(TS, "src", "main.ts")])
+        server = [node, "--import", os.path.join(ROOT, outside.NO_PROGRAMS), os.path.join(TS, "src", "main.ts")]
+        env["PAIHUO_TEST_SERVER"] = shlex.join(server)
 
         def run(case):
             names = ["tests.%s.test_%s" % (case, name) for name in OUTSIDE[case].split()]

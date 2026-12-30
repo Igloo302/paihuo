@@ -1,7 +1,7 @@
 /** Two servers that get the same tasks, one of them paihuo.py, and stand-ins for all kinds of agents. */
 
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
@@ -13,6 +13,7 @@ import type { Target } from "./cli-help.ts";
 import { PYTHON, folder, until } from "./help.ts";
 import { ROOT, served } from "./http-help.ts";
 import type { Server } from "./http-help.ts";
+import { writeIsland } from "./island-help.ts";
 
 /**
  * It has an end of its own, because a test run may be killed. Some shells forget a SIGINT that comes
@@ -149,6 +150,12 @@ class Plain {
   }
 }
 
+/** All that has been asked of the stand-in for Vibe Island in this place. */
+function linesOf(place: string): string[] {
+  const path = join(place, "home/.vibe-island/bin/asked");
+  return existsSync(path) ? readFileSync(path, "utf8").trimEnd().split("\n") : [];
+}
+
 interface Side {
   readonly server: Server;
   readonly place: string;
@@ -163,6 +170,7 @@ export class Pair {
   readonly project: string;
   readonly #sides: Side[] = [];
   readonly #known: Readonly<Record<string, string>>;
+  #hasIsland = false;
   /** The names in `known` that have shown up. */
   readonly seen = new Set<string>();
 
@@ -199,6 +207,49 @@ export class Pair {
     }
   }
 
+  /**
+   * Gives the user of both a stand-in for Vibe Island, a script of the shell. "$here" is its folder,
+   * and "$1" the first word that it is asked. In the file `asked` there it writes down all of them.
+   * `programs` are the paths of those that run.
+   */
+  island(script: string, programs = ""): void {
+    this.#hasIsland = true;
+    for (const place of this.#places) {
+      writeIsland(join(place, "home"), 'echo "$*" >> "$here/asked"; . "$here/does"');
+      this.#put(place, "does", script);
+      writeFileSync(join(place, "ps"), `#!/bin/sh\nprintf '${programs}'\n`, { mode: 0o755 });
+    }
+  }
+
+  /** Vibe Island is not there any more. */
+  sink(): void {
+    for (const place of this.#places) rmSync(join(place, "home/.vibe-island/bin/island"));
+  }
+
+  /** Puts a file next to that script in both folders, at once: it may be reading it just now. */
+  put(name: string, text: string | object): void {
+    for (const place of this.#places) this.#put(place, name, typeof text === "string" ? text : JSON.stringify(text));
+  }
+
+  #put(place: string, name: string, text: string): void {
+    const path = join(place, "home/.vibe-island/bin", name);
+    writeFileSync(`${path}.new`, text);
+    renameSync(`${path}.new`, path);
+  }
+
+  /** What both have asked Vibe Island, without the questions of those who wait: how many there are of them depends on the time. */
+  asked(): string[] {
+    const often = /^(sessions|start --list|show \S+ --limit 50)$/;
+    const [python, here] = this.#sides.map(({ place, plain }) => linesOf(place).map((line) => plain.of(line)).filter((line) => !often.test(line)));
+    assert.deepEqual(here, python);
+    return here ?? [];
+  }
+
+  /** How often each has asked it what its sessions do. */
+  looks(): number[] {
+    return this.#sides.map(({ place }) => linesOf(place).filter((line) => line === "sessions").length);
+  }
+
   /** Gives both these agents for acp: targets, and `more` rows, in the place of the usual ones: a script of the shell starts much faster. */
   speak(speakers: Speakers, more: readonly object[] = []): void {
     for (const place of this.#places) writeSpeakers(place, speakers, more);
@@ -223,8 +274,8 @@ export class Pair {
   async begin(turned = false): Promise<void> {
     const old = this.#sides.splice(0);
     for (const [n, place] of this.#places.entries()) {
-      const env = { PAIHUO_FOLDERS: this.project, TEST_KEPT: "yes", FAR_TOKEN: TOKEN };
-      const server = await served(this.#t, { folder: place, old: (n === 0) !== turned, env });
+      const env = { PAIHUO_FOLDERS: this.project, TEST_KEPT: "yes", FAR_TOKEN: TOKEN, ...(this.#hasIsland ? { HOME: join(place, "home") } : {}) };
+      const server = await served(this.#t, { folder: place, old: (n === 0) !== turned, env, ...(this.#hasIsland ? { ps: join(place, "ps") } : {}) });
       this.#sides.push({ server, place, plain: old[n]?.plain ?? new Plain(place), sids: old[n]?.sids ?? new Map() });
     }
   }
