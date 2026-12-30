@@ -2,6 +2,7 @@
 
 Real paihuo processes that have each other in nodes.json, reached over HTTP. What
 goes wrong on the way is in test_nodes_errors.py, which shares the helpers here.
+With PAIHUO_TEST_SERVER all of them are that server, see outside.py.
 """
 
 import contextlib
@@ -22,6 +23,7 @@ from collections import namedtuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, quote, urlsplit
 
+from tests import outside
 from tests.harness import ROOT, STUB, STUB_CLI, STUB_PLUGIN, free_port
 
 LIMIT = 90  # Seconds. Only a test that fails ever waits this long.
@@ -140,7 +142,7 @@ class Machine(object):
         env.update(extra)
         with open(os.path.join(self.base, "stderr.txt"), "ab") as err:
             self.proc = subprocess.Popen(
-                [sys.executable, "-c", BOOT],
+                outside.command() or [sys.executable, "-c", BOOT],
                 cwd=self.dir,
                 env=env,
                 stdout=subprocess.DEVNULL,

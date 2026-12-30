@@ -11,10 +11,11 @@ import { createPrivate } from "../os/files.ts";
 import { isJsonList, isJsonObject } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import { expandUser } from "../os/paths.ts";
-import { pythonRepr, strip } from "../os/text.ts";
-import { isHttpUrl } from "../os/url.ts";
+import { strip } from "../os/text.ts";
 import { extractOf } from "./conclusion.ts";
 import { readConfig } from "./config-file.ts";
+import { accessIn, tokenInFile } from "./remote.ts";
+import type { Access } from "./remote.ts";
 import type { Row } from "./session.ts";
 
 export const TIMEOUT_SEC = 600;
@@ -62,13 +63,8 @@ export interface Conversation {
   readonly errorPath: string | null;
 }
 
-export interface A2aTarget {
+export interface A2aTarget extends Access {
   readonly name: string;
-  readonly url: string;
-  /** At most one of the two is set. */
-  readonly tokenEnv: string | null;
-  readonly tokenFile: string | null;
-  readonly allowHttp: boolean;
   readonly timeout: number;
 }
 
@@ -141,9 +137,9 @@ export class Targets {
     return this.#tokenNames;
   }
 
-  /** Whether nodes.json has an entry with this name. */
-  async hasNode(name: string): Promise<boolean> {
-    return (await this.#entries("nodes")).some((item) => nameIn(item) === name);
+  /** The entries of nodes.json as they are, good or bad. What they mean is in nodes.ts. */
+  nodes(): Promise<JsonObject[]> {
+    return this.#entries("nodes");
   }
 
   /** The rows of all targets, in the order of the files. */
@@ -183,8 +179,7 @@ export class Targets {
   #warnOfToken(name: string): null {
     if (!this.#warned.has(name)) {
       this.#warned.add(name);
-      const what = `a2a target ${pythonRepr(name)}`;
-      this.#say(`${what} is ignored: a token does not belong in the file; use token_env or token_file`);
+      this.#say(tokenInFile("a2a target", name));
     }
     return null;
   }
@@ -245,13 +240,8 @@ function pathIn(item: JsonObject, name: string): string | null | undefined {
 }
 
 function a2aTarget(item: JsonObject, name: string): A2aTarget | null {
-  const url = item.get("url");
-  const allowHttp = item.has("allow_http") ? item.get("allow_http") : false;
-  const [tokenEnv, tokenFile] = [item.get("token_env") ?? null, item.get("token_file") ?? null];
-  const timeout = timeoutIn(item);
-  if (typeof url !== "string" || !isHttpUrl(url) || typeof allowHttp !== "boolean" || timeout === null) return null;
-  if (!isTextOrNull(tokenEnv) || !isTextOrNull(tokenFile) || (tokenEnv !== null && tokenFile !== null)) return null;
-  return { name, url, tokenEnv, tokenFile, allowHttp, timeout };
+  const [access, timeout] = [accessIn(item), timeoutIn(item)];
+  return access === null || timeout === null ? null : { name, ...access, timeout };
 }
 
 /** Null if the user has not decided about it. */
@@ -273,10 +263,6 @@ export function timeoutIn(item: JsonObject): number | null {
 
 function isTexts(value: JsonValue | undefined): value is readonly string[] {
   return isJsonList(value) && value.every((item) => typeof item === "string");
-}
-
-function isTextOrNull(value: JsonValue): value is string | null {
-  return value === null || (typeof value === "string" && strip(value) !== "");
 }
 
 /** A word of an acp: target: a program or a text as it is, and a path as an absolute one. */

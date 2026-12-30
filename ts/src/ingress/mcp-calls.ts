@@ -109,7 +109,7 @@ async function answerOf(name: string, args: JsonObject, core: Core, caller: Call
       case "wait":
         return await core.wait(caller, waitInArguments(args));
       case "show":
-        return await showAnswer(fields, core, caller);
+        return await core.show(caller, { ...showQuestion(fields), isTool: true });
       case "archive":
         return await core.archive(caller, sidIn(fields));
       case "resume":
@@ -125,14 +125,6 @@ async function answerOf(name: string, args: JsonObject, core: Core, caller: Call
     throw error;
   }
   throw new CallError(INVALID_PARAMS, `Unknown tool: ${name}`);
-}
-
-/** Here paihuo.py names a wrong `extract` before an unknown sid, unless that is on a node. */
-async function showAnswer(fields: Fields, core: Core, caller: Caller): Promise<Answer> {
-  const question = showQuestion(fields);
-  const answer = await core.show(caller, question);
-  const isWrong = question.extract !== "" && question.extract !== "result" && answer.status !== 410;
-  return isWrong ? { status: 400, body: { error: "extract must be result" } } : answer;
 }
 
 /** The JSON object in `stdout`, together with the fields next to it. */

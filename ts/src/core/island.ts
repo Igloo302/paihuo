@@ -6,31 +6,32 @@
  * what paihuo has itself.
  */
 
-import { utcStamp } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
-import { describeError, errorCode } from "../os/errors.ts";
 import { isJsonList, isJsonObject, pythonJsonIn, writeJson } from "../os/json.ts";
 import type { JsonValue, Writable } from "../os/json.ts";
-import type { Queue } from "../os/queue.ts";
 import { firstCharacters, strip } from "../os/text.ts";
-import { WORDS_MAX, refusal } from "./answer.ts";
+import { STOPPING, WORDS_MAX } from "./answer.ts";
 import type { Answer } from "./answer.ts";
+import { FETCH_MS, fetchConclusion, recorded } from "./elsewhere.ts";
+import type { Fetched, RecordParts } from "./elsewhere.ts";
 import { fitted } from "./fitted.ts";
 import { IslandHealth } from "./island-health.ts";
 import type { IslandState } from "./island-health.ts";
+import { NOT_STARTED } from "./island-program.ts";
 import type { IslandCommand, Said } from "./island-program.ts";
 import { resultIn, sessionsIn, sidIn, startWords, wordsFor } from "./island-words.ts";
 import type { IslandQuestion, ListQuestion, Listed } from "./island-words.ts";
-import { detailsOf, isOnNode, kindOf } from "./session.ts";
+import { Messages } from "./messages.ts";
+import { detailsOf } from "./session.ts";
 import type { Row } from "./session.ts";
 import { LIMIT } from "./show.ts";
-import type { Store } from "./store.ts";
 import type { StartQuestion } from "./tasks.ts";
 
 /** Items that a conclusion is looked for in. */
 const LAST_ITEMS = 50;
+/** So many of its commands at the same time, for the conclusions. */
+const SIDE_BY_SIDE = 4;
 const NOTHING = detailsOf(undefined);
-const STOPPING = refusal(503, "paihuo is stopping");
 export const HINT =
   "Vibe Island 没有打开，打开它就能用；其他目标不受影响。 / Vibe Island is not open. Open it to use its targets; all others work.";
 
@@ -48,6 +49,8 @@ export class Island {
   readonly #command: IslandCommand;
   readonly #clock: Clock;
   readonly #health: IslandHealth;
+  /** Those that go out here. */
+  readonly #messages = new Messages();
   #question: Question | null = null;
 
   constructor(command: IslandCommand, clock: Clock) {
@@ -80,25 +83,20 @@ export class Island {
     return this.tell(words, seconds);
   }
 
+  /** The next message in a session. By default it is not for the turn that runs just now. */
+  send(sid: string, text: string, isForThisTurn: boolean): Promise<Answer> {
+    return this.#messages.sent(sid, () => this.tell(["send", sid, text, ...(isForThisTurn ? ["--steer"] : [])]), isRefused);
+  }
+
   /** Gives it a task. The session is one of ours from then on, if the answer says which one it is. */
-  async start({ store, queue }: { readonly store: Store; readonly queue: Queue }, question: StartQuestion): Promise<Answer> {
+  async start(parts: Omit<RecordParts, "clock">, question: StartQuestion): Promise<Answer> {
     const said = await this.#command.ask(startWords(question));
     if (said === null) return STOPPING;
     const { status, body } = await this.#passedOn(said);
     const sid = said.exit === 0 ? sidIn(said.stdout) : null;
     if (sid === null) return { status, body };
     const { target, run } = question;
-    try {
-      await queue.run(sid, async () => {
-        const before = store.get(sid);
-        if (kindOf(before) !== null || isOnNode(before)) return; // It has the name of another one, and that one stays.
-        await store.record(sid, "elsewhere", { target, run, at: utcStamp(this.#clock.date()) });
-      });
-    } catch (error) {
-      if (errorCode(error) === "") throw error; // No fault of the disk but a mistake of ours.
-      return { status, body: { ...body, registry_error: firstCharacters(describeError(error), WORDS_MAX) } };
-    }
-    return { status, body: { ...body, sid, ...(run === null ? {} : { run }) } };
+    return { status, body: await recorded({ ...parts, clock: this.#clock }, sid, { target, run }, body) };
   }
 
   /** The page of a session that `limit` and `offset` name. It can only give the newest items, so it gives a few more. */
@@ -130,6 +128,22 @@ export class Island {
     const [code, words] = result === undefined ? [1, stderr || "failed to parse show"] : [exit, stderr];
     const found = { exit_code: code, found: typeof result === "string", result: result ?? "", stderr: words };
     return { status: 200, body: { ...found, ...NOTHING, ...closed } };
+  }
+
+  /** That of a turn that is over: see fetchConclusion(). */
+  fetched(sid: string, ends: readonly AbortSignal[], until = this.#clock.now() + FETCH_MS, isLater = this.#messages.since(sid)): Promise<Fetched> {
+    return fetchConclusion({ ask: () => this.conclusion(sid), isLater, clock: this.#clock, until, ends });
+  }
+
+  /** The same for several, for the one who waits for them. */
+  async conclusions(sids: readonly string[], ends: readonly AbortSignal[]): Promise<Fetched[]> {
+    const until = this.#clock.now() + FETCH_MS; // For all of them together.
+    const all = sids.map((sid) => ({ sid, isLater: this.#messages.since(sid) })); // Now, also for those whose turn comes later.
+    const found: Fetched[] = [];
+    for (let at = 0; at < all.length; at += SIDE_BY_SIDE) {
+      found.push(...(await Promise.all(all.slice(at, at + SIDE_BY_SIDE).map(({ sid, isLater }) => this.fetched(sid, ends, until, isLater)))));
+    }
+    return found;
   }
 
   /** A list with its rows and ours. Ours are there in any case, unless the app is open and does not answer. */
@@ -187,4 +201,9 @@ export class Island {
   async #closed(): Promise<{ readonly island?: "not_running"; readonly hint?: string }> {
     return (await this.#command.isAppClosed()) ? { island: "not_running", hint: HINT } : {};
   }
+}
+
+/** Whether surely nobody has taken a message: the command could not be started, or it has failed and the app is not open. */
+function isRefused({ status, body }: Answer): boolean {
+  return status === 200 && (body["exit_code"] === NOT_STARTED || body["island"] === "not_running");
 }

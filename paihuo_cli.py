@@ -930,11 +930,10 @@ def scan_all_targets(
 
 
 def _as_new_server_has_it(item: Dict[str, object], health: Dict[str, object]) -> Dict[str, object]:
-    """The new server cannot do everything yet, and it counts in /health what it can."""
+    """The new server has no bridges yet, and it counts in /health what it has."""
     kind, counts = str(item["kind"]), health.get("targets")
-    count = counts.get({"node": "nodes"}.get(kind, kind)) if isinstance(counts, dict) else None
-    is_missing = health.get("island") == "missing" if kind == "island" else not count
-    if kind not in ("island", "node") + EXPERIMENTAL_KINDS or not is_missing or item["status"] == "not_installed":
+    is_there = isinstance(counts, dict) and bool(counts.get(kind))
+    if kind not in EXPERIMENTAL_KINDS or is_there or item["status"] == "not_installed":
         return item
     said = {"detail": "新版服务还不支持", "fix": "要用它，先换回 Python 版：paihuo server python。"}
     return dict(item, status="disabled", status_label=TARGET_STATUS_LABELS["disabled"], **said)

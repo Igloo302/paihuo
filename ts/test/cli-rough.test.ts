@@ -138,10 +138,11 @@ test("random requests and batches on the same sessions, and a disk that is full 
     else if (what < 9) await tried(core.wait(me, { sid, timeout: 1 }));
     else if (roll(3) === 0) await tried(core.archive(me, sid));
   };
+  let steps = 0; // A quick computer does not have to do more of them than others.
   const end = performance.now() + 5000;
   const toggle = setInterval(() => (isFull = roll(3) === 0), 40);
   await Promise.all(Array.from({ length: 8 }, async () => {
-    while (performance.now() < end) await step();
+    while (performance.now() < end && (steps += 1) <= 200) await step();
   }));
   clearInterval(toggle);
   isFull = false;

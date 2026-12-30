@@ -1,31 +1,38 @@
 /**
- * Waits for the end of turns.
+ * Waits for the end of turns, on this machine, on others and in Vibe Island, also for all of them at
+ * once.
  *
- * Nobody looks again and again: the Store tells of every change, so a wait costs a listener and a
- * timer. Only Vibe Island has to be asked. What a wait says is over is on the disk, or the disk does
- * not take it: otherwise a crash could make a turn that has failed of one that was told to be done.
+ * Of our own the Store tells. Nodes are asked again and again, see node-waits.ts, and Vibe Island is
+ * asked every few seconds, see island-watch.ts. It comes first, as in paihuo.py: if it cannot say
+ * what its sessions do, a wait for one or for a run is over at once.
  */
 
 import { unlessEnded } from "../os/clock.ts";
-import type { Clock } from "../os/clock.ts";
 import { isTruthy } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
 import { refusal } from "./answer.ts";
 import type { Answer, Caller } from "./answer.ts";
+import { concluded } from "./elsewhere.ts";
 import type { Entry } from "./frozen.ts";
 import type { Island } from "./island.ts";
 import { IslandRows } from "./island-rows.ts";
 import { IslandWatch, askedByOne } from "./island-watch.ts";
-import { agentOf, detailsOf, entryNow, isOnNode, nodeProblem, sidOf, sidProblem, stateOf } from "./session.ts";
-import type { Store } from "./store.ts";
-import { MISSING, conclusionIn, countsOf, isTurnOver, statusOf, summaryOf } from "./summary.ts";
+import { isRoute } from "./node-sessions.ts";
+import type { NodeSessions, Place } from "./node-sessions.ts";
+import type { NodeWatch } from "./node-waits.ts";
+import { SECOND_HOP } from "./nodes.ts";
+import type { Route } from "./nodes.ts";
+import { NOT_FOUND, detailsOf, entryNow, isOnNode, sidOf, sidProblem, stateOf } from "./session.ts";
+import { MISSING, countsOf, isRowOver, isTurnOver, summaryOf } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
+import { changesOf, untilOver } from "./until-over.ts";
+import type { Asked, Listen, Look, UntilParts } from "./until-over.ts";
+import { farRow, rowNow, rowOfTrouble } from "./wait-rows.ts";
 
 /** Seconds. Whoever wants to wait for longer asks again. */
 export const WAIT_MAX_SEC = 600;
 /** Of one wait. */
 export const SIDS_MAX = 32;
-const NOT_FOUND = "sid not found";
 
 /** `timeout` is in seconds. No name has spaces around it. */
 export type WaitQuestion =
@@ -35,18 +42,9 @@ export type WaitQuestion =
   /** Null for what is usual: a summary for a batch, and none for other runs. */
   | { readonly run: string; readonly timeout: number; readonly summary: boolean | null };
 
-export interface WaitParts {
-  readonly store: Store;
-  readonly clock: Clock;
+export interface WaitParts extends UntilParts {
   readonly island: Island;
-  /** Aborted when paihuo ends. What has ended until then is still told. */
-  readonly ending: AbortSignal;
-}
-
-/** What there is to say at one moment. */
-interface Look {
-  readonly isOver: boolean;
-  readonly answer: () => Answer;
+  readonly far: NodeSessions;
 }
 
 /** Throws the reason of `caller.gone` as soon as that is aborted. */
@@ -63,9 +61,9 @@ export async function wait(parts: WaitParts, caller: Caller, question: WaitQuest
 }
 
 async function waitForOne(parts: WaitParts, caller: Caller, asked: string, timeout: number): Promise<Answer> {
-  const { store } = parts;
-  const problem = nodeProblem(store, asked) ?? sidProblem(store, asked);
-  if (problem !== null) return problem;
+  const { store, far } = parts;
+  const elsewhere = (await far.wait(caller, asked, timeout)) ?? sidProblem(store, asked);
+  if (elsewhere !== null) return elsewhere;
   const sid = sidOf(store, asked);
   if (sid === null) return waitForIsland(parts, caller, asked, timeout);
   return untilOver(parts, caller, changesOf(store, [sid]), timeout, () => {
@@ -90,177 +88,152 @@ function lookAt(sid: JsonValue, activity: JsonValue, row: Entry): Look {
   return { isOver, answer: () => ({ status: 200, body }) };
 }
 
+/** Where the sessions of a wait are. */
+interface Places {
+  /** The full sids of those on this machine. */
+  readonly ours: readonly string[];
+  /** Those on nodes, or on one that is not there any more. */
+  readonly onNodes: ReadonlyMap<string, Place>;
+  /** For those in Vibe Island; null if there are none. */
+  readonly island: Asked | null;
+}
+
 /** For a run that is no batch, without conclusions: the rows say only what the sessions do. */
-async function waitForRun(
-  parts: WaitParts,
-  caller: Caller,
-  run: string,
-  sids: readonly string[],
-  timeout: number,
-): Promise<Answer> {
-  const { store } = parts;
+async function waitForRun(parts: WaitParts, caller: Caller, run: string, sids: readonly string[], timeout: number): Promise<Answer> {
+  const { store, far, clock } = parts;
+  const end = clock.now() + timeout * 1000;
+  // One on a node may look like one of ours.
   const places = sids.map((asked) => ({ asked, isFar: isOnNode(store.get(asked)), sid: sidOf(store, asked) }));
-  if (caller.hop && places.some(({ isFar }) => isFar)) return refusal(400, "no second hop");
-  const others = places.flatMap(({ asked, isFar, sid }) => (isFar || sid !== null ? [] : [asked]));
+  const away = places.filter(({ isFar }) => isFar).map(({ asked }) => asked);
+  if (caller.hop && away.length > 0) return SECOND_HOP;
+  const others = places.filter(({ isFar, sid }) => !isFar && sid === null).map(({ asked }) => asked);
   const watch = new IslandWatch(parts, others);
-  const rowNow = ({ asked, isFar, sid }: (typeof places)[number]): WaitRow => {
-    // It may still run there, so this row is never over.
-    if (isFar) return { sid: asked, activity: null, ...detailsOf(undefined), error: "node is gone" };
+  const rowOf = ({ asked, isFar, sid }: (typeof places)[number], nodes: NodeWatch): WaitRow => {
+    if (isFar) return nodes.row(asked);
     if (sid === null) return { sid: asked, activity: watch.activityOf(asked), ...detailsOf(watch.rowOf(asked) ?? undefined) };
     const entry = entryNow(store, sid);
     return { sid: asked, activity: entry === undefined ? MISSING : stateOf(entry).activity, ...detailsOf(entry) };
   };
-  const ours = places.flatMap(({ sid }) => sid ?? []);
-  return untilOver(parts, caller, changesOf(store, ours), timeout, () => {
-    const sessions = places.map(rowNow);
-    const isOver = sessions.every(isRowOver);
-    return { isOver, answer: () => ({ status: 200, body: { run, sessions, timed_out: !isOver } }) };
-  }, others.length === 0 ? null : askedByOne(watch));
+  const ours = places.flatMap(({ isFar, sid }) => (isFar || sid === null ? [] : [sid]));
+  const onNodes = zipped(away, await far.placesOf(away, false));
+  const found = await untilAllOver(parts, caller, { ours, onNodes, island: others.length === 0 ? null : askedByOne(watch) }, end, (nodes) => {
+    return places.map((place) => rowOf(place, nodes));
+  });
+  return "status" in found ? found : { status: 200, body: { run, sessions: found.rows, timed_out: !found.isOver } };
 }
 
 /** Trouble with one session does not hide the others: its row tells of it. */
-async function waitForSeveral(
-  parts: WaitParts,
-  caller: Caller,
-  asked: readonly string[],
-  timeout: number,
-  summary: boolean,
-): Promise<Answer> {
+async function waitForSeveral(parts: WaitParts, caller: Caller, asked: readonly string[], timeout: number, summary: boolean): Promise<Answer> {
   if (asked.length > SIDS_MAX) return refusal(400, `at most ${SIDS_MAX} sids allowed`);
+  const [sids, end] = [[...new Set(asked)], parts.clock.now() + timeout * 1000];
+  const known = sids.map((sid) => knownOf(parts, sid)); // As it is now: a session may go or begin while nodes.json is read.
+  const places = await parts.far.placesOf(sids, caller.hop);
+  if (places.includes(SECOND_HOP)) return SECOND_HOP;
   const island = new IslandRows(parts);
-  const places = [...new Set(asked)].map((sid) => placeOf(parts, island, sid));
-  const ours = places.flatMap(({ sid }) => sid ?? []);
-  let [rows, isOver]: [readonly WaitRow[], boolean] = [[], false];
-  const { status, body } = await untilOver(parts, caller, changesOf(parts.store, ours), timeout, () => {
-    rows = places.map(({ rowNow }) => rowNow());
-    isOver = rows.every(isRowOver);
-    return { isOver, answer: () => ({ status: 200, body: {} }) };
-  }, island);
-  if (status !== 200) return { status, body };
-  if (!summary) return { status, body: { sessions: rows.map(withoutConclusion), timed_out: !isOver } };
-  const sessions = await unlessEnded([caller.gone], island.withConclusions(rows, [caller.gone, parts.ending])) ?? rows;
-  caller.gone.throwIfAborted();
-  return { status, body: { sessions, timed_out: !isOver, counts: countsOf(sessions), summary: summaryOf(sessions) } };
+  const rows = known.map((one, n) => placeOf(parts, island, one, places[n] ?? null));
+  const ours = rows.flatMap(({ sid }) => sid ?? []);
+  const onNodes = zipped(sids, places.map((place) => (isRoute(place) ? place : undefined)));
+  const found = await untilAllOver(parts, caller, { ours, onNodes, island }, end, (nodes) => rows.map(({ rowNow }) => rowNow(nodes)));
+  if ("status" in found) return found;
+  const timed_out = !found.isOver;
+  if (!summary) return { status: 200, body: { sessions: found.rows.map(withoutConclusion), timed_out } };
+  const sessions = await withConclusions(parts, caller, found.rows, rows);
+  return { status: 200, body: { sessions, timed_out, counts: countsOf(sessions), summary: summaryOf(sessions) } };
 }
 
-export function isRowOver({ activity }: WaitRow): boolean {
-  return isTurnOver(activity) || activity === MISSING;
+/** Each name with its value; those without one are left out. */
+function zipped<T>(names: readonly string[], values: readonly (T | undefined)[]): ReadonlyMap<string, T> {
+  return new Map(names.flatMap((name, n) => (values[n] === undefined ? [] : [[name, values[n]] as const])));
+}
+
+/** All rows of one moment. */
+interface Rows {
+  readonly rows: readonly WaitRow[];
+  readonly isOver: boolean;
+}
+
+/** Until all rows are over or the time is up; `end` is by the clock. An answer if nobody can wait any longer. */
+async function untilAllOver(parts: WaitParts, caller: Caller, { ours, onNodes, island }: Places, end: number, rowsNow: (nodes: NodeWatch) => readonly WaitRow[]): Promise<Rows | Answer> {
+  const changes = changesOf(parts.store, ours);
+  const left = (): number => Math.max(0, end - parts.clock.now()) / 1000;
+  let nodes = null as NodeWatch | null;
+  /** The nodes are asked as soon as Vibe Island has answered, and then for a second at least. */
+  const watch = (): NodeWatch => (nodes ??= parts.far.watch(onNodes, left()));
+  const listen: Listen = (wake) => {
+    const offs = [changes(wake), watch().on(wake)];
+    return () => offs.forEach((off) => off());
+  };
+  const look = (isLate: boolean) => (): Look<Rows> => {
+    const rows = rowsNow(watch());
+    const isOver = rows.every(isRowOver);
+    return { isOver: isOver || (isLate && !watch().isOpen), answer: () => ({ rows, isOver }) };
+  };
+  try {
+    const found = await untilOver(parts, caller, listen, left(), look(false), island);
+    if ("status" in found || found.isOver || !watch().isOpen) return found;
+    // The last answers of the nodes may be on their way. The watch itself ends when they are too late.
+    return await untilOver(parts, caller, listen, Infinity, look(true));
+  } finally {
+    nodes?.close();
+  }
+}
+
+/** The same rows, with the conclusions of the turns that are over elsewhere: there they still are. */
+async function withConclusions({ far, island, ending }: WaitParts, caller: Caller, rows: readonly WaitRow[], places: readonly RowPlace[]): Promise<readonly WaitRow[]> {
+  const { gone } = caller;
+  const over = rows.flatMap((row, n) => (isTurnOver(row["activity"]) ? [{ row, ...places[n] }] : []));
+  const onNodes = over.flatMap(({ row, route }) => (route === undefined ? [] : [{ row, route }]));
+  const inIsland = over.filter(({ row, isInIsland }) => isInIsland === true && row["error"] === undefined);
+  const asked = Promise.all([
+    far.conclusions(caller, onNodes.map(({ route }) => route)),
+    island.conclusions(inIsland.map(({ row }) => String(row["sid"])), [gone, ending]),
+  ]);
+  const fetched = (await unlessEnded([gone], asked))?.flat() ?? [];
+  gone.throwIfAborted();
+  const found = new Map([...onNodes, ...inIsland].map(({ row }, n) => [row, fetched[n]]));
+  return rows.map((row) => {
+    const conclusion = found.get(row);
+    return conclusion === undefined ? row : concluded(row, conclusion);
+  });
 }
 
 function withoutConclusion({ result: _result, status: _status, ...row }: WaitRow): WaitRow {
   return row;
 }
 
-interface Place {
-  /** The full sid. Null if it is none of ours: then its row never changes. */
+/** What this paihuo has about a session that somebody asks for. */
+interface Known {
+  readonly asked: string;
+  /** The full sid. Null if it is none of ours. */
   readonly sid: string | null;
-  readonly rowNow: () => WaitRow;
+  /** The answer if that is because nobody knows it, or because it may be one of several. */
+  readonly problem: Answer | null;
+  readonly target: JsonValue | undefined;
 }
 
-function placeOf({ store }: WaitParts, island: IslandRows, asked: string): Place {
+function knownOf({ store }: WaitParts, asked: string): Known {
   const sid = sidOf(store, asked);
   const known = store.get(asked) ?? (sid === null ? undefined : store.get(sid));
-  const target = isTruthy(known?.get("target")) ? known?.get("target") : undefined;
-  const problem = nodeProblem(store, asked) ?? sidProblem(store, asked);
-  if (problem === null && sid !== null) return { sid, rowNow: () => rowNow(store, sid, asked, target) };
-  if (problem === null) return { sid: null, rowNow: island.add(asked, target) };
-  const row = rowOfTrouble(asked, target, problem);
-  return { sid: null, rowNow: () => row };
+  return { asked, sid, problem: sidProblem(store, asked), target: isTruthy(known?.get("target")) ? known?.get("target") : undefined };
 }
 
-function rowOfTrouble(sid: string, target: JsonValue | undefined, { status, body }: Answer): WaitRow {
-  const [error, stderr] = [String(body["error"]), body["stderr"]];
-  const activity = status === 404 ? MISSING : "failed";
-  const more = { target, error, stderr: typeof stderr === "string" ? stderr : undefined };
-  return { sid, activity, ...detailsOf(undefined), ...more, result: conclusionIn(`FAIL ${error}`), status: "failed" };
+/** Where a row comes from. If it never changes, there is nothing but the row. */
+interface RowPlace {
+  /** The full sid of a session of ours. */
+  readonly sid?: string;
+  readonly route?: Route;
+  readonly isInIsland?: boolean;
+  readonly rowNow: (nodes: NodeWatch) => WaitRow;
 }
 
-/** The row of a session of ours, with its conclusion. If it is gone, `asked` and `target` are all that is known of it. */
-export function rowNow(store: Store, sid: string, asked = sid, target?: JsonValue): WaitRow {
-  const entry = entryNow(store, sid);
-  return entry === undefined ? rowOfTrouble(asked, target, refusal(404, NOT_FOUND)) : rowWithConclusion(sid, entry);
-}
-
-function rowWithConclusion(sid: string, entry: Entry): WaitRow {
-  const { attention, ...numbers } = detailsOf(entry);
-  const { activity, result } = stateOf(entry);
-  const line = conclusionIn(result);
-  return { sid, activity, ...numbers, target: agentOf(entry), attention, result: line, status: statusOf(activity, line, "") };
-}
-
-/** Somebody who has to be asked what the sessions do, because the Store does not know it. */
-export interface Asked {
-  /** When to ask him again, by the clock, if the wait is over at `end`. */
-  next(end: number): number;
-  /** An answer ends the wait: something is wrong, and nobody knows more. */
-  ask(): Promise<Answer | null>;
-}
-
-/** Calls `wake` whenever something has happened that may end a wait. Returns a function that ends that. */
-export type Listen = (wake: () => void) => () => void;
-
-export function changesOf(store: Store, sids: readonly string[]): Listen {
-  const all = new Set(sids);
-  return (wake) => store.on(({ sid }) => {
-    if (all.has(sid)) wake();
-  });
-}
-
-/**
- * Looks now, and again whenever there is news, until all is over or the time is up. Each look and
- * its answer are of one moment.
- */
-export async function untilOver(
-  parts: Pick<WaitParts, "store" | "clock" | "ending">,
-  { gone }: Caller,
-  listen: Listen,
-  timeout: number,
-  look: () => Look,
-  asked: Asked | null = null,
-): Promise<Answer> {
-  const { store, clock, ending } = parts;
-  const end = clock.now() + timeout * 1000;
-  for (;;) {
-    if (asked !== null && clock.now() >= asked.next(end)) {
-      const trouble = await unlessEnded([gone, ending], asked.ask());
-      if (trouble) return trouble;
-      gone.throwIfAborted();
-      if (trouble === undefined) return refusal(503, "paihuo is stopping"); // Before it has told anything.
-    }
-    let seen = look();
-    if (seen.isOver) {
-      await store.saved().catch(() => undefined); // The writer has told why.
-      seen = look(); // The next turn may have begun meanwhile.
-    }
-    gone.throwIfAborted(); // Not earlier: from here on to news() nothing can come in between.
-    if (seen.isOver || clock.now() >= end) return seen.answer();
-    if (ending.aborted) return refusal(503, "paihuo is stopping");
-    await news(clock, listen, [gone, ending], Math.min(end, asked?.next(end) ?? end) - clock.now());
+function placeOf({ store }: WaitParts, island: IslandRows, known: Known, place: Place): RowPlace {
+  const { asked, sid, target } = known;
+  if (isRoute(place)) return { route: place, rowNow: (nodes) => farRow(nodes.row(asked), target) };
+  const problem = place ?? known.problem;
+  if (problem !== null) {
+    const row = rowOfTrouble(asked, target, problem);
+    return { rowNow: () => row };
   }
-}
-
-/**
- * An answer that tells what sessions do, when all of that is on the disk or the disk has refused
- * it. As in untilOver(): a crash could make a failure of a turn that somebody was told to be done.
- */
-export async function onceSaved<T>(store: Store, answer: T | Promise<T>): Promise<T> {
-  const found = await answer;
-  await store.saved().catch(() => undefined); // The writer has told why.
-  return found;
-}
-
-/** Until there is something new, the time is up, or there is no reason to wait any more. */
-async function news(clock: Clock, listen: Listen, ends: readonly AbortSignal[], ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const wake = (): void => resolve();
-  const unlisten = listen(wake);
-  const callOff = clock.after(ms, wake);
-  for (const signal of ends) signal.addEventListener("abort", wake);
-  try {
-    await promise;
-  } finally {
-    unlisten();
-    callOff();
-    for (const signal of ends) signal.removeEventListener("abort", wake);
-  }
+  if (sid === null) return { isInIsland: true, rowNow: island.add(asked, target) };
+  return { sid, rowNow: () => rowNow(store, sid, asked, target) };
 }

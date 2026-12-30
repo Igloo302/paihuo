@@ -7,8 +7,11 @@ import type { Answer } from "./answer.ts";
 import { extractOf, jsonFieldWords } from "./conclusion.ts";
 import { ANSWER_MAX, fitted } from "./fitted.ts";
 import type { Entry } from "./frozen.ts";
+import type { Island } from "./island.ts";
 import type { Logs } from "./logs.ts";
-import { detailsOf, isKind, stateOf } from "./session.ts";
+import { detailsOf, entryNow, isKind, stateOf } from "./session.ts";
+import type { Store } from "./store.ts";
+import { onceSaved } from "./until-over.ts";
 
 /** So many lines or items, if nobody says how many. */
 export const LIMIT = 20;
@@ -21,6 +24,22 @@ export interface ShowQuestion {
   readonly offset: number;
   /** "result" for the conclusion only, "" for the output; anything else is refused. */
   readonly extract: string;
+  /** Whether MCP asks. As in paihuo.py, a wrong `extract` is named there before an unknown sid, unless that is on a node. */
+  readonly isTool?: boolean;
+}
+
+export interface ShowParts {
+  readonly store: Store;
+  readonly logs: Logs;
+  readonly island: Island;
+}
+
+/** Of a session on this machine; `sid` is its full one. Without it, only Vibe Island may know what was `asked` for. */
+export async function show({ store, logs, island }: ShowParts, sid: string | null, asked: string, { limit, offset, extract }: ShowQuestion): Promise<Answer> {
+  const entry = sid === null ? undefined : entryNow(store, sid);
+  if (sid === null || entry === undefined) return extract ? island.conclusion(asked) : island.show(asked, limit, offset);
+  const isRunning = store.isRunning(sid);
+  return onceSaved(store, extract ? conclusionAnswer(sid, entry, logs, isRunning) : showAnswer(sid, entry, logs, isRunning, limit, offset));
 }
 
 /** The output of the latest turn. `offset` is how many of the newest lines to leave out. */
@@ -36,7 +55,7 @@ export async function showAnswer(
   const lines = splitLines(markdown);
   const end = Math.max(lines.length - offset, 0);
   const count = Math.min(limit ?? LIMIT, ANSWER_MAX); // More never fit, and a log may have millions.
-  const items = lines.slice(Math.max(end - count, 0), end).map((text) => ({ text }));
+  const items = lines.slice(Math.max(end - count, 0), end).map((text) => new Map([["text", text]]));
   const files = filesOf(entry);
   const stdout = fitted(new Map<string, Writable>(Object.entries({ sid, markdown, items, ...(files.length > 0 ? { files } : {}) })));
   return { status: 200, body: { exit_code: 0, stdout, stderr: "", ...detailsOf(entry) } };

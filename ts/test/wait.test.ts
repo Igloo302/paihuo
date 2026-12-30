@@ -4,12 +4,16 @@ import type { TestContext } from "node:test";
 
 import type { Answer, Caller } from "../src/core/answer.ts";
 import { Island } from "../src/core/island.ts";
+import { NodeSessions } from "../src/core/node-sessions.ts";
+import { Nodes } from "../src/core/nodes.ts";
 import type { Store } from "../src/core/store.ts";
+import { Targets } from "../src/core/targets.ts";
 import { wait } from "../src/core/wait.ts";
 import type { WaitQuestion } from "../src/core/wait.ts";
 import { endForAll } from "../src/os/clock.ts";
 import type { Clock } from "../src/os/clock.ts";
 import { Float, writeJson } from "../src/os/json.ts";
+import { Queue } from "../src/os/queue.ts";
 import { HandCommand } from "./island-help.ts";
 import { full, handStore, turn } from "./store-help.ts";
 
@@ -61,8 +65,10 @@ async function waiting(t: TestContext, registry: object = { runs: {}, sessions: 
   const { store, disk } = place;
   const count = new Counter();
   const ending = endForAll();
-  const [clock, command] = [count.watch(store, place.clock), new HandCommand()];
-  const parts = { store, clock, island: new Island(command, clock), ending: ending.signal };
+  const { folder, say } = place;
+  const [clock, command, nodes] = [count.watch(store, place.clock), new HandCommand(), new Nodes(new Targets(folder, folder, say), say)];
+  const far = new NodeSessions({ store, nodes, clock, folder, home: folder, say, queue: new Queue(), environment: {}, ownKey: null, ending: ending.signal });
+  const parts = { store, clock, far, island: new Island(command, clock), ending: ending.signal };
   const leave = new AbortController();
   const me: Caller = { hop: false, may: "all", gone: leave.signal };
   const ask = (question: WaitQuestion, caller = me) => {
@@ -227,6 +233,19 @@ test("a session is known by its first characters, also when it is gone", async (
   store.remove(new Set(["cli-123456"]));
   await disk.end();
   assert.deepEqual(rowIn(again.answer), ["cli-12", "cli:x", "missing"]);
+});
+
+test("a session is found once, and one that begins later does not make its name ambiguous", async (t) => {
+  const { store, disk, ask, begin } = await waiting(t);
+  await begin("cli-123456");
+  const asked = ask(several(["cli-1234"]));
+  store.change("cli-123499", "begin", RUNS); // While nodes.json is read.
+  await turn();
+  store.change("cli-123456", "end", OVER);
+  await disk.end();
+  await disk.end();
+  const [row] = bodyOf(asked.answer)["sessions"] as Record<string, unknown>[];
+  assert.deepEqual([row?.["sid"], row?.["status"], row?.["result"]], ["cli-123456", "ok", "fine"]);
 });
 
 describe("nobody waits any more", () => {

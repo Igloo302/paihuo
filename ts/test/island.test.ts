@@ -3,16 +3,15 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { describe, test } from "node:test";
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 
 import { fetchConclusion } from "../src/core/elsewhere.ts";
 import { HINT } from "../src/core/island.ts";
 import { IslandHealth } from "../src/core/island-health.ts";
 import { isAppClosed, sidIn } from "../src/core/island-words.ts";
 import { HandClock } from "../src/os/clock.ts";
+import type { JsonValue } from "../src/os/json.ts";
 import { passing } from "./acp-help.ts";
-import { like, until } from "./help.ts";
+import { like, until, usedMemory } from "./help.ts";
 import { FAILS, HandCommand, LATE, SID, islandVectors, me, says, sayingAs, withIsland } from "./island-help.ts";
 import { enable, writePlugin } from "./plugin-help.ts";
 import { request, routesOf, textOf } from "./route-help.ts";
@@ -116,8 +115,13 @@ describe("a task that it has taken", () => {
 
   test("a message may be for the turn that runs", async (t) => {
     const { core, command } = await withIsland(t, () => says("fine"));
-    for (const steer of [true, false]) await core.send(me, { sid: ` ${SID} `, text: " x ", steer });
-    assert.deepEqual(command.asked.map(([words]) => words), [["send", SID, " x ", "--steer"], ["send", SID, " x "]]);
+    const sent = async (...more: (readonly [string, JsonValue])[]): Promise<readonly string[] | undefined> => {
+      await core.send(me, { sid: ` ${SID} `, text: " x ", more: new Map(more) });
+      return command.asked.at(-1)?.[0];
+    };
+    for (const yes of [true, 1, " Yes "]) assert.deepEqual(await sent(["model", "m"], ["steer", yes]), ["send", SID, " x ", "--steer"]);
+    for (const no of [false, 0, "on", null]) assert.deepEqual(await sent(["steer", no]), ["send", SID, " x "]);
+    assert.deepEqual(await sent(), ["send", SID, " x "]);
   });
 });
 
@@ -131,20 +135,15 @@ test("the list of targets fails as a whole if the app is open and does not answe
 });
 
 test("what is kept of a long answer does not keep all of it in memory", async () => {
-  setFlagsFromString("--expose-gc");
-  const collect = runInNewContext("gc") as () => void;
-  const used = (): number => {
-    collect();
-    return process.memoryUsage().heapUsed;
-  };
-  const [before, kept] = [used(), [] as unknown[]];
+  const [before, kept] = [usedMemory(), [] as unknown[]];
   for (let n = 0; n < 20; n += 1) {
     const [long, sid] = ["x".repeat(4_000_000), `isl-with-a-long-number-${n}`];
     kept.push(sidIn(`{"sid": "${sid}", ${long}`), sidIn(JSON.stringify({ sid, long })));
     const body = { exit_code: 0, result: `the-task-with-the-number-${n + 10}-is-done${long}`.slice(0, 35) };
-    kept.push(await fetchConclusion(async () => ({ status: 200, body }), new HandClock(), 0, []));
+    kept.push(await fetchConclusion({ ask: async () => ({ status: 200, body }), isLater: () => false, clock: new HandClock(), until: 0, ends: [] }));
   }
-  assert.ok(used() - before < 20_000_000, `${used() - before}`); // Of 240 MB.
+  const left = usedMemory() - before;
+  assert.ok(left < 20_000_000, String(left)); // Of 240 MB.
   assert.deepEqual(kept.slice(-3), ["isl-with-a-long-number-19", "isl-with-a-long-number-19", { result: "the-task-with-the-number-29-is-done" }]);
 });
 

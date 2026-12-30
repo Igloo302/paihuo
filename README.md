@@ -333,14 +333,14 @@ loginctl enable-linger
 
 **这是试用，还没写完。不运行下面的命令，什么都不会变。** paihuo 的服务正在用 TypeScript 重写，代码在 [`ts/`](ts/README.md)。`paihuo` 命令还是原来的 Python 版，两种服务它都能管。
 
-- **新在哪里：** 服务自带 Node，不用另外安装；派活的方式不变。多了一件事：把一段对话的原文写成文件（`POST /transcript`，见 [ts/README.md](ts/README.md)）。
-- **对你有什么不同：** 还不能派给别的机器（`nodes.json`）、`grokbot:desktop`、`gemini:web` 和 `doubao:desktop`。换的时候如果 paihuo 在运行，会列出你少了哪些目标。它只在启动时读一次 `registry.json`，所以运行时不要手工改这个文件。它占大约 120 MB 磁盘。macOS 可能会再问一次能不能访问某些目录，因为运行的是另一个程序。其余的小差别也在 [ts/README.md](ts/README.md) 里。
+- **新在哪里：** 服务自带 Node，不用另外安装；派活的方式不变，别的机器和 Vibe Island 也照样能派。多了一件事：把一段对话的原文写成文件（`POST /transcript`，见 [ts/README.md](ts/README.md)），只是别的机器上和 Vibe Island 里的对话还不行。
+- **对你有什么不同：** 还不能派给 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop`，它们会改成插件。换的时候如果 paihuo 在运行，会列出你少了哪些目标。它只在启动时读一次 `registry.json`，所以运行时不要手工改这个文件。它占大约 120 MB 磁盘。macOS 可能会再问一次能不能访问某些目录，因为运行的是另一个程序。其余的小差别也在 [ts/README.md](ts/README.md) 里。
 - **从哪里来：** 现在还没有可以下载的压缩包，要自己做，见 [ts/README.md](ts/README.md) 的「打包」。
 
 **This is a trial, and it is not finished. As long as you do not run the commands below, nothing changes.** The server of paihuo is being written anew in TypeScript, in [`ts/`](ts/README.md). The command `paihuo` is still the Python one, and it works with both servers.
 
-- **What is new:** the server brings its own Node, so there is nothing else to install, and you hand out tasks as before. It can do one thing more: write the original text of a conversation into a file (`POST /transcript`, see [ts/README.md](ts/README.md)).
-- **What differs for you:** it cannot hand out tasks to other machines (`nodes.json`), `grokbot:desktop`, `gemini:web` and `doubao:desktop` yet; if paihuo runs when you switch, the command names the targets that you lose. It reads `registry.json` only when it starts, so do not edit that file while it runs. It needs about 120 MB on the disk. macOS may ask once more whether it may open some folders, because this is another program. The smaller differences are in [ts/README.md](ts/README.md) too.
+- **What is new:** the server brings its own Node, so there is nothing else to install, and you hand out tasks as before, also to other machines and to Vibe Island. It can do one thing more: write the original text of a conversation into a file (`POST /transcript`, see [ts/README.md](ts/README.md)), but not yet of one on another machine or in Vibe Island.
+- **What differs for you:** it cannot yet hand out tasks to `grokbot:desktop`, `gemini:web` and `doubao:desktop`, which are to become plugins; if paihuo runs when you switch, the command names the targets that you lose. It reads `registry.json` only when it starts, so do not edit that file while it runs. It needs about 120 MB on the disk. macOS may ask once more whether it may open some folders, because this is another program. The smaller differences are in [ts/README.md](ts/README.md) too.
 - **Where to get it:** there is no archive to download yet. You make it yourself, see "Make the packages" in [ts/README.md](ts/README.md).
 
 ```bash

@@ -3,16 +3,12 @@
 import type { JsonValue } from "../os/json.ts";
 import { oneLine } from "../os/text.ts";
 import type { Answer } from "./answer.ts";
-import { FETCH_MS, fetchConclusion } from "./elsewhere.ts";
 import { IslandWatch } from "./island-watch.ts";
 import type { WatchParts } from "./island-watch.ts";
 import { detailsOf } from "./session.ts";
-import { MISSING, conclusionIn, isTurnOver, statusOf } from "./summary.ts";
+import { conclusionIn, isRowOver, statusOf } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
-import type { Asked } from "./wait.ts";
-
-/** So many of its commands at the same time, for the conclusions. */
-const SIDE_BY_SIDE = 4;
+import type { Asked } from "./until-over.ts";
 
 export class IslandRows implements Asked {
   readonly #parts: WatchParts;
@@ -54,23 +50,9 @@ export class IslandRows implements Asked {
     return null;
   }
 
-  /** The same rows, and in ours the conclusions of the turns that are over. For all of them together there are a few seconds. */
-  async withConclusions(rows: readonly WaitRow[], ends: readonly AbortSignal[]): Promise<readonly WaitRow[]> {
-    const { island, clock } = this.#parts;
-    const [until, found] = [clock.now() + FETCH_MS, new Map<WaitRow, WaitRow>()];
-    const wanted = rows.filter((row) => this.#rows.get(String(row["sid"])) === row && isTurnOver(row["activity"]) && row["error"] === undefined);
-    for (let at = 0; at < wanted.length; at += SIDE_BY_SIDE) {
-      await Promise.all(wanted.slice(at, at + SIDE_BY_SIDE).map(async (row) => {
-        const fetched = await fetchConclusion(() => island.conclusion(String(row["sid"])), clock, until, ends);
-        found.set(row, { ...row, ...fetched, status: statusOf(row["activity"] ?? null, fetched.result, fetched.error ?? "") });
-      }));
-    }
-    return rows.map((row) => found.get(row) ?? row);
-  }
-
   /** The sids whose turns are not over. */
   #active(): string[] {
-    return [...this.#rows].filter(([, { activity }]) => !isTurnOver(activity) && activity !== MISSING).map(([sid]) => sid);
+    return [...this.#rows].filter(([, row]) => !isRowOver(row)).map(([sid]) => sid);
   }
 
   /** The conclusion is asked for when all is over. */

@@ -7,7 +7,6 @@
  * must not be started again. There is no reading of event streams: paihuo.py has none either.
  */
 
-import { lookup as lookupName } from "node:dns/promises";
 import { readFile } from "node:fs/promises";
 import { request, validateHeaderName, validateHeaderValue } from "node:http";
 import type { IncomingMessage } from "node:http";
@@ -18,22 +17,14 @@ import * as tls from "node:tls";
 import { systemClock } from "./clock.ts";
 import type { Clock } from "./clock.ts";
 import { errorCode, systemWords } from "./errors.ts";
+import { allAddresses } from "./names.ts";
+import type { Lookup } from "./names.ts";
 import { Room } from "./output.ts";
 import { isPath } from "./url.ts";
 import type { Origin } from "./url.ts";
 
 export const CONNECT_MS = 10_000;
 const HEADERS_MAX = 65_536;
-
-/**
- * What has to be in the environment when Node is started for paihuo.
- *
- * Node looks up only two names at a time, unless it has more threads. One whose machine is off
- * keeps its thread for many seconds, also after we have given up. With two of them no other node
- * could be reached by its name. From inside it can be too late: loading a program may need the
- * threads already.
- */
-export const NODE_NEEDS = { UV_THREADPOOL_SIZE: "32" } as const;
 
 export interface Question {
   /** Only the scheme, the host and the port of it count. */
@@ -81,8 +72,6 @@ export class HttpError extends Error {
     this.reached = reached;
   }
 }
-
-type Lookup = (host: string) => Promise<readonly { readonly address: string }[]>;
 
 /** For tests: another clock, or names with other addresses. */
 export interface Surroundings {
@@ -146,18 +135,6 @@ function check({ to, path, headers = {} }: Question): void {
     validateHeaderValue(name, value);
   }
 }
-
-/** Looks up a name only once at a time, or a node that is off would keep more and more threads. */
-export function oncePerName(lookup: Lookup): Lookup {
-  const running = new Map<string, ReturnType<Lookup>>();
-  return (host) => {
-    const found = running.get(host) ?? lookup(host).finally(() => running.delete(host));
-    running.set(host, found);
-    return found;
-  };
-}
-
-const allAddresses = oncePerName((host) => lookupName(host, { all: true, order: "verbatim" }));
 
 /** A connection to the other side, with its certificate checked if it is https. */
 async function connected(course: Course, lookup: Lookup): Promise<Socket> {

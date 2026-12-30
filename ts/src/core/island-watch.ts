@@ -7,15 +7,14 @@
 import type { Clock } from "../os/clock.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import type { Answer } from "./answer.ts";
+import { MISSING_MS } from "./elsewhere.ts";
 import type { Island } from "./island.ts";
 import { rowWith } from "./island-words.ts";
 import { MISSING } from "./summary.ts";
-import type { Asked } from "./wait.ts";
+import type { Asked } from "./until-over.ts";
 
 /** From the end of one look to the next. */
 export const LOOK_MS = 3000;
-/** So long a session may be missing in its list: one that has just begun may not be there yet. */
-const MISSING_MS = 15_000;
 
 export interface WatchParts {
   readonly island: Island;

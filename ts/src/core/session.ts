@@ -19,6 +19,7 @@ const PREVIEW_MAX = 80;
 const SHORT_SID = 6;
 // An entry may look like two of them. Then the first one counts.
 const KINDS = ["cli", "a2a", "grokbot", "gemini", "doubao", "acp"] as const;
+export const NOT_FOUND = "sid not found";
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 
 export type Kind = (typeof KINDS)[number];
@@ -81,10 +82,10 @@ function onlyOne(store: Store, sid: string, isWanted: (entry: Entry | undefined)
 export function sidProblem(store: Store, sid: string): Answer | null {
   if (!KINDS.some((kind) => sid.startsWith(`${kind}-`)) || sidOf(store, sid) !== null) return null;
   const fitsSome = countCharacters(sid) >= SHORT_SID && store.sids().some((other) => other.startsWith(sid));
-  return fitsSome ? refusal(409, "ambiguous sid") : refusal(404, "sid not found");
+  return fitsSome ? refusal(409, "ambiguous sid") : refusal(404, NOT_FOUND);
 }
 
-/** No node can be asked yet, so each of them is like one that is not in nodes.json any more. */
+/** For a sid that begins with no node of nodes.json: whether it is a session on one that was there. */
 export function nodeProblem(store: Store, sid: string): Answer | null {
   if (!sid.includes("/")) return null;
   const isThere = store.entries().some(([key, entry]) => isOnNode(entry) && key.startsWith(sid));

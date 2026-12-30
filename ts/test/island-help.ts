@@ -115,3 +115,16 @@ export function writeIsland(home: string, script: string): string {
   writeFileSync(path, `#!/bin/sh\nhere=\${0%/*}; shift\n${script}\n`, { mode: 0o755 });
   return path;
 }
+
+/** For Pair.island(). It has a session for each task, and says of them what the test has put into its files. */
+export const ISLAND = `case "$1 $2" in
+  "start --list") cat "$here/targets";;
+  "start none") echo "no such target" >&2; exit 2;;
+  start*) n=$(cat "$here/count" 2>/dev/null || echo 0); echo $((n+1)) > "$here/count"; printf '{"session": {"id": "isl-00000%s"}, "in": "%s"}' "$((n+1))" "$PWD";;
+  sessions*) cat "$here/sessions";;
+  show*) cat "$here/show-$2" 2>/dev/null || { echo "no session $2" >&2; exit 4; };;
+  *) env | sed 's/=.*//' | grep -E '^(HOME|PAIHUO_.*|TEST_KEPT|FAR_TOKEN)$' | sort | tr '\\n' ' '; printf '<%s>' "$@";;
+esac`;
+/** The sid of the session with this number. */
+export const isl = (n: number): string => `isl-00000${n}`;
+export const islandRow = (sid: string, activity: string, more: object = {}): object => ({ sid, agent: { name: "claude" }, activity, preview: { user: "fix it" }, createdAt: "2026-12-24T01:02:03Z", ...more });

@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import {
-  HandClock, SystemClock, createdSeconds, endForAll, pause, sleep, spentSeconds, systemClock, unlessEnded, utcStamp, within,
+  HandClock, SystemClock, createdSeconds, endForAll, firstOf, sleep, spentSeconds, systemClock, unlessEnded, utcStamp, within,
 } from "../src/os/clock.ts";
+import type { Clock } from "../src/os/clock.ts";
 import { asNumber, isJsonObject, parseJson, writeJson } from "../src/os/json.ts";
 import type { JsonValue } from "../src/os/json.ts";
 import { VECTORS_FILE, helper, vectors } from "./help.ts";
@@ -152,15 +153,15 @@ describe("a clock that is moved by hand", () => {
     assert.equal(await unlessEnded([end.signal], Promise.resolve(5)), 5);
     await assert.rejects(unlessEnded([end.signal], Promise.reject(new Error("no"))), /no/);
     let paused = "no";
-    void pause(clock, 100, []).then(() => (paused = "yes"));
+    void sleep(clock, 100).then(() => (paused = "yes"));
     await clock.advance(99);
     assert.equal(paused, "no");
     await clock.advance(1);
     assert.equal(paused, "yes");
-    const waits = [unlessEnded([other.signal, end.signal], never), pause(clock, 100, [end.signal])];
+    const waits = [unlessEnded([other.signal, end.signal], never), sleep(clock, 100, end.signal)];
     end.abort();
     assert.deepEqual(await Promise.all(waits), [undefined, undefined]);
-    assert.deepEqual(await Promise.all([unlessEnded([end.signal], never), pause(clock, 100, [end.signal])]), [undefined, undefined]);
+    assert.deepEqual(await Promise.all([unlessEnded([end.signal], never), sleep(clock, 100, end.signal)]), [undefined, undefined]);
     // The signal for the end of paihuo is there for as long as paihuo.
     assert.deepEqual([end, other].map(({ signal }) => getEventListeners(signal, "abort").length), [0, 0]);
   });
@@ -177,4 +178,33 @@ describe("a clock that is moved by hand", () => {
 
 test("any number may listen to the signal that ends all waits", () => {
   assert.equal(getMaxListeners(endForAll().signal), 0);
+});
+
+test("a sleep ends with its signal, and leaves nothing behind", async () => {
+  const [clock, end] = [new HandClock(), new AbortController()];
+  const calls: string[] = [];
+  const counted: Clock = { now: () => clock.now(), date: () => clock.date(), after: (ms, call) => {
+    const callOff = clock.after(ms, call);
+    calls.push(`after ${ms}`);
+    return () => (calls.push("off"), callOff());
+  } };
+  const [early, late] = [sleep(counted, 5000, end.signal), sleep(counted, 10)];
+  await clock.advance(10);
+  await late;
+  end.abort();
+  await early;
+  assert.deepEqual([clock.now(), calls], [10, ["after 5000", "after 10", "off", "off"]]);
+  await sleep(counted, 5000, end.signal);
+  assert.equal(calls.length, 4);
+});
+
+test("the first of several signals counts, and nobody listens to them any more after that", () => {
+  const [one, two] = [new AbortController(), new AbortController()];
+  const { signal, drop } = firstOf(one.signal, two.signal);
+  const other = firstOf(one.signal, two.signal);
+  other.drop();
+  assert.equal(signal.aborted, false);
+  two.abort();
+  assert.deepEqual([signal.aborted, other.signal.aborted, firstOf(one.signal, two.signal).signal.aborted], [true, false, true]);
+  drop();
 });

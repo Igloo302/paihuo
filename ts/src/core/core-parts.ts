@@ -22,6 +22,8 @@ import { Island } from "./island.ts";
 import { IslandProgram } from "./island-program.ts";
 import type { IslandCommand } from "./island-program.ts";
 import { Logs } from "./logs.ts";
+import { NodeSessions } from "./node-sessions.ts";
+import { Nodes } from "./nodes.ts";
 import { Places } from "./places.ts";
 import { Plugins } from "./plugins.ts";
 import type { OwnKey } from "./remote.ts";
@@ -71,6 +73,8 @@ export interface Tools {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly logs: Logs;
   readonly targets: Targets;
+  /** The other machines. What is done with their sessions is in `far` of Opened. */
+  readonly nodes: Nodes;
   readonly plugins: Plugins;
   readonly handoffs: Handoffs;
   readonly transcripts: Transcripts;
@@ -96,7 +100,7 @@ export function toolsFor(parts: CoreParts): Tools {
   const agents = new Agents(clock);
   const { island = new IslandProgram({ home, folder, targets, environment, agents, clock, running }) } = parts;
   return {
-    ...{ folder, home, ownKey, clock, say, environment, logs, targets, plugins, handoffs },
+    ...{ folder, home, ownKey, clock, say, environment, logs, targets, plugins, handoffs, nodes: new Nodes(targets, say) },
     transcripts: new Transcripts({ logs, targets, plugins, handoffs, programs, clock }),
     folders: new Folders({ base: folder, home, roots, environment }),
     island: new Island(island, clock),
@@ -106,18 +110,30 @@ export function toolsFor(parts: CoreParts): Tools {
   };
 }
 
+/** Makes the files that are missing, and tells on stderr what is wrong with those that are there. */
+export async function prepareFiles({ logs, handoffs, targets, plugins, nodes }: Tools): Promise<void> {
+  await logs.prepare();
+  await handoffs.prepare();
+  await targets.prepare();
+  await targets.a2a(); // It warns of tokens.
+  await targets.tokenNames(); // From now on they are known, whatever becomes of the files.
+  await plugins.prepare(); // It tells of mistakes in the list.
+  await nodes.all(); // It warns of keys.
+}
+
 /** What there is as soon as the sessions are settled. */
 export interface Opened {
   readonly store: Store;
   readonly acp: Acp;
   readonly cli: Cli;
   readonly a2a: A2a;
+  readonly far: NodeSessions;
   readonly clientTasks: ClientTasks;
 }
 
 /** `ending` is aborted when paihuo ends. */
 export function openedFor(tools: Tools, store: Store, ending: AbortSignal): Opened {
   const parts = { ...tools, store, ending };
-  const agents = { store, acp: new Acp(parts), cli: new Cli(parts), a2a: new A2a(parts) };
+  const agents = { store, acp: new Acp(parts), cli: new Cli(parts), a2a: new A2a(parts), far: new NodeSessions(parts) };
   return { ...agents, clientTasks: new ClientTasks({ ...parts, ...agents }) };
 }

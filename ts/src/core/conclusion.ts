@@ -4,6 +4,7 @@ import { Pieces } from "../os/clock.ts";
 import { describeError } from "../os/errors.ts";
 import { isJsonList, isJsonObject, isTruthy, pythonJsonIn, pythonStr, writeJson } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
+import { textOf } from "../os/loose.ts";
 import { countCharacters, firstCharacters, lastLine, pythonRepr, resultOf, strip, stripEnd } from "../os/text.ts";
 import type { Entry } from "./frozen.ts";
 import type { Logs } from "./logs.ts";
@@ -155,8 +156,7 @@ export function conclusionFrom(entry: Entry, log: string): JsonValue {
 
 /** Whether a RESULT: line in the log counts more than the stored result. */
 function logCounts(entry: Entry): boolean {
-  const result = entry.get("result");
-  const stored = isTruthy(result) ? pythonStr(result ?? null) : "";
+  const stored = textOf(entry.get("result"));
   if (!stored.startsWith("FAIL")) return true;
   // An agent that is asked to stop may still give a RESULT: line.
   if (!isKind(entry, "cli")) return stored === STOPPED;

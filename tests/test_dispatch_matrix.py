@@ -6,7 +6,7 @@ the targets are the same on both, so an agent there can do what one here can.
 
     PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_dispatch_matrix
 
-tries another server. It has no other machine, because the TypeScript version knows none yet.
+tries another server, and then the other machine has it too.
 """
 
 import json
@@ -18,13 +18,11 @@ from collections import namedtuple
 from unittest import mock
 from urllib.parse import quote
 
-from tests import outside
 from tests.harness import ROOT, A2aCase, ServerCase
 from tests.stub_worker import LIMIT, Paihuo
 from tests.test_nodes import Machine, until
 
 STUB_WORKER = os.path.join(ROOT, "tests", "stub_worker.py")
-ALONE = "that server has no other machine and takes no A2A" if outside.command() else ""
 
 # `agent`: what the target is where it runs, and `away`: that is on the other machine. `places`: how
 # many of them, together with those of the other kinds, fill all places. "acp" and "plugin" share
@@ -115,18 +113,17 @@ def write(folder, name, data):
 
 
 def configure(folder, other):
-    """The targets of one machine. `other` is the door of the other one, if there is one."""
+    """The targets of one machine. `other` is the door of the other one."""
     agent = {"name": "worker", "cmd": sys.executable, "permission": "work"}
     agent["args"] = [STUB_WORKER, os.path.join(folder, "door.json")]
     write(folder, "acp-targets.json", [agent])
     write(folder, "cli-targets.json", [dict(agent, args=agent["args"] + ["{prompt}"], extract="last-line")])
     write(folder, "plugins/stub/plugin.json", dict(agent, api=1, name="stub", version="1", targets=["worker"]))
     write(folder, "plugins.json", [{"name": "stub", "permission": "work"}])
-    if other:
-        url = "http://127.0.0.1:%d" % other["port"]
-        peer = {"name": "other", "url": url, "token_file": other["key_file"]}
-        write(folder, "nodes.json", [peer])
-        write(folder, "a2a-targets.json", [dict(peer, name="worker", url=url + "/a2a/cli:worker/")])
+    url = "http://127.0.0.1:%d" % other["port"]
+    peer = {"name": "other", "url": url, "token_file": other["key_file"]}
+    write(folder, "nodes.json", [peer])
+    write(folder, "a2a-targets.json", [dict(peer, name="worker", url=url + "/a2a/cli:worker/")])
 
 
 def door_of(machine, port, folder):
@@ -142,27 +139,22 @@ class MatrixTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        cls.kinds = [kind for kind in KINDS if not (ALONE and kind.away)]
         cls.server = Entry()
         cls.addClassCleanup(cls.end_server)
         cls.server.setUp()
-        folder, machine, there = cls.server.dir, None, None
-        if not ALONE:
-            cls.server.mod.REMOTE_POLL_SEC = cls.server.mod.REMOTE_POLL_MAX_SEC = 0.05
-            machine = Machine("other")
-            cls.addClassCleanup(machine.close)
-            there = door_of("there", machine.port, machine.dir)
+        cls.server.mod.REMOTE_POLL_SEC = cls.server.mod.REMOTE_POLL_MAX_SEC = 0.05
+        folder, machine = cls.server.dir, Machine("other")
+        cls.addClassCleanup(machine.close)
+        there = door_of("there", machine.port, machine.dir)
         configure(folder, there)  # Before the question for the port: that starts another server.
         here = door_of("here", cls.server.port, folder)
         open_door(folder, here)
         cls.here = Paihuo(here["port"], cls.server.mod.API_KEY)
-        cls.machines = [cls.here]
-        if machine:
-            configure(machine.dir, here)
-            open_door(machine.dir, there)
-            machine.start()
-            cls.machines.append(Paihuo(machine.port, machine.key))
-            cls.check_hop()
+        configure(machine.dir, here)
+        open_door(machine.dir, there)
+        machine.start()
+        cls.machines = [cls.here, Paihuo(machine.port, machine.key)]
+        cls.check_hop()
 
     @classmethod
     def check_hop(cls):
@@ -183,8 +175,7 @@ class MatrixTest(unittest.TestCase):
             for row in self.own_sessions(machine):
                 refused, said = machine.ask("http", "archive", sid=row["sid"])
                 self.assertFalse(refused, said)
-        if not ALONE:  # No test takes all places of this kind, so none would miss one.
-            self.assertEqual(self.server.mod.REMOTE_LIVE, {})
+        self.assertEqual(self.server.mod.REMOTE_LIVE, {})  # No test takes all places of this kind, so none would miss one.
 
     def own_sessions(self, machine):
         rows = json.loads(machine.ask("http", "sessions")[1]["stdout"])["sessions"]
@@ -200,7 +191,7 @@ class MatrixTest(unittest.TestCase):
 
     def batch(self, by, orders, **fields):
         """The rows of several tasks at once, one for each kind of target."""
-        tasks = [{"id": kind.name, "target": kind.target, "text": json.dumps(orders[kind.name])} for kind in self.kinds]
+        tasks = [{"id": kind.name, "target": kind.target, "text": json.dumps(orders[kind.name])} for kind in KINDS]
         tasks = [dict(task, **fields) for task in tasks]
         refused, said = self.here.ask(by, "start", tasks=tasks, max_concurrent=16, wait=True, timeout=LIMIT)
         self.assertEqual((refused, said.get("timed_out")), (False, False), said)
@@ -209,8 +200,6 @@ class MatrixTest(unittest.TestCase):
     # One pair of a way in and a kind of target, or of two agents. make_tests() names them.
 
     def check_way(self, way, kind):
-        if ALONE and (kind.away or way == "a2a"):
-            self.skipTest(ALONE)
         if not WAYS[way].takes(kind.target):
             # A2A offers only the agents that are here themselves (SPEC.md, section 1).
             path = "/a2a/%s/" % quote(kind.target, safe=":")
@@ -225,8 +214,6 @@ class MatrixTest(unittest.TestCase):
 
     def check_pair(self, giver, taker, by):
         """One agent gives a task to another, and paihuo is all that they have in common."""
-        if ALONE and (giver.away or taker.away):
-            self.skipTest(ALONE)
         order = {"give": {"say": "done"}, "to": taker.target, "by": by}
         expected = "done from %s by way of %s" % (signature(taker, giver), signature(giver))
         self.assertEqual(self.go("http", giver.target, order)[1], expected)
@@ -236,9 +223,9 @@ class MatrixTest(unittest.TestCase):
     def fill(self):
         """Tasks in all places, over all ways: what opens the gate for them, and what is to come of them."""
         gate, running, started = self.file(), [], []
-        for kind in self.kinds:
+        for kind in KINDS:
             for _ in range(kind.places):
-                ways = [way for way in WAYS if WAYS[way].takes(kind.target) and not (ALONE and way == "a2a")]
+                ways = [way for way in WAYS if WAYS[way].takes(kind.target)]
                 way, begun, word = ways[len(running) % len(ways)], self.file(), uuid.uuid4().hex
                 task = WAYS[way].start(self, kind.target, {"say": word, "begun": begun, "after": gate})
                 running.append((way, kind.target, task, "%s from %s" % (word, signature(kind))))
@@ -256,7 +243,7 @@ class MatrixTest(unittest.TestCase):
 
     def test_many_at_once_do_not_mix_up_their_answers(self):
         end = self.fill()
-        for kind in self.kinds:
+        for kind in KINDS:
             with self.subTest(one_too_many=kind.name):
                 try:  # The place that an a2a: target lacks is on the other machine, so it has a session here.
                     said = self.go("http", kind.target, {"say": "too much"})[1]
@@ -267,20 +254,20 @@ class MatrixTest(unittest.TestCase):
 
     def test_trouble_with_one_harms_no_other(self):
         gate, neighbours = self.file(), []
-        for kind, way in zip(self.kinds, ("http", "mcp") * len(self.kinds)):
+        for kind, way in zip(KINDS, ("http", "mcp") * len(KINDS)):
             begun = self.file()
             task = WAYS[way].start(self, kind.target, {"say": kind.name, "begun": begun, "after": gate})
             neighbours.append((way, kind, task, begun))
         until(lambda: all(os.path.exists(begun) for _way, _kind, _task, begun in neighbours))
 
-        for row in self.batch("http", {kind.name: {"hang": True} for kind in self.kinds}, timeout=1):
+        for row in self.batch("http", {kind.name: {"hang": True} for kind in KINDS}, timeout=1):
             with self.subTest(late=row["id"]):
                 self.assertEqual((row["status"], row["result"]), ("timed_out", "FAIL task timeout after 1s"))
-        for row in self.batch("mcp", {kind.name: {"fail": kind.name + " is ill"} for kind in self.kinds}):
+        for row in self.batch("mcp", {kind.name: {"fail": kind.name + " is ill"} for kind in KINDS}):
             with self.subTest(failed=row["id"]):
                 self.assertEqual(row["status"], "failed")
                 self.assertRegex(row["result"], r"^FAIL .*%s is ill" % row["id"])
-        for kind in self.kinds:
+        for kind in KINDS:
             with self.subTest(stopped=kind.name):
                 begun = self.file()
                 sid = WAYS["mcp"].start(self, kind.target, {"hang": True, "begun": begun})
@@ -314,14 +301,12 @@ class MatrixTest(unittest.TestCase):
             mod.reap_acp_idle()
         self.fill()()
 
-    @unittest.skipIf(ALONE, ALONE)
     def test_a_loop_over_two_machines_ends_too(self):
         """Each request goes one machine far, and each agent makes a new one."""
         most = 2 * self.server.mod.CLI_MAX_CONCURRENT
         for by in ("mcp", "http"):
             self.assertEqual(self.ring(by, "other/cli:worker"), (most, "cli concurrency limit"))
 
-    @unittest.skipIf(ALONE, ALONE)
     def test_a_node_passes_no_request_on_to_another_node(self):
         """From here to there and back again: refused there, and nothing runs."""
         target = "other/other/cli:worker"
@@ -337,7 +322,6 @@ class MatrixTest(unittest.TestCase):
         expected = [("failed", "FAIL no second hop"), ("ok", "back from cli there"), ("ok", "back from cli here")]
         self.assertEqual(rows, expected)
 
-    @unittest.skipIf(ALONE, ALONE)
     def test_an_a2a_target_of_a_node_is_a_way_around_that(self):
         """There paihuo is a client of A2A like any other, and does not say that the task is from a node."""
         ways = [(way, WAYS[way].start(self, "other/a2a:worker", {"say": way})) for way in ("http", "mcp")]

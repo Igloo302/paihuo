@@ -28,8 +28,23 @@ export interface Clock {
   after(ms: number, call: () => void): () => void;
 }
 
-export function sleep(clock: Clock, ms: number): Promise<void> {
-  return new Promise((resolve) => void clock.after(ms, resolve));
+/** Sleeps, but not past the end of one of these. */
+export async function sleep(clock: Clock, ms: number, ...ends: readonly AbortSignal[]): Promise<void> {
+  if (ends.some(({ aborted }) => aborted)) return;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const callOff = clock.after(ms, resolve);
+  await unlessEnded(ends, promise).finally(callOff);
+}
+
+/** Aborted as soon as one of these is. Whoever does not need it any more calls `drop`: some signals last as long as paihuo. */
+export function firstOf(...signals: readonly AbortSignal[]): { readonly signal: AbortSignal; readonly drop: () => void } {
+  const first = endForAll();
+  const end = (): void => first.abort();
+  for (const signal of signals) {
+    if (signal.aborted) end();
+    signal.addEventListener("abort", end);
+  }
+  return { signal: first.signal, drop: () => signals.forEach((signal) => signal.removeEventListener("abort", end)) };
 }
 
 /** What a promise gives, or undefined if that takes longer than `ms`. */
@@ -54,13 +69,6 @@ export async function unlessEnded<T>(ends: readonly AbortSignal[], promise: Prom
   } finally {
     for (const signal of ends) signal.removeEventListener("abort", end);
   }
-}
-
-/** Sleeps, but not past the end of one of these. */
-export async function pause(clock: Clock, ms: number, ends: readonly AbortSignal[]): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const callOff = clock.after(ms, resolve);
-  await unlessEnded(ends, promise).finally(callOff);
 }
 
 /**

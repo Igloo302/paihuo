@@ -217,8 +217,13 @@ export class Pair {
     for (const place of this.#places) {
       writeIsland(join(place, "home"), 'echo "$*" >> "$here/asked"; . "$here/does"');
       this.#put(place, "does", script);
-      writeFileSync(join(place, "ps"), `#!/bin/sh\nprintf '${programs}'\n`, { mode: 0o755 });
     }
+    this.run(programs);
+  }
+
+  /** From now on these programs run. */
+  run(programs: string): void {
+    for (const place of this.#places) writeFileSync(join(place, "ps"), `#!/bin/sh\nprintf '${programs}'\n`, { mode: 0o755 });
   }
 
   /** Vibe Island is not there any more. */
@@ -258,6 +263,11 @@ export class Pair {
   /** Writes a config file in both folders, for the first and for the second one. */
   write(name: string, ...rows: readonly [unknown, unknown]): void {
     for (const [n, place] of this.#places.entries()) writeFileSync(join(place, name), JSON.stringify(rows[n]));
+  }
+
+  /** The same file for both, such as one with a token. */
+  keep(name: string, text: string): void {
+    for (const place of this.#places) writeFileSync(join(place, name), text, { mode: 0o600 });
   }
 
   /** What has another name in each folder is called the same in all that is compared. Both have to run. */
@@ -320,6 +330,24 @@ export class Pair {
   address(n: 0 | 1): { readonly url: string; readonly keyFile: string } {
     const { server, place } = this.#sides[n] ?? assert.fail("it does not run");
     return { url: `http://127.0.0.1:${server.port}`, keyFile: join(place, "api-key.txt") };
+  }
+
+  /** Each version becomes the node of itself and of the other one, under the same names on both sides. */
+  asNodes(more: readonly object[] = []): void {
+    const rows = (self: 0 | 1, other: 0 | 1): object[] => {
+      const nodes = Object.entries({ self, other }).map(([name, n]) => ({ name, url: this.address(n).url, token_file: this.address(n).keyFile }));
+      return [...nodes, ...more];
+    };
+    this.write("nodes.json", rows(0, 1), rows(1, 0));
+    this.call("$OTHER", this.#places[1], this.#places[0]);
+  }
+
+  /** Waits until no session runs on either side. Not with /wait: there paihuo.py looks only every three seconds. */
+  async quiet(): Promise<void> {
+    await until("nothing runs any more", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100)); // Each look asks four servers for all that they have.
+      return (await this.bodies("GET", "/sessions")).every((body) => !body.includes('\\"processing\\"'));
+    }, 60_000);
   }
 
   /** Starts a task on both; it has to begin. */

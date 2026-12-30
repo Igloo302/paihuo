@@ -4,9 +4,10 @@ import { WAIT_MAX_SEC } from "../core/core.ts";
 import type { IslandQuestion, SendQuestion, ShowQuestion, WaitQuestion } from "../core/core.ts";
 import { isJsonList } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
+import { isYes } from "../os/loose.ts";
 import { strip } from "../os/text.ts";
 import { queryFields } from "../os/url.ts";
-import { WrongValue, flagIn, isYes, textOrNull, wholeNumber } from "./values.ts";
+import { WrongValue, flagIn, textOrNull, wholeNumber } from "./values.ts";
 
 /** Seconds. Many MCP clients give up on a tool after 60. */
 export const WAIT_SEC = 120;
@@ -30,11 +31,17 @@ export function wordsIn(fields: Fields): string {
   return text;
 }
 
-/** A message. `model` and `effort` are only for sessions of a bridge. */
+/** A message. All but its sid and its text stays as it came: a node has to get it so. */
 export function sendQuestion(fields: Fields): SendQuestion {
   const [sid, text] = [sidIn(fields), wordsIn(fields)];
   for (const name of ["model", "effort"]) textOrNull(fields(name), name);
-  return { sid, text, steer: isYes(fields("steer")) };
+  return { sid, text, more: givenIn(fields, ["steer", "model", "effort"]) };
+}
+
+/** Those of the fields that are there, with their values as they came. */
+export function givenIn(fields: Fields, names: readonly string[]): JsonObject {
+  const given = names.map((name) => [name, fields(name)] as const);
+  return new Map(given.filter((field): field is [string, JsonValue] => field[1] !== undefined));
 }
 
 export function showQuestion(fields: Fields): ShowQuestion {

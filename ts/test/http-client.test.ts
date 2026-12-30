@@ -9,8 +9,9 @@ import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import * as tls from "node:tls";
 
-import { CONNECT_MS, HttpError, NODE_NEEDS, ask, oncePerName } from "../src/os/http-client.ts";
+import { CONNECT_MS, HttpError, ask } from "../src/os/http-client.ts";
 import type { Question } from "../src/os/http-client.ts";
+import { NODE_NEEDS, oncePerName } from "../src/os/names.ts";
 import { originOf } from "../src/os/url.ts";
 import { PYTHON, folder, helper, until, vectors } from "./help.ts";
 import { freePort } from "./http-help.ts";

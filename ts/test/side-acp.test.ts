@@ -42,16 +42,6 @@ test("tasks, and all that can become of them", async (t) => {
   await pair.end();
 });
 
-test("requests that start nothing", async (t) => {
-  const pair = new Pair(t, {});
-  await pair.begin();
-  for (const target of ["acp:", "acp", "acp: ok", "ACP:ok", "acp:bad", "acp:nope"]) await pair.ask("POST", "/start", { target, text: "x", run: "r" });
-  for (const folder of ["relative", "/", "~", `${pair.project}/nope`]) await pair.ask("POST", "/start", { target: "acp:ok", text: "x", folder });
-  for (const sid of ["acp-nope", "acp-", "acp"]) for (const path of ["/send", "/stop", "/archive"]) await pair.ask("POST", path, { sid, text: "x" });
-  await pair.compareFiles();
-  await pair.end();
-});
-
 test("stops, archives, places and the end", async (t) => {
   const pair = new Pair(t, {});
   await pair.begin();
@@ -133,9 +123,14 @@ test("conversations go on after every end, also under the other version", async 
   await pair.end();
 });
 
-test("several tasks in one call, commands among them", async (t) => {
+test("requests that start nothing, and then several tasks in one call, commands among them", async (t) => {
   const pair = new Pair(t, {});
   await pair.begin();
+  for (const target of ["acp:", "acp", "acp: ok", "ACP:ok", "acp:bad", "acp:nope"]) await pair.ask("POST", "/start", { target, text: "x", run: "r" });
+  for (const folder of ["relative", "/", "~", `${pair.project}/nope`]) await pair.ask("POST", "/start", { target: "acp:ok", text: "x", folder });
+  for (const sid of ["acp-nope", "acp-", "acp"]) for (const path of ["/send", "/stop", "/archive"]) await pair.ask("POST", path, { sid, text: "x" });
+  await pair.compareFiles();
+
   const names = ["ok", "echo", "ways-resume", "crash", "refusal", "wrapped-error", "nope", "silent", "crash-in-turn", "ok", "cancellable"];
   const tasks = names.map((name) => ({ target: `acp:${name}`, ...(name === "cancellable" ? { timeout: 1 } : {}) }));
   const batch = { run: "b", text: "RESULT: x", model: "m", max_concurrent: 1, wait: true, timeout: 19 };

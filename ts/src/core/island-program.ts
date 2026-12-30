@@ -22,7 +22,7 @@ const LIMIT_SEC = 60;
 /** Bytes. A longer answer is cut off, as a line of an agent is refused. */
 const ANSWER_MAX = 16_000_000;
 /** The same as a shell and `timeout` have them. */
-const NOT_STARTED = 127;
+export const NOT_STARTED = 127;
 const TOO_LATE = 124;
 /** So long a command may go on after the end of paihuo has begun: it may just hand over a task. */
 const LAST_MS = 3000;

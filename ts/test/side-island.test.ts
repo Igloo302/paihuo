@@ -4,23 +4,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { until } from "./help.ts";
+import { ISLAND, isl, islandRow as row } from "./island-help.ts";
 import { Pair } from "./side-cli-help.ts";
 
 const SID = "isl-other";
-const isl = (n: number): string => `isl-00000${n}`;
 const OPEN = "/sbin/launchd\\n/Applications/Vibe Island.app/Contents/MacOS/Vibe Island\\n";
 const CLOSED = "/sbin/launchd\\n/bin/zsh\\n";
-/** It has a session for each task, and says of them what the test has put into its files. */
-const ISLAND = `case "$1 $2" in
-  "start --list") cat "$here/targets";;
-  "start none") echo "no such target" >&2; exit 2;;
-  start*) n=$(cat "$here/count" 2>/dev/null || echo 0); echo $((n+1)) > "$here/count"; printf '{"session": {"id": "isl-00000%s"}, "in": "%s"}' "$((n+1))" "$PWD";;
-  sessions*) cat "$here/sessions";;
-  show*) cat "$here/show-$2" 2>/dev/null || { echo "no session $2" >&2; exit 4; };;
-  *) env | sed 's/=.*//' | grep -E '^(HOME|PAIHUO_.*|TEST_KEPT|FAR_TOKEN)$' | sort | tr '\\n' ' '; printf '<%s>' "$@";;
-esac`;
 const TARGETS = { v: 1, folders: [{ id: "f", name: "F", path: "/x" }], targets: [{ id: "claude", label: "Claude", models: { models: [{ id: "m", label: "M", x: 1 }] } }] };
-const row = (sid: string, activity: string, more: object = {}) => ({ sid, agent: { name: "claude" }, activity, preview: { user: "fix it" }, createdAt: "2026-12-24T01:02:03Z", ...more });
 const tool = (name: string, args: object): object => ({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
 /** Everything that only Vibe Island can answer. */
 const ASKS: readonly (readonly ["GET" | "POST", string, object?])[] = [
@@ -33,26 +23,31 @@ const ASKS: readonly (readonly ["GET" | "POST", string, object?])[] = [
 const WAYS = ["/targets", "/usage", `/show?extract=result&sid=${SID}`, `/wait?timeout=1&sid=${SID}`, "/start"];
 
 test("Vibe Island is there, but something is wrong with it", async (t) => {
-  for (const programs of [CLOSED, OPEN]) {
-    const pair = new Pair(t, {});
-    pair.island("echo half; echo no app >&2; exit 1", programs);
-    await pair.begin();
-    await pair.start("ours", "cli:echo");
-    await pair.over("ours");
-    const scripts = programs === CLOSED ? ["echo half; echo no app >&2; exit 1", "echo nonsense", "kill -9 $$", "exit 0"] : ["echo half; echo no app >&2; exit 1"];
-    for (const [n, script] of scripts.entries()) {
-      pair.put("does", script);
-      const asks = programs === CLOSED && n === 0 ? ASKS : ASKS.filter(([, path]) => WAYS.includes(path));
-      for (const [method, path, body] of asks) await pair.ask(method, path, body);
-      await pair.ask("GET", `/wait?timeout=1&sids=${SID},$ours`);
-    }
-    await pair.ask("GET", "/health");
-    pair.put("does", ISLAND);
-    await pair.ask("GET", "/health"); // It is remembered.
-    pair.asked();
-    await pair.compareFiles();
-    await pair.end();
-  }
+  const pair = new Pair(t, {});
+  pair.island("", CLOSED);
+  await pair.begin();
+  await pair.start("ours", "cli:echo");
+  await pair.over("ours");
+  const wrong = async (script: string, asks: typeof ASKS): Promise<void> => {
+    pair.put("does", script);
+    for (const [method, path, body] of asks) await pair.ask(method, path, body);
+    await pair.ask("GET", `/wait?timeout=1&sids=${SID},$ours`);
+  };
+  const [fails, some] = ["echo half; echo no app >&2; exit 1", ASKS.filter(([, path]) => WAYS.includes(path))];
+  await wrong(fails, ASKS);
+  for (const script of ["echo nonsense", "kill -9 $$", "exit 0"]) await wrong(script, some);
+  await pair.ask("GET", "/health");
+  pair.put("does", ISLAND);
+  await pair.ask("GET", "/health"); // It is remembered.
+
+  // Somebody opens the app, and that does not help. After two seconds /health looks whether it is open.
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  pair.run(OPEN);
+  await wrong(fails, some);
+  await pair.ask("GET", "/health");
+  pair.asked();
+  await pair.compareFiles();
+  await pair.end();
 });
 
 test("tasks for Vibe Island, from their start to their conclusion", async (t) => {

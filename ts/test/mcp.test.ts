@@ -8,6 +8,7 @@ import type { Reply } from "../src/ingress/reply.ts";
 import { writeJson } from "../src/os/json.ts";
 import { cliVectors, talker, writeTargets } from "./cli-help.ts";
 import { httpVectors } from "./http-help.ts";
+import { Box, said, writeNodes } from "./node-help.ts";
 import { ENTRY, bodyOf, request, routesOf, served, spy } from "./route-help.ts";
 import type { Ask } from "./route-help.ts";
 
@@ -297,6 +298,36 @@ describe("a tool", () => {
     const gone = { isError: true, text: '{"error": "node is gone"}' };
     assert.deepEqual(await tell(ask, "show", '{"sid": "box/cli-1", "extract": "all"}'), gone);
     assert.equal((await tell(ask, "show", '{"sid": "acp-1", "extract": " "}')).isError, false);
+    // What a node says to it is passed on, whatever that is.
+    const box = await Box.listening(t);
+    writeNodes(ask.folder, { box });
+    box.script("/show", said(400, { error: "extract must be result" }), said(200, { exit_code: 0, stdout: '{"sid": "cli-1", "a": 1}' }));
+    const all = '{"sid": "box/cli-1", "extract": "all", "limit": 3}';
+    assert.deepEqual(await tell(ask, "show", all), { isError: true, text: '{"error": "extract must be result", "node": "box"}' });
+    assert.deepEqual(await tell(ask, "show", all), { isError: false, text: '{"sid": "box/cli-1", "a": 1}' });
+    assert.deepEqual(box.asked("/show"), Array(2).fill({ sid: "cli-1", limit: "3", extract: "all" }));
+  });
+
+  test("starts a task on another machine, and tells what comes of it there", async (t) => {
+    const [ask, box] = [await served(t), await Box.listening(t)];
+    writeNodes(ask.folder, { box });
+    const told = async (name: string, args: object): Promise<readonly [boolean, Record<string, unknown>]> => {
+      const { isError, text } = await tell(ask, name, JSON.stringify(args));
+      return [isError, JSON.parse(text) as Record<string, unknown>];
+    };
+    const done = { exit_code: 0, stdout: "", stderr: "" };
+    const sid = "box/cli-stub-1";
+    assert.deepEqual(await told("start", { target: "box/cli:stub", text: "x", report: 1, run: "r" }), [false, { ...done, stdout: `{"sid": "${sid}"}`, sid, node: "box", run: "r" }]);
+    assert.deepEqual(await told("start", { target: "box/cli:stub", run: 5 }), [true, { error: "run must be a string" }]);
+    assert.deepEqual(await told("wait", { sid, timeout: 5 }), [false, { sid, activity: "done", timed_out: false, duration_sec: 1.5, process_exit_code: 0 }]);
+    assert.deepEqual(await told("show", { sid }), [false, { sid, markdown: "fine", items: [{ text: "fine" }] }]);
+    assert.deepEqual(await told("send", { sid, text: "more", steer: true }), [false, { ...done, sid }]);
+    const [, { sessions, nodes }] = await told("sessions", {});
+    assert.deepEqual([(sessions as { sid: string }[]).at(-1)?.sid, nodes], [sid, { box: "ok" }]);
+    for (const name of ["stop", "resume", "restart", "archive"]) {
+      box.script(`/${name}`, null, said(400, { error: "no" }));
+      assert.deepEqual([await told(name, { sid }), await told(name, { sid })], [[false, done], [true, { error: "no", node: "box" }]]);
+    }
   });
 
   test("gives a list that is nested beyond all sense as text, like Python", async (t) => {

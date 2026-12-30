@@ -10,6 +10,7 @@ import { Batch } from "../src/core/batch.ts";
 import type { BatchParts } from "../src/core/batch.ts";
 import { Core } from "../src/core/core.ts";
 import type { Answer, BatchQuestion, Caller, StartQuestion } from "../src/core/core.ts";
+import type { Line } from "../src/core/places.ts";
 import type { StoreParts } from "../src/core/store.ts";
 import { HandClock } from "../src/os/clock.ts";
 import { replaceFile } from "../src/os/files.ts";
@@ -139,8 +140,8 @@ describe("a batch", () => {
     assert.deepEqual([(await wait(run)).body, (await wait(run, false)).body, counts !== undefined], [over.body, bare, summary !== undefined]);
   });
 
-  test("starts its tasks in the order given, and so many at the same time", async (t) => {
-    const { batch, folder, readRegistry } = await begun(t);
+  test("runs so many of its tasks at the same time, and no more", async (t) => {
+    const { batch, folder } = await begun(t);
     const texts = Array.from({ length: 12 }, (_, n) => `n-${n}`);
     const answer = await batch(texts.map((text) => ({ target: "cli:counts", text, limit: 30 })), { most: 3, run: "r" });
     assert.deepEqual(results(answer), texts);
@@ -150,8 +151,37 @@ describe("a batch", () => {
       most = Math.max(most, running);
     }
     assert.deepEqual([running, most], [0, 3]);
-    const { runs } = JSON.parse(readRegistry()) as { runs: Record<string, { sid: string }[]> };
-    assert.deepEqual(runs["r"]?.map(({ sid }) => sid), rowsIn(answer).map(({ sid }) => sid));
+  });
+
+  // What they do once they have a place takes each its own time, so registry.json does not have to have them in that order.
+  test("starts its tasks in the order given, each as soon as the one before it has its place", async (t) => {
+    const { store, clock, say } = await handStore(t);
+    const tried: { readonly text: string; readonly joined: () => void; readonly end: () => void }[] = [];
+    const start = ({ text }: { readonly text: string }, { joined }: Line): Promise<Answer> => {
+      return new Promise((resolve) => void tried.push({ text, joined, end: () => resolve({ status: 400, body: { error: text } }) }));
+    };
+    const tasks = ["one", "two", "three", "four"].map((text) => ({ id: text, task: { ...TASK, text }, limit: null }));
+    const batch = new Batch({ store, clock, say, cli: { start } } as unknown as BatchParts, "r", 2, tasks);
+    /** Those that have begun once everybody has done what he can. No time passes. */
+    const names = async (): Promise<string> => {
+      await clock.advance(0);
+      await clock.advance(0);
+      return tried.map(({ text }) => text).join(" ");
+    };
+    assert.equal(await names(), "one");
+    tried[0]?.joined();
+    assert.equal(await names(), "one two");
+    tried[1]?.joined();
+    assert.equal(await names(), "one two");
+    tried[1]?.end(); // The one before it goes on.
+    assert.equal(await names(), "one two three");
+    tried[0]?.end();
+    assert.equal(await names(), "one two three");
+    tried[2]?.joined();
+    assert.equal(await names(), "one two three four");
+    tried.slice(2).forEach(({ end }) => end());
+    await batch.over;
+    assert.deepEqual(batch.rows().map(({ error }) => error), ["one", "two", "three", "four"]);
   });
 
   test("does not wait for ever for a task that does not even get into the line", async (t) => {

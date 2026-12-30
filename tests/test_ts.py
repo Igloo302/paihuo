@@ -25,22 +25,23 @@ from tests.test_installer import _isolated_env
 TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
 # Each is a script that prints what is in the file next to it.
-VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "a2a_vectors", "a2a_server_vectors", "plugin_vectors", "island_vectors")
+VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "a2a_vectors", "a2a_server_vectors", "node_vectors", "plugin_vectors", "island_vectors")
 LIMIT = 240  # Seconds for one process with tests. The slowest takes less than a minute.
 TEST_LIMIT = 200  # For one test. The slowest takes 15 seconds, and a minute on slow processors.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
 # Those files of ts/test that take longest. The first ones ask paihuo.py the same, side by side. So does
 # side-island, but the job for them has no time left.
-WITH_BOTH = ("side-a2a-server", "side-a2a", "side-acp", "side-plugins", "side-batches", "side", "side-cli")
-WITH_SERVERS = ("check", "cli-rough", "conformance", "side-island")
+WITH_BOTH = ("side-together", "side-nodes", "side-a2a-server", "side-a2a", "side-acp", "side-plugins", "side-batches", "side", "side-cli")
+WITH_SERVERS = ("side-island", "check", "cli-rough", "conformance")
 # Of the others, each of these has a process of its own: they wait long, or measure how long this process works. The
 # longest come first. All that are not named here share one, for most of a short test is the start of Node.
-ALONE = ("process", "acp", "acp-reopen", "listen", "http-client", "cli", "acp-agent", "batch", "command", "main", "lock")
+ALONE = ("process", "node-sessions", "acp", "acp-reopen", "listen", "http-client", "cli", "acp-agent", "node-tasks", "batch", "command", "main", "lock")
 ALONE += ("transcript", "clock", "cli-loud", "a2a", "client-tasks", "pack", "a2a-agent", "island", "island-program")
 TOGETHER = 600  # At least so many tests are in the files that share a process.
 # Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
 # Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
 # Of what ts/test compares with paihuo.py itself (requests, prompts, outcomes, spellings of folders) there are only a few.
+# Of test_nodes*, test_dispatch_matrix and test_show all are here that take less than two seconds, and some longer ones.
 OUTSIDE = {
     "test_a2a_client.RequestTest": """
         nothing_about_this_machine_goes_out""",
@@ -122,9 +123,15 @@ OUTSIDE = {
     "test_details.EveryTargetTest": """
         show_keeps_the_numbers_out_of_the_content""",
     "test_dispatch_matrix.MatrixTest": """
-        a_loop_ends_when_no_place_is_left_and_leaves_none_taken acp_gives_to_cli cli_gives_to_plugin http_to_acp
-        http_to_cli http_to_plugin many_at_once_do_not_mix_up_their_answers mcp_to_acp mcp_to_cli mcp_to_plugin
-        plugin_gives_to_acp trouble_with_one_harms_no_other""",
+        a2a_gives_to_acp a2a_gives_to_cli a2a_gives_to_node a2a_gives_to_plugin a2a_to_a2a a2a_to_acp a2a_to_cli
+        a2a_to_node a2a_to_plugin a_loop_ends_when_no_place_is_left_and_leaves_none_taken
+        a_loop_over_two_machines_ends_too a_node_passes_no_request_on_to_another_node acp_gives_to_a2a acp_gives_to_acp
+        acp_gives_to_cli acp_gives_to_node acp_gives_to_plugin an_a2a_target_of_a_node_is_a_way_around_that
+        cli_gives_to_a2a cli_gives_to_acp cli_gives_to_cli cli_gives_to_node cli_gives_to_plugin http_to_acp http_to_cli
+        http_to_node http_to_plugin many_at_once_do_not_mix_up_their_answers mcp_to_a2a mcp_to_acp mcp_to_cli
+        mcp_to_node mcp_to_plugin node_gives_to_a2a node_gives_to_acp node_gives_to_cli node_gives_to_node
+        node_gives_to_plugin plugin_gives_to_a2a plugin_gives_to_acp plugin_gives_to_cli plugin_gives_to_node
+        plugin_gives_to_plugin trouble_with_one_harms_no_other""",
     "test_fanout.FanoutTest": """
         async_batch_and_wait_via_http_and_mcp backpressure_and_acp_batch_yield batch_start_failure_and_timeout_isolation
         legacy_run_unchanged_and_summary_opt_in multi_sid_wait_window_timeout_returns_completed_results""",
@@ -149,6 +156,39 @@ OUTSIDE = {
         a_body_may_come_in_chunks initialize_ping_and_tools_list notifications_and_batches""",
     "test_mcp_routes.RouteTest": """
         every_route_has_a_tool without_island""",
+    "test_nodes.HopTest": """
+        a_node_that_is_this_machine a_request_from_another_machine_stays_here
+        the_header_opens_nothing_and_closes_nothing_else two_machines_that_know_each_other""",
+    "test_nodes.IslandTest": """
+        island_is_asked_only_for_its_own_sessions the_rows_of_island_come_first what_paihuo_starts_does_not_get_the_key""",
+    "test_nodes.ListTest": """
+        all_nodes_are_asked_at_the_same_time health_counts_the_nodes_and_asks_none pending sessions targets""",
+    "test_nodes.RunTest": """
+        a_node_that_is_away_for_a_moment a_session_that_the_node_no_longer_knows an_archived_session_is_not_missing""",
+    "test_nodes.SessionTest": """
+        a_conversation a_task_from_start_to_archive an_unknown_sid_on_a_node mcp show_gives_what_the_node_shows
+        stop_ends_the_task_on_the_node the_a2a_server_offers_no_target_of_a_node the_beginning_of_a_sid_is_enough
+        the_dispatch_is_in_our_registry the_files_of_a_plugin_are_paths_on_the_node the_folder_is_a_path_on_the_node
+        the_node_does_not_hear_of_the_run the_options_are_checked_on_the_node""",
+    "test_nodes_errors.ConfigTest": """
+        a_broken_file_is_like_an_empty_one a_literal_key_is_refused_without_showing_it
+        a_name_never_has_a_space_or_a_line_break plain_http_to_another_machine the_files_of_the_repository
+        where_the_key_comes_from which_entries_are_used without_the_key_nothing_is_sent""",
+    "test_nodes_errors.ErrorTest": """
+        a_chunk_with_a_negative_size a_node_that_is_offline a_node_that_sends_our_key_back
+        a_slow_node_next_to_a_fast_one a_start_with_a_strange_sid a_status_that_no_paihuo_gives
+        answers_that_are_passed_on answers_that_cannot_be_used lists_that_make_no_sense
+        no_answer_after_the_task_went_out""",
+    "test_nodes_errors.MachineTest": """
+        a_wrong_key old_sessions_are_forgotten_here_only the_answer_to_a_start_gets_lost the_mac_restarts
+        the_node_restarts_during_a_wait""",
+    "test_nodes_errors.RequestTest": """
+        a_name_that_is_no_node a_sid_arrives_as_the_node_calls_it a_start_that_gave_no_session the_run_is_checked_here
+        the_task_goes_out_as_it_is what_the_other_routes_send""",
+    "test_nodes_errors.WaitTest": """
+        a_node_that_is_away_for_a_moment the_end_is_reported_at_once""",
+    "test_nodes_errors.WithoutNodesTest": """
+        the_answers_are_the_same_as_before the_file_is_created_like_the_others""",
     "test_plugin_check.DocsTest": """
         every_message_of_the_session_is_the_real_one""",
     "test_plugin_check.ExampleTest": """
@@ -158,6 +198,11 @@ OUTSIDE = {
         it_goes_on_although_stderr_takes_no_more_lines the_time_and_the_exit_code_survive_a_restart""",
     "test_sessions.ResultTest": """
         a_command a_command_that_is_ended an_agent lines_written_after_the_end_do_not_change_it""",
+    "test_show.ShowTest": """
+        clipped_island_output_is_flagged emoji_split_across_chunks_is_joined limit_and_offset_page_through_a_long_reply
+        limit_zero_returns_no_items lone_surrogate_does_not_hang_the_turn lone_surrogate_in_a_request_is_accepted
+        long_island_show_stays_valid_json long_reply_stays_valid_json_and_keeps_the_newest_lines
+        one_very_long_line_is_shortened_not_broken result_is_not_carried_over_from_an_earlier_turn""",
     "test_webhook_plugin.TaskTest": """
         a_failure a_task check_plugin no_secret_is_left_on_the_disk readonly_posts_nothing the_last_line_as_conclusion""",
 }

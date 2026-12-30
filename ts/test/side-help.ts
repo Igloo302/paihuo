@@ -97,7 +97,7 @@ export async function livedIn(t: TestContext): Promise<string> {
   server.kill("SIGKILL");
   await server.over;
   addOdd(place);
-  writeFileSync(join(place, "nodes.json"), "[]"); // No node has a step yet, so no version may have one here.
+  writeFileSync(join(place, "nodes.json"), "[]"); // So those on nodes are on ones that are gone. Others are in side-nodes.test.ts.
   return place;
 }
 

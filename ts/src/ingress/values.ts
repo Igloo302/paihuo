@@ -3,7 +3,6 @@
  * tool it may be anything. Both ways in take the same ones and refuse the others in the same words.
  */
 
-import { asNumber } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
 import { isDigits, strip } from "../os/text.ts";
 
@@ -36,10 +35,4 @@ export function flagIn(value: JsonValue | undefined, name: string): boolean {
   if (word === true || word === 1 || word === "1" || word === "true" || word === "yes") return true;
   if (word === false || word === 0 || word === "0" || word === "false" || word === "no") return false;
   throw new WrongValue(`${name} must be a boolean`);
-}
-
-/** Whether somebody says yes to a switch. Everything else is a no. */
-export function isYes(value: JsonValue | undefined): boolean {
-  if (typeof value === "string") return ["1", "true", "yes"].includes(strip(value).toLowerCase());
-  return value === true || asNumber(value) === 1;
 }

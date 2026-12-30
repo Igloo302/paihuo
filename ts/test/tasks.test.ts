@@ -1,4 +1,4 @@
-/** Which agent gets a task. What a command does with it is in cli.test.ts, what an agent that stays does in acp.test.ts, one on another machine is in a2a.test.ts, and several at once are in batch.test.ts. */
+/** Which agent gets a task. What a command does with it is in cli.test.ts, what an agent that stays does in acp.test.ts, those on other machines are in a2a.test.ts and node-sessions.test.ts, and several at once are in batch.test.ts. */
 
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { Core } from "../src/core/core.ts";
-import type { Answer, Caller, StartQuestion } from "../src/core/core.ts";
+import type { Caller, StartQuestion } from "../src/core/core.ts";
 import { writeSpeakers } from "./acp-help.ts";
 import { Far, task } from "./a2a-help.ts";
 import { cliVectors, shell, writeTargets } from "./cli-help.ts";
@@ -17,7 +17,6 @@ import { enable, writePlugin } from "./plugin-help.ts";
 
 const me: Caller = { hop: false, may: "all", gone: new AbortController().signal };
 const TASK: StartQuestion = { target: "cli:echo", text: "x", report: false, run: null, folder: null, model: null, effort: null };
-const later = (what: string): Answer => ({ status: 501, body: { error: `${what} is not in the TypeScript version of paihuo yet` } });
 
 async function begun(t: TestContext, sessions: object = {}) {
   const place = installation(t, { sessions });
@@ -38,9 +37,10 @@ async function begun(t: TestContext, sessions: object = {}) {
   return { ...place, core, home, start: (task: Partial<StartQuestion>) => core.start(me, { ...TASK, ...task }) };
 }
 
-test("what has its own step says so, and what is not there is refused", async (t) => {
-  const { core, start } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a", expired: true }, "box/cli-1": { node: "box" } });
-  for (const target of ["box/cli:x", "box/echo:one"]) assert.deepEqual(await start({ target }), later("/start on another machine"));
+test("the name says who gets a task, and what is not there is refused", async (t) => {
+  const { core, start } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a", expired: true }, "old/cli-1": { node: "old" } });
+  const none = { error: "node unreachable", node: "box", stderr: "token_file cannot be read: No such file or directory" };
+  for (const target of ["box/cli:x", "box/echo:one"]) assert.deepEqual(await start({ target }), { status: 502, body: none });
   assert.deepEqual(await start({ target: "echo:none" }), { status: 400, body: { error: "unknown echo target" } });
   assert.deepEqual(await start({ target: "bad:one" }), { status: 400, body: { error: "plugin cannot be used", stderr: "there is no plugins/bad/plugin.json" } });
   for (const kind of ["acp", "a2a", "cli", "grokbot", "gemini", "doubao"]) {
@@ -49,7 +49,7 @@ test("what has its own step says so, and what is not there is refused", async (t
   assert.deepEqual(await core.send(me, { sid: "a2a-1", text: "x" }), { status: 410, body: { error: "a2a session expired" } });
   assert.deepEqual(await core.send(me, { sid: "acp-1", text: "x" }), { status: 410, body: { error: "acp session expired" } });
   const gone = { status: 410, body: { error: "node is gone" } };
-  assert.deepEqual([await core.send(me, { sid: "box/cli-1", text: "x" }), await core.stop(me, " box/cli-1 ")], [gone, gone]);
+  assert.deepEqual([await core.send(me, { sid: "old/cli-1", text: "x" }), await core.stop(me, " old/cli-1 ")], [gone, gone]);
 });
 
 test("what is none of ours goes to Vibe Island", async (t) => {

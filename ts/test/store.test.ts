@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { describe, test } from "node:test";
-import { setFlagsFromString } from "node:v8";
-import { runInNewContext } from "node:vm";
 
 import type { Change } from "../src/core/bus.ts";
 import { Store } from "../src/core/store.ts";
@@ -11,7 +9,7 @@ import { Float, parseJson, writeJson } from "../src/os/json.ts";
 import type { JsonObject } from "../src/os/json.ts";
 import { Queue } from "../src/os/queue.ts";
 import { installation } from "./core-help.ts";
-import { python } from "./help.ts";
+import { python, usedMemory } from "./help.ts";
 import { full, handStore, turn } from "./store-help.ts";
 
 const session = (text: string, sid: string): unknown =>
@@ -75,19 +73,12 @@ describe("a session", () => {
 
 test("a short text in an entry does not keep the long one in memory that it was cut out of", async (t) => {
   const { store } = await handStore(t);
-  setFlagsFromString("--expose-gc");
-  const collect = runInNewContext("gc") as () => void;
-  const used = (): number => {
-    collect();
-    const { heapUsed, external } = process.memoryUsage();
-    return heapUsed + external;
-  };
-  const before = used();
+  const before = usedMemory();
   for (let n = 0; n < 50; n += 1) {
     const log = `RESULT: the task with the number ${n} is done\n${"x".repeat(4_000_000)}`;
     store.change(`cli-${n}`, "begin", { result: log.slice(8, 48), files: [log.slice(0, 40)] });
   }
-  assert.ok(used() - before < 20_000_000, `${used() - before}`); // Of 200 MB.
+  assert.ok(usedMemory() - before < 20_000_000, `${usedMemory() - before}`); // Of 200 MB.
   assert.match(String(store.get("cli-49")?.get("result")), /^the task with the number 49 /);
   assert.equal(store.change("cli-1", "progress", { half: "\ud83d and more words" })?.get("half"), "\ud83d and more words");
 });
@@ -339,6 +330,26 @@ describe("a change that counts only if it is saved", () => {
     await disk.end(full());
     await failed;
     assert.deepEqual([store.isRunning("a"), shown(store.get("a"))], [false, '{"activity": "done"}']);
+  });
+
+  test("one on another machine never runs here, and is gone again as well", async (t) => {
+    const { store, disk } = await handStore(t, { runs: {}, sessions: {} });
+    const seen: string[] = [];
+    store.on(({ sid, why }) => seen.push(`${why} ${sid}`));
+    const kept = store.record("box/a", "elsewhere", { run: "r", at: "one", node: "box" });
+    await disk.end();
+    await kept;
+    assert.deepEqual([store.isRunning("box/a"), store.run("r")], [false, ["box/a"]]);
+    // That machine may give a name twice. Then the last task counts, and it is in its own run too.
+    const again = store.record("box/a", "elsewhere", { run: "s", at: "two", node: "box" });
+    await disk.end();
+    await again;
+    const failed = assert.rejects(store.record("box/b", "elsewhere", { run: "t", at: "x", node: "box" }), { code: "ENOSPC" });
+    await disk.end(full());
+    await failed;
+    assert.deepEqual([[...store.sids()], store.run("s"), store.run("t")], [["box/a"], ["box/a"], []]);
+    assert.equal(shown(store.get("box/a")), '{"run": "s", "at": "two", "node": "box"}');
+    assert.deepEqual(seen, ["elsewhere box/a", "elsewhere box/a", "elsewhere box/b", "undo box/b"]);
   });
 
   test("one that was removed meanwhile does not come back", async (t) => {

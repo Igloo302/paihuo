@@ -326,6 +326,32 @@ describe("the conclusion of a turn that is over", () => {
     assert.deepEqual([rowsIn(await asked.promise).map(({ result }) => result), most, asked.seconds], [Array(6).fill("well done"), 4, 2]);
   });
 
+  test("is not told if a message has gone out meanwhile, also of those turns that are asked for last", async (t) => {
+    const { pass, command, wait, clock, core } = await island(t, []);
+    const sids = Array.from({ length: 5 }, (_, n) => `isl-00${n}-of-five`);
+    command.script = async ([what]) => {
+      if (what === "sessions") return rows(...sids.map((sid) => row("done", { sid })));
+      if (what === "show") await new Promise<void>((resolve) => void clock.after(1000, resolve));
+      return shown("RESULT: well done");
+    };
+    for (const names of [sids, sids.map((sid) => sid.slice(0, 7))]) {
+      const asked = wait(several(1, ...names));
+      await pass(0.5);
+      for (const sid of [sids[0], sids[4]]) await core.send(me, { sid: sid ?? "", text: "more" });
+      await pass(3);
+      assert.deepEqual(rowsIn(await asked.promise).map(({ status }) => status), ["failed", "ok", "ok", "ok", "failed"]);
+    }
+  });
+
+  test("of many turns is asked for no longer than that of one, if none of them comes", async (t) => {
+    const { pass, command, wait } = await island(t, []);
+    const sids = Array.from({ length: 9 }, (_, n) => `isl-00${n}`);
+    command.script = ([what]) => (what === "sessions" ? rows(...sids.map((sid) => row("done", { sid }))) : FAILS);
+    const asked = wait(several(1, ...sids));
+    await pass(30);
+    assert.deepEqual([asked.seconds, rowsIn(await asked.promise).map(({ error }) => error)], [9, Array(9).fill(LOST("show failed"))]);
+  });
+
   test("that does not come makes no wait longer", async (t) => {
     const { wait, pass, command, core } = await island(t, []);
     const sids = [SID, OTHER];
