@@ -127,18 +127,20 @@ export class Store {
   }
 
   /**
-   * Changes a session, or begins one with "begin". Undefined if there is no such session: one that
-   * is stopped while it starts was never there. With the number of a turn that is not the latest
-   * any more, nothing happens: the end of an old process may come after the next turn has begun.
+   * Changes a session, or begins one with "begin" or "elsewhere". Undefined if there is no such
+   * session: one that is stopped while it starts was never there. With the number of a turn that is
+   * not the latest any more, nothing happens: the end of an old process may come after the next
+   * turn has begun.
    */
   change(sid: string, why: ChangeWhy, fields: Fields, turn = this.turnOf(sid)): Entry | undefined {
     const before = this.get(sid);
-    if (before === undefined && (why !== "begin" || this.#sessions.has(sid))) return undefined;
+    const isElsewhere = why === "elsewhere"; // Whoever runs it gives it its name, maybe twice. Then the last one counts.
+    if (before === undefined && !isElsewhere && (why !== "begin" || this.#sessions.has(sid))) return undefined;
     if (turn !== this.turnOf(sid)) return before;
     const after = withFields(before, fields);
     for (const name of Object.keys(fields)) this.#setBy.get(sid)?.set(name, this.#writer.changes);
     this.#sessions.set(sid, after);
-    if (before === undefined) this.#addToRun(sid, after);
+    if (before === undefined || isElsewhere) this.#addToRun(sid, after);
     if (why === "begin") this.#running.begin(sid);
     if (why === "end") this.#running.end(sid);
     this.#changed([{ sid, why, before, after }]);

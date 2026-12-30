@@ -163,6 +163,8 @@ export class Agent {
    * long. If the output is a file, nobody can tell, and it is the exit.
    */
   readonly outputEnded: Promise<void>;
+  /** Ends the command and nothing else, at once. What it has started goes on. */
+  readonly kill: () => void;
   readonly #clock: Clock;
   readonly #stdin: Writable | null;
   readonly #outputs: readonly Output[];
@@ -178,6 +180,7 @@ export class Agent {
     // A signal to the group 1 would go to everybody, and one to 0 or our own to ourselves.
     if (pid <= 1 || pid === process.pid || pid === process.ppid) throw new RangeError(`${pid} is no agent`);
     this.pid = pid;
+    this.kill = () => void child.kill("SIGKILL");
     this.#clock = clock;
     this.#interrupt = command.interrupt === true;
     this.#intoFile = [command.output, command.errors].some((sink) => typeof sink === "number");

@@ -10,12 +10,13 @@ It works in the same folder with the same files, so both versions can take turns
 
 ## What it can do now
 
-It opens a folder of paihuo, hands out tasks to `acp:`, `cli:` and `a2a:` targets and to plugins, and answers in the words of `paihuo.py`:
+It opens a folder of paihuo, hands out tasks to `acp:`, `cli:` and `a2a:` targets, to plugins and to Vibe Island, and answers in the words of `paihuo.py`:
 
 - `POST /start`, `/send` and `/stop` for the commands in `cli-targets.json`, with everything that the README says under "CLI config": conversations that go on, `extract`, `error`, `timeout`, and `folder` with the rules of `PAIHUO_FOLDERS`. Four run at the same time
 - the same for the agents in `acp-targets.json`, which stay between their turns: `permission`, `timeout`, and conversations that go on after the end of their agent if it can open them again. Four sessions are open at the same time. An idle one ends after 15 minutes. If somebody needs its place, it ends earlier, but only if it can be opened again, if its last turn has failed, or if it is part of a batch or comes from an A2A client
 - the same for plugins, with everything in [docs/plugins.md](../docs/plugins.md): the manifest and `plugins.json` with all their checks, `accepts`, `multi_turn`, `concurrent`, `env`, and the files that a plugin hands back. They share the four places with the `acp:` targets
 - the same for the agents in `a2a-targets.json`, with everything that the README says under "A2A targets": both versions of the protocol, tokens, questions that an agent asks, and conversations that go on after a restart. Four turns run at the same time. An idle session needs no place, and only `/stop` and `/archive` end it
+- the same for Vibe Island, by way of its command `~/.vibe-island/bin/island`: its targets and sessions are in all lists, waits and batches, and `/usage`, `/earlier`, `/find`, `/tasks`, `/inbox`, `/resume` and `/restart` are there for it. If it is not installed, not open or broken, the answers say so, and everything else goes on
 - it takes tasks from A2A clients: `/a2a/<target>/` for each `acp:` and `cli:` target of this machine, with everything that the README says under "A2A server": the card, both versions of the protocol, conversations that go on, lists and cancels
 - `node ts/src/main.ts --check-plugin <folder> [--target <name>] [--prompt <text>]`, which says the same as `paihuo.py --check-plugin`. The `plugins/` and the tokens that it looks at are those of the folder that it is called in
 - several tasks in one call: `POST /start` with `tasks`, `max_concurrent`, `task_timeout` and `wait`, as [SPEC.md](../SPEC.md) has it. A task without a free place waits in line for one
@@ -32,9 +33,10 @@ And one thing that `paihuo.py` cannot do:
 
 ## What it cannot do yet
 
-- Other machines and Vibe Island take no tasks: `/start`, `/send` and `/stop` answer `501`. In a batch only that task fails, with the same words. In the lists they count as not set up.
-- `grokbot:desktop`, `gemini:web` and `doubao:desktop` are not here: they are to become plugins. Until then a task for one of them is `400`.
-- It has no command of its own. That of the Python version works with it.
+- Other machines take no tasks: `/start` answers `501`. In a batch only that task fails, with the same words. In the lists they count as not set up.
+- `grokbot:desktop`, `gemini:web` and `doubao:desktop` are not here: they are to become plugins. Until then a task for one of them is `400`, and a message or a stop for an old session of theirs is `501`.
+- `POST /transcript` for a session of Vibe Island is `501`.
+- It has no command of its own. That of the Python version works with it: `run`, `wait`, `show`, `send`, `cancel`, `sessions`, `targets` and `status`.
 - With `nohup` it still ends with its terminal.
 - Windows is refused.
 
@@ -54,7 +56,7 @@ The answer has the path of the file, its size and how much is in it, never the t
 
 - `full`: every message of the user and of the assistant, whole
 - `partial`: something is missing, and `reason` says what
-- `latest-turn`: only what paihuo itself has, its log of the latest turn. That is so for all targets but Claude Code and Codex
+- `latest-turn`: only what paihuo itself has, its log of the latest turn. That is so for all targets but Claude Code, Codex and those of Vibe Island
 
 The files are in `handoffs/`, and what is in them is in [SPEC.md](../SPEC.md), section 2.5. Most of a file is what tools have read, so look at its size first, and take only the words if they are enough:
 
@@ -108,10 +110,12 @@ cd ts && node --test 'test/*.test.ts'   # about a minute; needs python3 and the 
 python3 -m unittest tests.test_ts       # the same from the root, as CI does it, the vectors, and tests of the Python version against this one
 # One of these alone:
 PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
+# With a stand-in for Vibe Island in it:
+PAIHUO_TEST_SERVER="node --import ts/test/ps-preload.ts ts/src/main.ts" python3 -m unittest tests.test_show -v
 ```
 
-- `test/side.test.ts` sends about 1,700 requests to `paihuo.py` and to this version. `test/side-cli.test.ts`, `test/side-acp.test.ts`, `test/side-a2a.test.ts` and `test/side-plugins.test.ts` give both the same tasks for stand-ins of agents: quick, slow, silent, loud, failing and deaf ones, `test/side-batches.test.ts` several of them in one call, and `test/side-a2a-server.test.ts` as an A2A client does it. There each version is the agent of the other one, too. `test/check.test.ts` lets both check the same plugins. Answers, `registry.json` and logs have to be equal. Where they differ, the lists `DIFFERENT` say why. What they do not show is below.
-- `test/*_vectors.json` is what `paihuo.py` makes of hard inputs. After a change there, write them again: `python3 ts/test/vectors.py > ts/test/vectors.json`, and the same for `a2a_vectors`, `a2a_server_vectors`, `acp_vectors`, `cli_vectors`, `core_vectors`, `http_vectors` and `plugin_vectors`.
+- `test/side.test.ts` sends about 1,700 requests to `paihuo.py` and to this version. `test/side-cli.test.ts`, `test/side-acp.test.ts`, `test/side-a2a.test.ts` and `test/side-plugins.test.ts` give both the same tasks for stand-ins of agents: quick, slow, silent, loud, failing and deaf ones, `test/side-batches.test.ts` several of them in one call, `test/side-island.test.ts` tasks for a stand-in of Vibe Island, and `test/side-a2a-server.test.ts` as an A2A client does it. There each version is the agent of the other one, too. `test/check.test.ts` lets both check the same plugins. Answers, `registry.json` and logs have to be equal. Where they differ, the lists `DIFFERENT` say why. What they do not show is below.
+- `test/*_vectors.json` is what `paihuo.py` makes of hard inputs. After a change there, write them again: `python3 ts/test/vectors.py > ts/test/vectors.json`, and the same for `a2a_vectors`, `a2a_server_vectors`, `acp_vectors`, `cli_vectors`, `core_vectors`, `http_vectors`, `island_vectors` and `plugin_vectors`.
 - With `PAIHUO_TEST_SERVER`, the tests of `ServerCase` start that server instead of `paihuo.py`; the others still try `paihuo.py`. A test that reaches into the module of `paihuo.py` is skipped and says why ([tests/outside.py](../tests/outside.py)). `tests/test_ts.py` has a list of those that pass; it runs only a few of what `ts/test` compares with `paihuo.py` anyway.
 - `test/pack.test.ts` and `test/pack-bundle.test.ts` try the packages that are described below. The second one needs esbuild, and is skipped where nobody has installed it.
 - `npm run check` checks the types, after an `npm install`.
@@ -181,6 +185,10 @@ What is missing: the switch for everybody in `install.sh`, updates, a command `p
 - The line that says that an A2A agent may still be working is in the log also if that is full.
 - If the disk is full when the task of an A2A client ends, the client is told how it has ended, and that is written later. For `paihuo.py` the task is at work until there is room.
 - A `token_file` has to be a file, not a pipe, and its first line has at most 65,536 bytes.
+- The command of Vibe Island always runs in the folder of paihuo and gets no input. With `paihuo.py` it has the folder and the input with which paihuo was started. For the service that is the same.
+- If that command ends while something that it has started still holds its output open, the answer is there a second later. `paihuo.py` waits for the end of all until the time limit, and then says `timeout`.
+- Of an answer of Vibe Island only the first 16 MB are read. A list that is longer counts as broken.
+- When paihuo ends, a command of Vibe Island has three seconds to finish: it may just be handing over a task. Then it is ended, but not what it has started, and whoever waits for it gets `503`. With `paihuo.py` it goes on, and whoever waits for it is cut off at once.
 - Only a command line with `--check-plugin` in it is read as `paihuo.py` reads it. Of all others the only word is the folder of paihuo, and anything else that begins with `-`, `--help` too, is refused with `2`. `--version` says which version this is, with its Node and the platform, and starts nothing. `--instead-of <folder>/paihuo.py` is how the command `paihuo` names the folder: it finds the process by that path, and so does an old version of it.
 - The command `paihuo` does not pass on a `NODE_OPTIONS` of your terminal to this server, so agents do not get it either. One that you add to the service file counts.
 - Of `~name/...`, in a config or as a `folder`, only the user's own name is known.
@@ -203,12 +211,13 @@ What is missing: the switch for everybody in `install.sh`, updates, a command `p
 
 ### 现在能做什么
 
-打开一个 paihuo 目录，把任务派给 `acp:`、`cli:`、`a2a:` 目标和插件，用词和 `paihuo.py` 一样：
+打开一个 paihuo 目录，把任务派给 `acp:`、`cli:`、`a2a:` 目标、插件和 Vibe Island，用词和 `paihuo.py` 一样：
 
 - `POST /start`、`/send`、`/stop`，用于 `cli-targets.json` 里的命令，主 README「CLI 配置」一节写的都支持：接着说、`extract`、`error`、`timeout`，以及 `folder` 和 `PAIHUO_FOLDERS` 的规则。最多同时运行四个
 - `acp-targets.json` 里的 agent 也一样，它们在两轮之间不退出：支持 `permission`、`timeout`；agent 退出以后，只要它自己能重新打开对话，就还能接着说。最多同时开四个会话，空闲 15 分钟会结束。别人需要位置时会更早结束，但只限于能重新打开的、上一轮失败的、属于一批任务的，或者由 A2A 客户端派来的会话
 - 插件也一样，[docs/plugins.md](../docs/plugins.md) 里写的都支持：清单和 `plugins.json` 以及所有检查、`accepts`、`multi_turn`、`concurrent`、`env`，还有插件交回的文件。插件和 `acp:` 目标合用那四个位置
 - `a2a-targets.json` 里的 agent 也一样，主 README「A2A 目标」一节写的都支持：两个协议版本、token、对方提问后再回答、重启以后接着说。最多同时运行四轮。空闲的会话不占位置，只有 `/stop` 和 `/archive` 会结束它
+- Vibe Island 也一样，通过它的命令 `~/.vibe-island/bin/island`：它的目标和会话会出现在所有列表、等待和批量任务里，`/usage`、`/earlier`、`/find`、`/tasks`、`/inbox`、`/resume` 和 `/restart` 也都能用。没装、没打开或者出错时，回答里会写明，其他目标照常工作
 - 接 A2A 客户端派来的任务：这台机器上的每个 `acp:` 和 `cli:` 目标都有自己的地址 `/a2a/<target>/`，主 README「A2A 入口」一节写的都支持：Agent Card、两个协议版本、接着说、列出任务和取消任务
 - `node ts/src/main.ts --check-plugin <目录> [--target <目标>] [--prompt <文本>]`，说的和 `paihuo.py --check-plugin` 一样。它看的 `plugins/` 和 token 变量，是运行它时所在目录里的
 - 一次派多个任务：`POST /start` 带 `tasks`、`max_concurrent`、`task_timeout` 和 `wait`，规则见 [SPEC.md](../SPEC.md)。没有空位的任务会排队等
@@ -225,9 +234,10 @@ What is missing: the switch for everybody in `install.sh`, updates, a command `p
 
 ### 还不能做什么
 
-- 其他机器和 Vibe Island 还不能接任务：`/start`、`/send`、`/stop` 回答 `501`。一次派多个任务时，只有这种任务失败，写的是同一句话。在各个列表里，它们都算作没有配置。
-- 没有 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop`：它们会改成插件。在那之前，派给它们的任务回答 `400`。
-- 没有自己的命令行，用的是 Python 版的命令。
+- 其他机器还不能接任务：`/start` 回答 `501`。一次派多个任务时，只有这种任务失败，写的是同一句话。在各个列表里，它们都算作没有配置。
+- 没有 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop`：它们会改成插件。在那之前，派给它们的任务回答 `400`，给它们的旧会话发消息或者叫停则回答 `501`。
+- 对 Vibe Island 的会话，`POST /transcript` 回答 `501`。
+- 没有自己的命令行。Python 版的命令可以配合它用：`run`、`wait`、`show`、`send`、`cancel`、`sessions`、`targets` 和 `status`。
 - 用 `nohup` 启动，终端关掉时它还是会退出。
 - 不支持 Windows，会直接拒绝启动。
 
@@ -247,7 +257,7 @@ curl -H "Authorization: Bearer $KEY" -d '{"target": "cli:claude", "native_id": "
 
 - `full`：用户和助手说的每一条都在，一字不缺
 - `partial`：缺了一些，`reason` 里写着缺什么
-- `latest-turn`：只有 paihuo 自己手里的，也就是最近一轮的日志。除了 Claude Code 和 Codex，其他目标目前都是这样
+- `latest-turn`：只有 paihuo 自己手里的，也就是最近一轮的日志。除了 Claude Code、Codex 和 Vibe Island，其他目标目前都是这样
 
 文件在 `handoffs/` 里，格式见 [SPEC.md](../SPEC.md) 第 2.5 节。里面大部分是工具读到的内容，所以先看大小；只要说过的话，就这样取：
 
@@ -301,10 +311,12 @@ cd ts && node --test 'test/*.test.ts'   # 大约一分钟；需要 python3 和�
 python3 -m unittest tests.test_ts       # 在仓库根目录跑，和 CI 一样，还会检查对照数据，并用 Python 版的测试来测这个版本
 # 只跑其中一个：
 PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
+# 里面有假 Vibe Island 的测试：
+PAIHUO_TEST_SERVER="node --import ts/test/ps-preload.ts ts/src/main.ts" python3 -m unittest tests.test_show -v
 ```
 
-- `test/side.test.ts` 把大约 1700 个请求同时发给 `paihuo.py` 和这个版本；`test/side-cli.test.ts`、`test/side-acp.test.ts`、`test/side-a2a.test.ts` 和 `test/side-plugins.test.ts` 让两边把同样的任务派给各种假 agent：快的、慢的、不出声的、话特别多的、失败的、叫不停的；`test/side-batches.test.ts` 则一次派好几个；`test/side-a2a-server.test.ts` 像 A2A 客户端那样派任务，还让两个版本互相当对方的 agent；`test/check.test.ts` 让两边检查同样的插件。回答、`registry.json` 和日志都必须一样。不一样的地方，原因写在各自的 `DIFFERENT` 里；它们测不到的写在下面。
-- `test/*_vectors.json` 是 `paihuo.py` 对各种难处理的输入给出的结果。改了 `paihuo.py` 之后要重新生成：`python3 ts/test/vectors.py > ts/test/vectors.json`，`a2a_vectors`、`a2a_server_vectors`、`acp_vectors`、`cli_vectors`、`core_vectors`、`http_vectors` 和 `plugin_vectors` 也一样。
+- `test/side.test.ts` 把大约 1700 个请求同时发给 `paihuo.py` 和这个版本；`test/side-cli.test.ts`、`test/side-acp.test.ts`、`test/side-a2a.test.ts` 和 `test/side-plugins.test.ts` 让两边把同样的任务派给各种假 agent：快的、慢的、不出声的、话特别多的、失败的、叫不停的；`test/side-batches.test.ts` 则一次派好几个；`test/side-island.test.ts` 把任务派给一个假的 Vibe Island；`test/side-a2a-server.test.ts` 像 A2A 客户端那样派任务，还让两个版本互相当对方的 agent；`test/check.test.ts` 让两边检查同样的插件。回答、`registry.json` 和日志都必须一样。不一样的地方，原因写在各自的 `DIFFERENT` 里；它们测不到的写在下面。
+- `test/*_vectors.json` 是 `paihuo.py` 对各种难处理的输入给出的结果。改了 `paihuo.py` 之后要重新生成：`python3 ts/test/vectors.py > ts/test/vectors.json`，`a2a_vectors`、`a2a_server_vectors`、`acp_vectors`、`cli_vectors`、`core_vectors`、`http_vectors`、`island_vectors` 和 `plugin_vectors` 也一样。
 - 设了 `PAIHUO_TEST_SERVER`，基于 `ServerCase` 的测试就会启动那个服务，而不是 `paihuo.py`；其他测试测的仍然是 `paihuo.py`。要用到 `paihuo.py` 模块内部的测试会跳过，并说明原因（见 [tests/outside.py](../tests/outside.py)）。`tests/test_ts.py` 里列了一批能通过的；`ts/test` 本来就在和 `paihuo.py` 对照的内容，那里只留了几个。
 - `test/pack.test.ts` 和 `test/pack-bundle.test.ts` 测的是下面说的安装包。后一个需要 esbuild，没装就跳过。
 - `npm run check` 检查类型，要先运行 `npm install`。
@@ -374,6 +386,10 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 - 日志已经写满时，最后那行「对方可能还在运行」照样会写进去。
 - A2A 客户端的任务结束时如果磁盘满了，客户端照样得知结果，记录稍后再写。在 `paihuo.py` 里，这个任务在腾出空间之前一直显示还在运行。
 - `token_file` 必须是普通文件，不能是管道；第一行最多 65,536 字节。
+- Vibe Island 的命令总是在 paihuo 的目录里运行，没有输入。用 `paihuo.py` 时，它的目录和输入就是启动 paihuo 时的那些；作为服务运行时，两者没有区别。
+- 这个命令结束了，而它启动的东西还占着它的输出时，回答一秒后就到。`paihuo.py` 会一直等到时限，等不到全部结束就说 `timeout`。
+- Vibe Island 的一个回答只读前 16 MB。更长的列表当作坏的处理。
+- paihuo 退出时，Vibe Island 的命令还有三秒可以做完，因为它可能正在交出一个任务。之后这个命令会被结束，它启动的东西不动，还在等它的客户端收到 `503`。`paihuo.py` 会让命令继续跑，但马上断开客户端。
 - 只有带 `--check-plugin` 的命令行才按 `paihuo.py` 的方式解读。其他情况下只能写一个词，就是 paihuo 的目录；其他以 `-` 开头的一律拒绝，退出码 `2`，`--help` 也是。`--version` 说出版本、Node 的版本和平台，什么都不启动。`--instead-of <目录>/paihuo.py` 是 `paihuo` 命令用来指定目录的写法：它靠这个路径找到进程，旧版本的命令也是。
 - `paihuo` 命令不会把你终端里的 `NODE_OPTIONS` 传给这个服务，所以 agent 也拿不到。写进服务文件的仍然有效。
 - 配置里或者 `folder` 写的 `~名字/...`，只认当前用户自己的名字。

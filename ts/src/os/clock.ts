@@ -43,6 +43,26 @@ export async function within<T>(clock: Clock, ms: number, promise: Promise<T>): 
   }
 }
 
+/** The same as soon as one of these signals ends it. */
+export async function unlessEnded<T>(ends: readonly AbortSignal[], promise: Promise<T>): Promise<T | undefined> {
+  const { promise: ended, resolve } = Promise.withResolvers<undefined>();
+  const end = (): void => resolve(undefined);
+  for (const signal of ends) signal.addEventListener("abort", end);
+  if (ends.some(({ aborted }) => aborted)) end();
+  try {
+    return await Promise.race([promise, ended]);
+  } finally {
+    for (const signal of ends) signal.removeEventListener("abort", end);
+  }
+}
+
+/** Sleeps, but not past the end of one of these. */
+export async function pause(clock: Clock, ms: number, ends: readonly AbortSignal[]): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const callOff = clock.after(ms, resolve);
+  await unlessEnded(ends, promise).finally(callOff);
+}
+
 /**
  * Ends any number of waits at once. Not every version of Node lets that be: some take more than ten
  * who listen to one signal for a mistake, and say so on stderr.

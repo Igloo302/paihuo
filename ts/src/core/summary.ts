@@ -10,6 +10,11 @@ const NOTE_MAX = 200;
 /** In the order in which they are told. Only tasks of a batch can be `timed_out`. */
 const STATUSES = ["ok", "failed", "timed_out", "running", "queued"] as const;
 
+/** What a session does whose turn is over. */
+const OVER: readonly (JsonValue | undefined)[] = ["waiting_for_input", "done", "failed"];
+/** Only in the row of a session. A wait for this one alone is refused. */
+export const MISSING = "missing";
+
 type Status = (typeof STATUSES)[number];
 export type Counts = { readonly [name in "total" | Status]: number };
 /** What a wait tells of one session. A field that is undefined is not there. */
@@ -18,6 +23,10 @@ export type WaitRow = { readonly [name: string]: JsonValue | undefined };
 /** What `str(value or "")` is in Python. A field that should be a text may be anything in an odd entry. */
 function textOf(value: JsonValue | undefined): string {
   return isTruthy(value) ? pythonStr(value ?? null) : "";
+}
+
+export function isTurnOver(activity: JsonValue | undefined): boolean {
+  return OVER.includes(activity);
 }
 
 /** The conclusion of a session for its row. */

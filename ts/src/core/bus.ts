@@ -5,9 +5,9 @@ import type { Entry } from "./frozen.ts";
 
 /**
  * What has happened. "undo": a change could not be saved, and its caller has been told that it did
- * not take place.
+ * not take place. "elsewhere": a session has begun of which nothing runs here.
  */
-export type Why = "begin" | "progress" | "waiting" | "end" | "stop" | "expire" | "archive" | "remove" | "undo";
+export type Why = "begin" | "elsewhere" | "progress" | "waiting" | "end" | "stop" | "expire" | "archive" | "remove" | "undo";
 
 export interface Change {
   readonly sid: string;
