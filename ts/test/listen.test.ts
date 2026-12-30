@@ -674,6 +674,25 @@ describe("the end", () => {
     await server.end(); // Once more does nothing.
   });
 
+  test("comes after an answer that is still on its way", async (t) => {
+    const text = `"${"x".repeat(20_000_000)}"`; // More than the system takes at once.
+    const server = await serve(t, async () => ({ status: 200, headers: {}, text }), { endMs: 20_000 });
+    const socket = open(t, server.port);
+    let size = 0;
+    const isOver = new Promise((resolve) => socket.on("close", resolve));
+    const hasBegun = new Promise<void>((resolve) => socket.on("data", (piece: Buffer) => {
+      size += piece.length;
+      if (size === piece.length) resolve(void socket.pause());
+    }));
+    socket.on("end", () => socket.end()).write(`GET / ${HEAD}\r\n`);
+    await hasBegun;
+    const end = server.end();
+    await until("nobody new gets in", () => server.ask(`GET / ${HEAD}\r\n`).then(() => false, () => true));
+    socket.resume();
+    await Promise.all([isOver, end]);
+    assert.ok(size > text.length, `${size} of ${text.length}`); // With its head.
+  });
+
   test("does not wait for a client that has its answer", async (t) => {
     const server = await serve(t, async () => refuse(401, "unauthorized"), { dropMs: 20_000, endMs: 20_000 });
     const socket = open(t, server.port);
