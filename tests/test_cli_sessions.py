@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 
 from tests import test_restart  # Not its class: that would run here too.
-from tests.harness import ROOT, A2aCase, ServerCase, is_running
+from tests.harness import LEAN, ROOT, A2aCase, ServerCase, is_running
 
 STUB = os.path.join(ROOT, "tests", "stub_cli_memory.py")
 STAYS = "the conversation stays: send continues it"
@@ -22,7 +22,7 @@ RUNS_ON = "the command still runs since before paihuo restarted; it cannot be st
 
 def memory_targets(state):
     """One whose id paihuo makes, and one that says its id itself."""
-    args = [STUB, state, "--rights", "read", "{session}", "{prompt}"]
+    args = [LEAN, STUB, state, "--rights", "read", "{session}", "{prompt}"]
     base = {"cmd": sys.executable, "args": args, "resume": ["--resume", "{id}"]}
     base.update(extract="json-field:item.text", error="json-field:error.message")
     return [
