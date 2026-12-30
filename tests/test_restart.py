@@ -137,9 +137,10 @@ class RestartTest(unittest.TestCase):
 
     @staticmethod
     def children(pid):
-        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
-        pairs = [row.split() for row in rows.splitlines()]
-        return [int(child) for child, parent in pairs if int(parent) == pid]
+        """The agents: on Linux the TypeScript version also has the program flock there for a moment."""
+        rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True)
+        found = [row.split(None, 2) for row in rows.splitlines()]
+        return [int(child) for child, parent, *command in found if int(parent) == pid and "stub_" in str(command)]
 
     def test_a_signal_ends_the_agents_and_paihuo_exits_cleanly(self):
         for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):

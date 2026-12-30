@@ -95,6 +95,10 @@ OUTSIDE = {
         a_timeout_keeps_the_exit_code_of_the_process the_time_and_the_exit_code_of_a_command the_time_so_far_while_it_runs""",
     "test_details.EveryTargetTest": """
         show_keeps_the_numbers_out_of_the_content""",
+    "test_dispatch_matrix.MatrixTest": """
+        a_loop_ends_when_no_place_is_left_and_leaves_none_taken acp_gives_to_cli cli_gives_to_plugin http_to_acp
+        http_to_cli http_to_plugin many_at_once_do_not_mix_up_their_answers mcp_to_acp mcp_to_cli mcp_to_plugin
+        plugin_gives_to_acp trouble_with_one_harms_no_other""",
     "test_fanout.FanoutTest": """
         async_batch_and_wait_via_http_and_mcp backpressure_and_acp_batch_yield batch_start_failure_and_timeout_isolation
         legacy_run_unchanged_and_summary_opt_in multi_sid_wait_window_timeout_returns_completed_results""",
