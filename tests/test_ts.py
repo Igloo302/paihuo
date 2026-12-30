@@ -1,7 +1,9 @@
 """The TypeScript version in ts/: its own tests, and that it does not drift away from paihuo.py."""
 
 import concurrent.futures
+import contextlib
 import glob
+import io
 import os
 import re
 import shlex
@@ -179,8 +181,13 @@ def find_node(oldest=OLD_PYTHON):
     return None, "needs Node 22.18 or newer; found: " + found
 
 
+def skipped_in(said):
+    """The lines about skipped tests, with the reasons. Some versions of Node write TAP, the others their own form."""
+    return [line.strip() for line in re.findall(r"^ *(?:ok \d+ - .* # SKIP|\ufe63 .* # ).*$", said, re.M)]
+
+
 def run_file(node, path, env):
-    """None if all tests of a file pass, else what they have said."""
+    """None if all tests of a file pass, else what they have said. CI hears which ones were skipped."""
     # A test that hangs ends by itself first, and so it can still clean up.
     command = [node, "--test", "--test-timeout=%d" % (TEST_LIMIT * 1000), path]
     options = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
@@ -192,9 +199,12 @@ def run_file(node, path, env):
             os.killpg(proc.pid, signal.SIGKILL)  # The tests are in a process of their own.
             said = proc.communicate()[0]
             late = "no end after %g seconds\n" % LIMIT
+    said = said.decode("utf-8", "replace")
     if proc.returncode == 0 and not late:
+        if os.environ.get("CI"):
+            sys.stderr.write("".join("%s: %s\n" % (os.path.basename(path), line) for line in skipped_in(said)))
         return None
-    return late + said.decode("utf-8", "replace")
+    return late + said
 
 
 # Stands for a server: it writes down that it has started, and needs a moment before it listens.
@@ -358,6 +368,29 @@ class NodeTest(NodeCase):
         while is_running(int(pid.group(1))) and time.monotonic() < deadline:
             time.sleep(0.02)  # It is dead, but may not have been collected yet.
         self.assertFalse(is_running(int(pid.group(1))))
+
+    def test_ci_says_what_is_skipped(self):
+        """Else a file of which nothing runs there would look like one that passes."""
+        node, version = find_node()
+        if node is None:
+            self.skipTest(version)
+        folder = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-ts-node-"))
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "x.test.ts")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('import { describe, test } from "node:test";\ntest("good # 1", () => {});\n')
+            fh.write('describe("a group", { skip: "no tool" }, () => { test("x", () => {}); });\n')
+            fh.write('describe("half", () => { test("a part", { skip: "no disk" }, () => {}); });\n')
+        for ci in ("", "true"):
+            with mock.patch.dict(os.environ, CI=ci), contextlib.redirect_stderr(io.StringIO()) as told:
+                self.assertIsNone(run_file(node, path, dict(os.environ)))
+            lines = told.getvalue().splitlines()
+            self.assertEqual(len(lines), 2 if ci else 0, lines)
+            for line, words in zip(lines, (("a group", "no tool"), ("a part", "no disk"))):
+                self.assertTrue(line.startswith("x.test.ts: ") and all(word in line for word in words), line)
+        # Node 22 writes TAP if its output is no terminal.
+        tap = "ok 1 - good \\# 1\n    ok 1 - a part # SKIP no disk\nok 2 - half\nok 3 - later # TODO x\n# skipped 1\n"
+        self.assertEqual(skipped_in(tap), ["ok 1 - a part # SKIP no disk"])
 
     def test_which_versions_can_run_them(self):
         for version in ((22, 18, 0), (22, 99, 1), (23, 6, 0), (24, 0, 0), (100, 0, 0)):

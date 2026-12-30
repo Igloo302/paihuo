@@ -192,12 +192,13 @@ export interface Start {
   readonly args?: readonly string[];
   /** paihuo.py in the place of the new version. It looks for its files next to itself. */
   readonly old?: boolean;
+  /** What starts the new version, if it is not src/main.ts. */
+  readonly command?: readonly string[];
 }
 
 /** Starts paihuo in a process of its own, for a user who has nothing. The test ends it. */
-export function run(t: TestContext, { folder, env = {}, args = [], old = false }: Start): Program {
+export function run(t: TestContext, { folder, env = {}, args = [], old = false, command = [process.execPath, MAIN] }: Start): Program {
   if (old) copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
-  const command = old ? [PYTHON, join(folder, "paihuo.py")] : [process.execPath, MAIN];
   // Nothing of the user's own paihuo. The bridges would look for apps and browsers, and some
   // versions of Node say on stderr that they can run TypeScript.
   const none = { HOME: "/nonexistent/home", PAIHUO_EXPERIMENTAL: "0", NODE_NO_WARNINGS: "1" };
@@ -205,7 +206,7 @@ export function run(t: TestContext, { folder, env = {}, args = [], old = false }
   const cache = old ? undefined : process.env["NODE_COMPILE_CACHE"];
   const quick = cache === undefined ? {} : { NODE_COMPILE_CACHE: cache };
   const all = { PATH: process.env["PATH"] ?? "", ...none, ...quick, ...env };
-  const [name = "", ...words] = [...command, ...args];
+  const [name = "", ...words] = [...(old ? [PYTHON, join(folder, "paihuo.py")] : command), ...args];
   const child = spawn(name, words, { cwd: folder, env: all, stdio: ["ignore", "pipe", "pipe"] });
   let [said, complaints] = ["", ""];
   for (const stream of [child.stdout, child.stderr]) {
