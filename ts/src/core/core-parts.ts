@@ -7,8 +7,13 @@ import { systemClock } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import { Agents } from "../os/process.ts";
 import { Queue } from "../os/queue.ts";
+import { A2a } from "./a2a.ts";
+import type { A2aTurn } from "./a2a-turn.ts";
+import { Acp } from "./acp.ts";
 import type { AcpSession } from "./acp-session.ts";
 import { Batches } from "./batches.ts";
+import { Cli } from "./cli.ts";
+import { ClientTasks } from "./client-tasks.ts";
 import type { Programs } from "./conversations.ts";
 import { Folders } from "./folders.ts";
 import { Handoffs } from "./handoffs.ts";
@@ -16,8 +21,9 @@ import { Island } from "./island.ts";
 import { Logs } from "./logs.ts";
 import { Places } from "./places.ts";
 import { Plugins } from "./plugins.ts";
+import type { OwnKey } from "./remote.ts";
 import { sayOnStderr } from "./store.ts";
-import type { StoreParts } from "./store.ts";
+import type { Store, StoreParts } from "./store.ts";
 import { Targets } from "./targets.ts";
 import { Transcripts } from "./transcript.ts";
 import { Turns } from "./turns.ts";
@@ -26,6 +32,8 @@ import { Turns } from "./turns.ts";
 const COMMANDS_MAX = 4;
 /** So many sessions with agents that stay between their turns, of acp: targets and plugins together. */
 const SESSIONS_MAX = 4;
+/** So many turns with a2a: targets. A session without one needs no place. */
+const REMOTES_MAX = 4;
 
 export interface CoreParts extends StoreParts {
   /** With registry.json, logs/ and the config files. Its lock has to be ours already. */
@@ -40,10 +48,16 @@ export interface CoreParts extends StoreParts {
   readonly folders?: readonly string[] | null;
   /** The variables of paihuo, which the agents get too; by default none. */
   readonly environment?: Readonly<Record<string, string | undefined>>;
+  /** What must never be sent to another machine as a token; by default there is none. */
+  readonly ownKey?: OwnKey;
 }
 
 /** All that does not need the sessions, which have to be read first. */
 export interface Tools {
+  /** Of paihuo and of the user. */
+  readonly folder: string;
+  readonly home: string;
+  readonly ownKey: OwnKey | null;
   readonly clock: Clock;
   readonly say: (line: string) => void;
   /** The variables that agents get, but for the tokens of others. */
@@ -60,22 +74,41 @@ export interface Tools {
   readonly turns: Turns;
   /** The sessions whose agent stays between their turns. */
   readonly places: Places<AcpSession>;
+  /** The turns with a2a: targets. */
+  readonly remotes: Places<A2aTurn>;
   readonly batches: Batches;
   /** One request after the other for each session. */
   readonly queue: Queue;
 }
 
 export function toolsFor(parts: CoreParts): Tools {
-  const { folder, home = homedir(), environment = {}, folders: roots = null } = parts;
+  const { folder, home = homedir(), environment = {}, folders: roots = null, ownKey = null } = parts;
   const { clock = systemClock, say = sayOnStderr } = parts;
   const [logs, targets, plugins, handoffs] = [new Logs(folder), new Targets(folder, home, say), new Plugins(folder, home, say), new Handoffs(folder)];
   const { programs = { claude: join(home, ".claude"), codex: join(home, ".codex") } } = parts;
   return {
-    ...{ clock, say, environment, logs, targets, plugins, handoffs },
+    ...{ folder, home, ownKey, clock, say, environment, logs, targets, plugins, handoffs },
     transcripts: new Transcripts({ logs, targets, plugins, handoffs, programs, clock }),
     folders: new Folders({ base: folder, home, roots, environment }),
     island: new Island(home),
     ...{ agents: new Agents(clock), batches: new Batches(), queue: new Queue(), turns: new Turns("cli", COMMANDS_MAX, clock) },
     places: new Places({ kind: "acp", most: SESSIONS_MAX, clock, say }),
+    remotes: new Places({ kind: "a2a", most: REMOTES_MAX, clock, say }),
   };
+}
+
+/** What there is as soon as the sessions are settled. */
+export interface Opened {
+  readonly store: Store;
+  readonly acp: Acp;
+  readonly cli: Cli;
+  readonly a2a: A2a;
+  readonly clientTasks: ClientTasks;
+}
+
+/** `ending` is aborted when paihuo ends. */
+export function openedFor(tools: Tools, store: Store, ending: AbortSignal): Opened {
+  const parts = { ...tools, store, ending };
+  const agents = { store, acp: new Acp(parts), cli: new Cli(parts), a2a: new A2a(parts) };
+  return { ...agents, clientTasks: new ClientTasks({ ...parts, ...agents }) };
 }

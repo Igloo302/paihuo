@@ -6,14 +6,20 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { systemClock, within } from "../src/os/clock.ts";
+import { writeSpeakers } from "./acp-help.ts";
+import type { Speakers } from "./acp-help.ts";
 import { shell, talker } from "./cli-help.ts";
 import type { Target } from "./cli-help.ts";
 import { PYTHON, folder, until } from "./help.ts";
 import { ROOT, served } from "./http-help.ts";
 import type { Server } from "./http-help.ts";
 
-/** It has an end of its own, because a test run may be killed. */
-const GOES_ON = "n=0; while [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done";
+/**
+ * It has an end of its own, because a test run may be killed. Some shells forget a SIGINT that comes
+ * in the moment in which a sleep is over, and one that comes just before it counts only afterwards.
+ * So its steps are longer than the time limits of these tests, and shorter than the time after SIGINT.
+ */
+const GOES_ON = "n=0; while [ $n -lt 35 ]; do sleep 1.7; n=$((n+1)); done";
 const HANGS = `echo up; ${GOES_ON}`;
 const memory = (more: object): Target => {
   const args = ["-S", join(ROOT, "tests/stub_cli_memory.py"), "./memory", "--rights", "read", "{session}", "{prompt}"];
@@ -37,6 +43,7 @@ const TARGETS: readonly Target[] = [
   shell("names", "env | sed 's/=.*//' | grep -E '^(HOME|LANG|LC_.*|PAIHUO_.*|PATH|PWD|TEST_KEPT)$' | sort | tr '\\n' ' '"),
   shell("leaves", '(sleep 0.3; echo "RESULT: from the child"; sleep 3) & echo "over"'),
   shell("hangs", HANGS),
+  shell("quiet", GOES_ON),
   shell("stubborn", `trap '' INT TERM; ${HANGS}`),
   shell("brief", HANGS, { timeout: 1 }),
   shell("field", "echo '{\"usage\": 1}'", { extract: "json-field:out.text" }),
@@ -50,7 +57,7 @@ const TARGETS: readonly Target[] = [
   { name: "bad", cmd: "x", args: ["{session}"], extract: "last-line", resume: ["x"] },
 ];
 
-const python = (stub: string, ...args: string[]) => ({ cmd: PYTHON, args: ["-S", join(ROOT, `tests/${stub}.py`), ...args], permission: "work" });
+export const python = (stub: string, ...args: string[]) => ({ cmd: PYTHON, args: ["-S", join(ROOT, `tests/${stub}.py`), ...args], permission: "work" });
 const AGENTS = (
   "ok long wide emoji lone first-only slow-second tool-between message-ids same-message update-inside-text quiet-tool refusal " +
   "permission big-permission v2 auth rpc-error wrapped-error result-then-error bad-text-error crash-in-turn exit-on-cancel exit-after " +
@@ -105,15 +112,22 @@ function scripts(place: string): object[] {
   });
 }
 
+/** What no answer, no log and no agent of this machine may have. */
+export const TOKEN = "tok-5c1d0f";
 const ID = /[0-9a-f]{8}-[0-9a-f-]{27}|run-[0-9a-f]{12}/;
 
-/** The answers and files without what cannot be the same: ids, times, the folder of a server. */
+/** The answers and files without what cannot be the same: ids, times, the folder of a server, and what else has another name there. */
 class Plain {
-  readonly #place: string;
+  readonly #others: (readonly [string, string])[];
   readonly #names = new Map<string, string>();
 
   constructor(place: string) {
-    this.#place = place;
+    this.#others = [[place, "$BASE"]];
+  }
+
+  /** From now on `text` is called `name`. */
+  call(text: string, name: string): void {
+    this.#others.push([text, name]);
   }
 
   /** The name of a file. That of a session that nobody has been told of is only "unknown". */
@@ -123,7 +137,7 @@ class Plain {
   }
 
   of(text: string): string {
-    const named = text.replaceAll(this.#place, "$BASE").replace(new RegExp(ID, "g"), (id) => {
+    const named = this.#others.reduce((all, [one, name]) => all.replaceAll(one, name), text).replace(new RegExp(ID, "g"), (id) => {
       const known = this.#names.get(id) ?? `#${this.#names.size + 1}`;
       this.#names.set(id, known);
       return known;
@@ -185,11 +199,31 @@ export class Pair {
     }
   }
 
+  /** Gives both these agents for acp: targets, and `more` rows, in the place of the usual ones: a script of the shell starts much faster. */
+  speak(speakers: Speakers, more: readonly object[] = []): void {
+    for (const place of this.#places) writeSpeakers(place, speakers, more);
+  }
+
+  /** Writes a config file in both folders, for the first and for the second one. */
+  write(name: string, ...rows: readonly [unknown, unknown]): void {
+    for (const [n, place] of this.#places.entries()) writeFileSync(join(place, name), JSON.stringify(rows[n]));
+  }
+
+  /** What has another name in each folder is called the same in all that is compared. Both have to run. */
+  call(name: string, ...texts: readonly [string, string]): void {
+    for (const [n, { plain }] of this.#sides.entries()) plain.call(texts[n] ?? "", name);
+  }
+
+  /** The words of one side, as they are compared. */
+  plain(n: 0 | 1, text: string): string {
+    return this.#sides[n]?.plain.of(text) ?? text;
+  }
+
   /** Starts paihuo.py in the first folder and the new version in the second one, or the other way round. */
   async begin(turned = false): Promise<void> {
     const old = this.#sides.splice(0);
     for (const [n, place] of this.#places.entries()) {
-      const env = { PAIHUO_FOLDERS: this.project, TEST_KEPT: "yes" };
+      const env = { PAIHUO_FOLDERS: this.project, TEST_KEPT: "yes", FAR_TOKEN: TOKEN };
       const server = await served(this.#t, { folder: place, old: (n === 0) !== turned, env });
       this.#sides.push({ server, place, plain: old[n]?.plain ?? new Plain(place), sids: old[n]?.sids ?? new Map() });
     }
@@ -202,7 +236,8 @@ export class Pair {
 
   /**
    * Asks both the same and compares the answers. Returns the status. In a question, "$name" stands
-   * for the sid that an answer with this name had, and "$name-t1" for that of a task in a batch.
+   * for the sid that an answer with this name had, and "$name-t1" for that of a task in a batch. Over
+   * A2A it is the id of the task.
    */
   async ask(method: "GET" | "POST", target: string, body: string | object = "", name = ""): Promise<number> {
     const text = typeof body === "string" ? body : JSON.stringify(body);
@@ -211,10 +246,11 @@ export class Pair {
     const answers = await Promise.all(this.#sides.map(async ({ server, sids, plain }) => {
       const put = (words: string): string => words.replace(/\$([a-z][a-z0-9-]*)/g, (all, key: string) => sids.get(key) ?? all);
       const answer = await server.ask(method, put(target), put(text));
-      const { sid, sessions = [] } = JSON.parse(answer.body) as { sid?: string; sessions?: { id?: string; sid: string | null }[] };
-      if (name !== "" && sid !== undefined) sids.set(name, sid);
+      const { sid, sessions = [], result } = JSON.parse(answer.body) as { sid?: string; sessions?: { id?: string; sid: string | null }[]; result?: { id?: string; task?: { id: string } } };
+      const id = sid ?? result?.task?.id ?? result?.id;
+      if (name !== "" && id !== undefined) sids.set(name, id);
       for (const row of name === "" ? [] : sessions) sids.set(`${name}-${row.id ?? ""}`, row.sid ?? "none");
-      return { status: answer.status, body: isKnown ? answer.body : plain.of(answer.body) };
+      return { status: answer.status, body: isKnown ? answer.body : plain.of(answer.body.trimStart()) }; // A slow answer over A2A begins with spaces, the more the slower.
     }));
     const [python, here] = answers;
     if (isKnown) {
@@ -222,6 +258,17 @@ export class Pair {
       assert.notDeepEqual(here, python, question);
     } else assert.deepEqual(here, python, `${question}\n${this.#sides.map(({ server }) => server.said().slice(-500)).join("\n---\n")}`);
     return here?.status ?? 0;
+  }
+
+  /** The answers of both, for a question that is asked until something is so. */
+  async bodies(method: "GET" | "POST", target: string, body = ""): Promise<string[]> {
+    return Promise.all(this.#sides.map(async ({ server }) => (await server.ask(method, target, body)).body));
+  }
+
+  /** Where one of them listens, and the file with its key. */
+  address(n: 0 | 1): { readonly url: string; readonly keyFile: string } {
+    const { server, place } = this.#sides[n] ?? assert.fail("it does not run");
+    return { url: `http://127.0.0.1:${server.port}`, keyFile: join(place, "api-key.txt") };
   }
 
   /** Starts a task on both; it has to begin. */

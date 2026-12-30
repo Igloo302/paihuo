@@ -1,6 +1,5 @@
 /** What goes in and out of a route, whatever carries it. */
 
-import { laterAnswer } from "../core/core.ts";
 import { JsonError, parsePythonJson, writeJson } from "../os/json.ts";
 import type { JsonValue, Writable } from "../os/json.ts";
 import { strictText } from "../os/text.ts";
@@ -15,6 +14,8 @@ export interface Request {
   readonly method: string;
   /** What it asks for, as it came. For its parts see splitTarget(). */
   readonly target: string;
+  /** Of this machine, at which it has come in. */
+  readonly port: number;
   /** Aborted as soon as nobody waits for the answer any more. */
   readonly gone: AbortSignal;
   /** The first header with this name. Null if there is none. */
@@ -22,7 +23,8 @@ export interface Request {
   /**
    * The whole body, to be asked for once; null if it is too large, or was announced so. Of one
    * that is cut off it is what has come, and nothing if it came in chunks: then there is no telling
-   * what is missing. An error if the client takes too long; let it through.
+   * what is missing. Ask for it before you wait for anything else: of one that has been cut off
+   * before that, there is nothing either. An error if the client takes too long; let it through.
    */
   body(): Promise<Buffer | null>;
 }
@@ -33,6 +35,12 @@ export interface Reply {
   readonly headers: Readonly<Record<string, string>>;
   /** JSON as text, or null for an answer without a body. */
   readonly text: string | null;
+  /**
+   * The text of an answer that may take its time; then `text` is null. If it is not there soon, the
+   * answer begins without it, with spaces: many clients give up if they read nothing for some
+   * seconds, and there may be white space before JSON.
+   */
+  readonly later?: Promise<string>;
 }
 
 export type Handler = (request: Request) => Promise<Reply>;
@@ -64,10 +72,4 @@ export function jsonIn(raw: Buffer): JsonValue | undefined {
     if (error instanceof JsonError) return undefined;
     throw error;
   }
-}
-
-/** Until the step comes that brings it. */
-export function notYet(what: string): Reply {
-  const { status, body } = laterAnswer(what);
-  return reply(status, body);
 }

@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
-import { endSessions } from "../src/core/acp.ts";
 import { archive } from "../src/core/archive.ts";
 import type { Answer } from "../src/core/answer.ts";
+import { endAllIn } from "../src/core/places.ts";
 import { rowsOf } from "../src/core/session.ts";
 import { HandClock } from "../src/os/clock.ts";
 import { replaceFile } from "../src/os/files.ts";
@@ -102,7 +102,7 @@ describe("a conversation goes on", () => {
     assert.deepEqual(place.calls().map(({ method }) => method), ["session/new", ...Array(4).fill("session/resume")]);
     const params = { cwd: join(place.folder, "workspace"), mcpServers: [], sessionId: "c-1" };
     assert.deepEqual(place.calls()[1]?.params, params);
-    await archive({ ...place.parts, cli: nobody, acp }, sid);
+    await archive({ ...place.parts, cli: nobody, a2a: nobody, acp }, sid);
     assert.deepEqual([await acp.send(sid, "x"), await acp.stop(sid)], [GONE, { status: 200, body: FINE }]);
   });
 
@@ -340,13 +340,13 @@ describe("while it is being opened", () => {
 
   test("an archive is its end", async (t) => {
     const { acp, sid, sent, parts, field } = await opening(t);
-    assert.equal((await archive({ ...parts, cli: nobody, acp }, sid)).status, 200);
+    assert.equal((await archive({ ...parts, cli: nobody, a2a: nobody, acp }, sid)).status, 200);
     assert.deepEqual([await sent, field(sid, "result"), field(sid, "archived")], [GONE, "1 turns", true]);
   });
 
   test("the end of paihuo is told, and changes nothing", async (t) => {
     const { sid, before, sent, parts, kept } = await opening(t);
-    await endSessions(parts.places, "paihuo stopped");
+    await endAllIn(parts.places, "paihuo stopped");
     assert.deepEqual([await sent, kept(sid)], [refused(503, "paihuo is stopping"), before]);
   });
 });
@@ -412,7 +412,7 @@ describe("after a crash of paihuo", () => {
       assert.deepEqual(await passing(clock, asked, 10), refused(409, RUNS_ON)); // Nobody may think that it has been stopped.
     }
     assert.ok(clock.now() - before >= limits.ACP_LEAVE_SEC * 1000 && clock.now() - before < 100_000);
-    const archived = passing(clock, archive({ ...place.parts, cli: nobody, acp: place.acp }, "acp-1"), 10);
+    const archived = passing(clock, archive({ ...place.parts, cli: nobody, a2a: nobody, acp: place.acp }, "acp-1"), 10);
     assert.deepEqual(await archived, { status: 200, body: { ...FINE, note: RUNS_ON } });
     // One that cannot go on anyway answers at once.
     assert.deepEqual([await place.acp.send("acp-2", "x"), await place.acp.stop("acp-2")], [GONE, { status: 200, body: FINE }]);

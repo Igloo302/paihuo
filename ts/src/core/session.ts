@@ -176,6 +176,6 @@ export function begunSeconds(entry: Entry): number | null {
 }
 
 /** `value or other` in Python. */
-function orElse(value: JsonValue | undefined, other: JsonValue): JsonValue {
+export function orElse(value: JsonValue | undefined, other: JsonValue): JsonValue {
   return isTruthy(value) ? (value ?? null) : other;
 }

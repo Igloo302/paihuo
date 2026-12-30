@@ -22,7 +22,7 @@ export { DROP_MAX } from "./exchange.ts";
 export type { Limits } from "./exchange.ts";
 
 export const HOST = "127.0.0.1";
-export const LIMITS: Limits = { silentMs: 30_000, requestMs: 300_000, dropMs: 2000, endMs: 2000, leftMs: 500 };
+export const LIMITS: Limits = { silentMs: 30_000, requestMs: 300_000, dropMs: 2000, endMs: 2000, leftMs: 500, aliveMs: 2000 };
 /** Of the first line and of that of each header, and of all of them together, in bytes. */
 const LINE_MAX = 65_536;
 const HEAD_MAX = 200_000;
@@ -120,7 +120,7 @@ class Front {
     if (!exchange.gone.aborted) {
       const line = `${exchange.method} ${exchange.target} HTTP/${request.httpVersion}`;
       this.#say(`${HOST} - "${line}" ${reply.status} -`);
-      exchange.answer(reply);
+      await exchange.answer(reply);
       await exchange.over;
     }
     this.#underWay.delete(request.socket);
@@ -129,7 +129,10 @@ class Front {
   /** An unexpected error is an answer too, and only stderr tells more of it. */
   async #ask(exchange: Exchange): Promise<Reply> {
     try {
-      return await this.#handler(exchange);
+      const reply = await this.#handler(exchange);
+      if (reply.later === undefined) return reply;
+      const text = await within(systemClock, this.#limits.aliveMs, reply.later);
+      return text === undefined ? reply : { status: reply.status, headers: reply.headers, text }; // It is like any other then.
     } catch (error) {
       if (error instanceof LateError) return refuse(...TOO_LATE);
       if (error !== exchange.gone.reason) this.#tell(error);

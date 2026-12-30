@@ -4,6 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
+import type { Exchange } from "../src/ingress/exchange.ts";
 import { DROP_MAX, LIMITS, listen } from "../src/ingress/listen.ts";
 import type { Limits, Listener } from "../src/ingress/listen.ts";
 import { BODY_MAX, refuse, reply } from "../src/ingress/reply.ts";
@@ -102,19 +103,25 @@ describe("an answer", () => {
   });
 
   test("comes to it also after a while, and nothing before it that is not in HTTP/1.1", async (t) => {
+    const { promise: isTime, resolve: answer } = Promise.withResolvers<void>();
     const server = await serve(t, async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await isTime;
       return reply(200, {});
     }, { leftMs: 50 });
-    const [now, old] = await Promise.all([
-      server.ask(`GET / ${HEAD}\r\n`, true),
-      server.ask("GET / HTTP/1.0\r\n\r\n", true),
-    ]);
-    // Every client of HTTP/1.1 has to skip the first ones. That is how paihuo sees that it is there.
-    assert.match(now.all, /^(?:HTTP\/1\.1 100 Continue\r\n\r\n){2}HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
-    assert.match(old.all, /^HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
     // Nobody is asked who has not closed anything.
-    assert.match((await server.ask(`GET / ${HEAD}\r\n`)).all, /^HTTP\/1\.1 200/);
+    const [old, whole] = [server.ask("GET / HTTP/1.0\r\n\r\n", true), server.ask(`GET / ${HEAD}\r\n`)];
+    const socket = open(t, server.port);
+    let now = "";
+    const ended = new Promise((resolve) => socket.on("data", (piece) => (now += piece)).on("end", resolve));
+    socket.end(`GET / ${HEAD}\r\n`);
+    // Every client of HTTP/1.1 has to skip the first ones. That is how paihuo sees that it is there.
+    const looks = "HTTP/1.1 100 Continue\r\n\r\n".repeat(2);
+    await until("paihuo has looked for it twice", () => now.length >= looks.length);
+    await new Promise((resolve) => setTimeout(resolve, 200)); // There is no third time.
+    answer();
+    await ended;
+    assert.ok(now.startsWith(looks));
+    for (const all of [now.slice(looks.length), (await old).all, (await whole).all]) assert.match(all, /^HTTP\/1\.1 200 OK\r\n[^]*\r\n\r\n\{\}$/);
   });
 
   test("comes whole to one that reads it slowly after its last word", async (t) => {
@@ -134,6 +141,87 @@ describe("an answer", () => {
     const bytes = (n: number): string => `POST /${n} ${HEAD}Content-Length: 3\r\n\r\n${100 + n}`;
     const all = await Promise.all(Array.from({ length: 200 }, (_, n) => told(server, bytes(n))));
     assert.deepEqual(all.map(({ body }) => body), all.map((_, n) => String(100 + n)));
+  });
+});
+
+/** An answer that says `text` after so many milliseconds, and never with -1. */
+const takesTime = (ms: number, text = '{"a": 1}'): Handler => async () => {
+  const later = ms < 0 ? new Promise<string>(() => undefined) : new Promise<string>((resolve) => setTimeout(() => resolve(text), ms));
+  return { status: 200, headers: { Allow: "x" }, text: null, later };
+};
+
+describe("an answer that may take its time", () => {
+  test("is like any other if it is there soon", async (t) => {
+    const server = await serve(t, takesTime(20));
+    const { status, headers, body } = await server.ask(`POST / ${HEAD}\r\n`);
+    const { date: _, ...others } = Object.fromEntries(headers);
+    assert.deepEqual([status, body, others], [200, '{"a": 1}', { ...headersOf(body), allow: "x" }]);
+    assert.deepEqual(server.said, ['127.0.0.1 - "POST / HTTP/1.1" 200 -']);
+  });
+
+  test("begins with spaces if it is not, so that nobody takes its silence for the end", async (t) => {
+    const asked: Request[] = [];
+    const slow: Handler = (request) => {
+      asked.push(request);
+      return takesTime(500)(request);
+    };
+    const server = await serve(t, slow, { aliveMs: 50, silentMs: 200, leftMs: 10 });
+    const [now, old, half] = await Promise.all([server.ask(`POST / ${HEAD}\r\n`), server.ask("POST / HTTP/1.0\r\n\r\n"), server.ask(`POST / ${HEAD}\r\n`, true)]);
+    const { date: _, ...others } = Object.fromEntries(now.headers);
+    const { "content-length": __, ...due } = headersOf("");
+    assert.deepEqual([now.status, others], [200, { ...due, allow: "x", "transfer-encoding": "chunked" }]);
+    // Each space is a piece of its own, and the last one says that nothing is missing.
+    assert.match(now.all, /\r\n\r\n(?:1\r\n \r\n)+8\r\n\{"a": 1\}\r\n0\r\n\r\n$/);
+    assert.match(now.body, /^ +\{"a": 1\}$/);
+    assert.match(old.all, /^HTTP\/1\.1 200 OK\r\n(?![^]*(?:chunked|Content-Length))[^]*\r\n\r\n +\{"a": 1\}$/);
+    assert.match(half.all, /^(?:HTTP\/1\.1 100 Continue\r\n\r\n){0,2}HTTP\/1\.1 200 OK\r\n[^]*8\r\n\{"a": 1\}\r\n0\r\n\r\n$/);
+    assert.equal(server.said.length, 3);
+    await server.end();
+    assert.deepEqual(asked.map(({ port, gone }) => [port, gone.aborted]), Array(3).fill([server.port, false])); // They have got all of it.
+    // Whoever is looked for only when its answer has begun gets nothing in between that is no part of it.
+    const late = await serve(t, takesTime(500), { aliveMs: 50, leftMs: 200 });
+    assert.match((await late.ask(`POST / ${HEAD}\r\n`, true)).body, /^ +\{"a": 1\}$/);
+  });
+
+  test("whose client leaves is waited for no longer", async (t) => {
+    const asked: Request[] = [];
+    const server = await serve(t, async (request) => {
+      asked.push(request);
+      const later = new Promise<string>((_, reject) => request.gone.addEventListener("abort", () => reject(request.gone.reason)));
+      return { status: 200, headers: {}, text: null, later };
+    }, { aliveMs: 50, endMs: 20_000 });
+    const [early, late] = [open(t, server.port), open(t, server.port)];
+    late.write(`POST / ${HEAD}\r\n`);
+    await new Promise((resolve) => late.once("data", resolve)); // The first space.
+    early.write(`POST / ${HEAD}\r\n`);
+    await until("both are there", () => asked.length === 2);
+    for (const socket of [early, late]) socket.resetAndDestroy();
+    await until("it is noticed", () => asked.every(({ gone }) => gone.aborted));
+    const began = performance.now();
+    await server.end();
+    assert.ok(performance.now() - began < 5000);
+    assert.ok(server.said.length <= 2 && server.said.every((line) => line.endsWith(" 200 -")), server.said.join("\n"));
+  });
+
+  test("is cut off if it never comes at the end of paihuo, and else waited for", async (t) => {
+    const server = await serve(t, async (request) => (await takesTime(request.target === "/never" ? -1 : 400)(request)), { aliveMs: 50, endMs: 2000 });
+    const both = [server.ask(`POST /soon ${HEAD}\r\n`), server.ask(`POST /never ${HEAD}\r\n`)];
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await server.end();
+    const [soon, never] = await Promise.all(both);
+    assert.match(soon?.all ?? "", /\{"a": 1\}\r\n0\r\n\r\n$/);
+    assert.match(never?.all ?? "", /\r\n\r\n(?:1\r\n \r\n)+$/); // Without the last piece its client sees that something is missing.
+  });
+
+  test("that fails is an error, or is cut off if it has begun", async (t) => {
+    const fails = (ms: number): Handler => async () => {
+      return { status: 200, headers: {}, text: null, later: new Promise((_, reject) => setTimeout(() => reject(new Error("private detail")), ms)) };
+    };
+    const [early, late] = [await serve(t, fails(0), { aliveMs: 5000 }), await serve(t, fails(200), { aliveMs: 50 })];
+    const { status, body } = await early.ask(`POST / ${HEAD}\r\n`);
+    assert.deepEqual([status, body], [500, '{"error": "internal error"}']);
+    assert.match((await late.ask(`POST / ${HEAD}\r\n`)).all, /\r\n\r\n(?:1\r\n \r\n)+$/);
+    for (const { said } of [early, late]) assert.match(said.join("\n"), /^Error: private detail$/m);
   });
 });
 
@@ -383,18 +471,26 @@ describe("a client that is silent", () => {
   });
 
   test("nor does one keep an answer that it does not read", async (t) => {
-    const server = await serve(t, async () => reply(200, { text: "x".repeat(30_000_000) }), { silentMs: 300 });
-    const socket = open(t, server.port);
-    socket.pause();
-    socket.write(`GET / ${HEAD}\r\n`);
-    await until("the answer has begun", () => server.said.length > 0);
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    let size = 0;
-    await new Promise<void>((resolve) => {
-      socket.on("data", (piece) => (size += piece.length)).resume();
-      socket.on("close", () => resolve()).on("end", () => socket.end());
-    });
-    assert.ok(size < 30_000_000, `${size}`);
+    const text = "x".repeat(30_000_000);
+    const unread = async (handler: Handler): Promise<void> => {
+      let isOver = false;
+      const server = await serve(t, (request) => {
+        void (request as Exchange).over.then(() => (isOver = true));
+        return handler(request);
+      }, { silentMs: 1000, aliveMs: 20 });
+      const socket = open(t, server.port);
+      socket.pause();
+      socket.write(`GET / ${HEAD}\r\n`);
+      await until("the answer has begun", () => server.said.length > 0);
+      await until("the server has given up", () => isOver);
+      let size = 0;
+      await new Promise<void>((resolve) => {
+        socket.on("data", (piece) => (size += piece.length)).resume();
+        socket.on("close", () => resolve()).on("end", () => socket.end());
+      });
+      assert.ok(size < text.length, `${size}`);
+    };
+    await Promise.all([unread(async () => reply(200, { text })), unread(takesTime(100, text))]);
   });
 });
 
@@ -550,25 +646,31 @@ describe("what is no request of ours", () => {
 
 describe("the end", () => {
   test("comes after the answers under way, and nobody new gets in", async (t) => {
+    let count = 0;
+    const { promise: isTime, resolve: answer } = Promise.withResolvers<void>();
     const slow: Handler = async (request) => {
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      count += 1;
+      await isTime;
       return reply(200, { size: (await request.body())?.length ?? null });
     };
-    const server = await serve(t, slow);
+    const server = await serve(t, slow, { endMs: 20_000 });
     const others = [open(t, server.port), open(t, server.port)];
     const closed = others.map((socket) => new Promise((resolve) => socket.on("end", resolve).resume()));
     others[1]?.write("GET / HT");
     const post = `POST /b ${HEAD}Content-Length: 2\r\n\r\n{}`;
     const under = [server.ask(`GET /a ${HEAD}\r\n`), server.ask(post)];
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const began = performance.now();
-    await server.end();
-    const took = performance.now() - began;
-    assert.ok(took > 200 && took < 2000, `${took}`);
-    const answers = (await Promise.all(under)).map(({ status, body }) => `${status} ${body}`);
-    assert.deepEqual(answers, ['200 {"size": 0}', '200 {"size": 2}']);
+    await until("both are there", () => count === 2);
+    let hasEnded = false;
+    const end = server.end().then(() => (hasEnded = true));
     await Promise.all(closed);
     await assert.rejects(server.ask(`GET / ${HEAD}\r\n`), { code: "ECONNREFUSED" });
+    assert.equal(hasEnded, false);
+    const began = performance.now();
+    answer();
+    const answers = (await Promise.all(under)).map(({ status, body }) => `${status} ${body}`);
+    assert.deepEqual(answers, ['200 {"size": 0}', '200 {"size": 2}']);
+    await end;
+    assert.ok(performance.now() - began < 10_000); // It waits for nothing else.
     await server.end(); // Once more does nothing.
   });
 

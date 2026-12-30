@@ -21,9 +21,9 @@ import type { Answer } from "./answer.ts";
 import { DONE, RUNS_ON, STAYS } from "./cli.ts";
 import { PREVIEW_MAX } from "./cli-words.ts";
 import type { Entry, Fields } from "./frozen.ts";
-import { recordNextTurn, withInbound } from "./inbound.ts";
+import { inboundField, recordNextTurn, withInbound } from "./inbound.ts";
 import type { Option } from "./manifest.ts";
-import type { Line, Places } from "./places.ts";
+import type { Line } from "./places.ts";
 import { isKind } from "./session.ts";
 
 /** So long a process that is about to end may keep the next one of its session waiting. */
@@ -51,7 +51,7 @@ export class Acp {
     const { places, logs, say } = this.#parts;
     const early = await jobFor(this.#parts, task); // What is wrong with it shows at once.
     if ("status" in early) return early;
-    const session = new AcpSession(this.#parts, `acp-${crypto.randomUUID()}`, { givesWay: line !== null });
+    const session = new AcpSession(this.#parts, `acp-${crypto.randomUUID()}`, { givesWay: line !== null || task.inbound !== undefined });
     const full = await places.take(session, { line, group: groupOf(early.target) });
     if (full !== null) return full;
     let unused: readonly Option[];
@@ -76,12 +76,13 @@ export class Acp {
     return withIgnored({ status: 200, body: task.run === null ? body : { ...body, run: task.run } }, task, unused);
   }
 
-  async #record(session: AcpSession, { kind, name, text, run }: AcpTask, { target, folder }: Job, conversation: string): Promise<void> {
+  async #record(session: AcpSession, { kind, name, text, run, inbound }: AcpTask, { target, folder }: Job, conversation: string): Promise<void> {
     const { store, queue, clock } = this.#parts;
     const entry = {
       ...{ target: `${kind}:${name}`, run, at: utcStamp(clock.date()), kind: "acp", folder },
       ...{ activity: "processing", result: "", preview: firstCharacters(text, PREVIEW_MAX), expired: false },
-      ...{ ...entryFor(target), ...(session.comesBack ? { session: conversation } : {}) },
+      ...{ ...entryFor(target), ...(inbound === undefined ? {} : { inbound: inboundField(inbound, clock) }) },
+      ...(session.comesBack ? { session: conversation } : {}),
     };
     session.work();
     // In the queue too: somebody may see it in the list and stop it before we have answered.
@@ -242,12 +243,6 @@ export class Acp {
     const fields = { expired: true, ...(entry.get("activity") === "failed" ? {} : { activity: "done" }) };
     await store.record(sid, "stop", await withInbound(sid, entry, fields, logs, clock));
   }
-}
-
-/** Ends all sessions side by side, and gives nobody a place any more. */
-export async function endSessions(places: Places<AcpSession>, reason: string): Promise<void> {
-  places.close();
-  await Promise.all(places.all().map((session) => session.stop(reason)));
 }
 
 /** Why a session takes no message, as far as its entry tells. */

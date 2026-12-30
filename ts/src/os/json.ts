@@ -92,7 +92,12 @@ export function pythonStr(value: JsonValue): string {
 
 /** The value in a text. JsonError if there is none, or if other programs could not read it. */
 export function parseJson(text: string, depthMax = DEPTH_MAX): JsonValue {
-  return new Parser(text, depthMax, false, false).whole();
+  return new Parser(text, depthMax, "strict", false).whole();
+}
+
+/** The same, but a number that is too large is an infinite Float. That cannot be written, so look at it before you give it back. */
+export function parseOpenJson(text: string): JsonValue {
+  return new Parser(text, DEPTH_MAX, "open", false).whole();
 }
 
 /**
@@ -100,7 +105,7 @@ export function parseJson(text: string, depthMax = DEPTH_MAX): JsonValue {
  * become null: nothing else than Python could read them in an answer.
  */
 export function parsePythonJson(text: string): JsonValue {
-  return new Parser(text, DEPTH_MAX, true, false).whole();
+  return new Parser(text, DEPTH_MAX, "python", false).whole();
 }
 
 /**
@@ -109,24 +114,26 @@ export function parsePythonJson(text: string): JsonValue {
  */
 export function pythonJsonIn(text: string, depthMax?: number): JsonValue | undefined {
   try {
-    return new Parser(text, depthMax ?? DEPTH_MAX, true, true).whole();
+    return new Parser(text, depthMax ?? DEPTH_MAX, "python", true).whole();
   } catch (error) {
     if (error === NO_JSON || (error === TOO_DEEP && depthMax === undefined)) return undefined;
     throw error;
   }
 }
 
+type Dialect = "strict" | "open" | "python";
+
 class Parser {
   readonly #text: string;
   readonly #depthMax: number;
-  readonly #ofPython: boolean;
+  readonly #dialect: Dialect;
   readonly #isQuiet: boolean;
   #at = 0;
 
-  constructor(text: string, depthMax: number, ofPython: boolean, isQuiet: boolean) {
+  constructor(text: string, depthMax: number, dialect: Dialect, isQuiet: boolean) {
     this.#text = text;
     this.#depthMax = depthMax;
-    this.#ofPython = ofPython;
+    this.#dialect = dialect;
     this.#isQuiet = isQuiet;
   }
 
@@ -217,7 +224,7 @@ class Parser {
 
   #number(): number | bigint | Float | null {
     const start = this.#at;
-    const word = this.#ofPython && PYTHON_WORDS.find((one) => this.#text.startsWith(one, start));
+    const word = this.#dialect === "python" && PYTHON_WORDS.find((one) => this.#text.startsWith(one, start));
     if (word) {
       this.#at += word.length;
       return null;
@@ -231,9 +238,9 @@ class Parser {
     if (isInteger && digits.length > DIGITS_MAX) throw this.#error("a number is too long");
     const number = Number(digits);
     const isTooLarge = !isInteger && !Number.isFinite(number);
-    if (isTooLarge && !this.#ofPython) throw this.#error("a number is too large");
+    if (isTooLarge && this.#dialect === "strict") throw this.#error("a number is too large");
     this.#at = end;
-    if (isTooLarge) return null;
+    if (isTooLarge && this.#dialect === "python") return null;
     if (!isInteger) return new Float(number);
     if (!Number.isSafeInteger(number)) return BigInt(digits);
     return number === 0 ? 0 : number; // Python has no -0 among its integers.

@@ -22,15 +22,18 @@ export interface Asked {
   readonly body?: string | Buffer | null;
   /** The Authorization header; by default the right one, null for none. */
   readonly key?: string | null;
+  /** By default nobody leaves. */
+  readonly gone?: AbortSignal;
 }
 
-export function request(method: string, target: string, { headers = {}, body = "", key = `Bearer ${KEY}` }: Asked = {}): Request {
+export function request(method: string, target: string, { headers = {}, body = "", key = `Bearer ${KEY}`, gone = new AbortController().signal }: Asked = {}): Request {
   const all = new Map(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
   if (key !== null) all.set("authorization", key);
   return {
     method,
     target,
-    gone: new AbortController().signal,
+    port: 8977,
+    gone,
     header: (name) => all.get(name.toLowerCase()) ?? null,
     body: async () => (typeof body === "string" ? Buffer.from(body) : body),
   };
@@ -61,6 +64,11 @@ export async function served(t: TestContext, more: object = {}): Promise<Ask> {
     return found;
   };
   return Object.assign(ask, { folder });
+}
+
+/** The text of an answer, whether it was there at once or not. */
+export async function textOf({ text, later }: Reply): Promise<string> {
+  return text ?? (await later) ?? "";
 }
 
 export function bodyOf({ text }: Reply): Record<string, unknown> {

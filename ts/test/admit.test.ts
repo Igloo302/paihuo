@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Key, isOwnPage, readOrCreateKey, withoutKey } from "../src/ingress/admit.ts";
+import { Key, isOwnPage, keyFile, readOrCreateKey, withoutKey } from "../src/ingress/admit.ts";
 import { folder } from "./help.ts";
 import { httpVectors } from "./http-help.ts";
 
@@ -15,6 +15,7 @@ test("who has the key", () => {
   for (const { key, header, opens } of httpVectors.keys) {
     assert.equal(new Key(key).opens(header), opens, String(header));
   }
+  assert.deepEqual(["\u6d3e-key", "\u6d3e-ke", ""].map((text) => new Key("\u6d3e-key").is(text)), [true, false, false]);
   // An empty key stops the start. If it ever does not, it opens nothing.
   for (const header of ["", "Bearer", "Bearer ", null]) assert.equal(new Key("").opens(header), false);
 });
@@ -43,6 +44,7 @@ test("a new key is long, private, and the same from then on", async (t) => {
   assert.match(key, /^[\w-]{43}$/);
   const path = join(place, "api-key.txt");
   assert.equal(fs.readFileSync(path, "utf8"), `${key}\n`);
+  assert.equal(keyFile(place), path);
   assert.equal(modeOf(path), 0o600);
   assert.equal(await readOrCreateKey(place, say), key);
   assert.notEqual(await readOrCreateKey(folder(t), say), key);

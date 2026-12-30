@@ -7,7 +7,6 @@ import type { TestContext } from "node:test";
 import { archive } from "../src/core/archive.ts";
 import { Core } from "../src/core/core.ts";
 import type { Answer, Caller, CoreParts, WaitQuestion } from "../src/core/core.ts";
-import { Logs } from "../src/core/logs.ts";
 import { Store } from "../src/core/store.ts";
 import { writeJson } from "../src/os/json.ts";
 import { lockLog } from "../src/os/lock.ts";
@@ -361,10 +360,10 @@ describe("archive", () => {
     const both = await Promise.all([place.core.archive(me, "cli-1"), place.core.archive(me, "cli-1")]);
     assert.deepEqual(both.map(({ status }) => status), [200, 200]);
 
-    const { registry, folder, clock, say } = place;
+    const { registry, clock, say } = place;
     const store = await Store.open(registry, { clock, say });
     const queue = new Queue();
-    const parts = { store, logs: new Logs(folder), acp: nobody, cli: idleCli(place, store, queue), queue, say };
+    const parts = { store, acp: nobody, a2a: nobody, cli: idleCli(place, store, queue), queue };
     const before = queue.run("cli-2", async () => store.remove(new Set(["cli-2"]))); // Such as the clean-up.
     assert.deepEqual(await archive(parts, "cli-2"), { status: 404, body: { error: "sid not found" } });
     await before;

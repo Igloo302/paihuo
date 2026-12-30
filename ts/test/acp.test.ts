@@ -5,10 +5,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
-import { Acp, endSessions } from "../src/core/acp.ts";
+import { Acp } from "../src/core/acp.ts";
 import { archive } from "../src/core/archive.ts";
 import type { Answer } from "../src/core/answer.ts";
 import { Logs } from "../src/core/logs.ts";
+import { endAllIn } from "../src/core/places.ts";
 import { HandClock } from "../src/os/clock.ts";
 import { replaceFile } from "../src/os/files.ts";
 import { Float } from "../src/os/json.ts";
@@ -16,7 +17,7 @@ import type { JsonValue } from "../src/os/json.ts";
 import type { AgentCommand, Agents } from "../src/os/process.ts";
 import { HANGS, acpRunner, acpVectors, passing } from "./acp-help.ts";
 import type { AcpRunner } from "./acp-help.ts";
-import { nobody } from "./cli-help.ts";
+import { nobody, plain } from "./cli-help.ts";
 import { until } from "./help.ts";
 import { HandDisk, full, turn } from "./store-help.ts";
 
@@ -193,7 +194,9 @@ describe("a turn", () => {
       const sid = await place.start(name);
       const { result, preview } = await place.over(sid);
       assert.deepEqual([result, name === "talks" ? preview : ""], [wanted, name === "talks" ? "RESULT: one\n" : ""]);
-      await until("the late words are in the log", () => place.said(sid) === "RESULT: one\nRESULT: late\n"); // That comes after its end.
+      // Between two messages paihuo may let others go first, so the late words may come a moment later.
+      await until("the late words", () => place.said(sid) === "RESULT: one\nRESULT: late\n");
+      assert.equal(place.field(sid, "result"), wanted);
     }
   });
 
@@ -207,6 +210,21 @@ describe("a turn", () => {
     const { activity, result, expired } = await place.over(sid);
     assert.deepEqual([activity, expired], ["failed", true]);
     assert.match(String(result), /^FAIL acp reader failed: \[Errno 21\] /);
+  });
+
+  test("ends with a mistake of ours, also for an A2A client, and stderr says where that is", async (t) => {
+    class SlippingLogs extends Logs {
+      override size(): never {
+        throw new TypeError("a slip"); // It is asked for at the end of the turn of such a client.
+      }
+    }
+    const place = await acpRunner(t, { counts: COUNTS }, { logs: (folder) => new SlippingLogs(folder) });
+    const { body } = await place.acp.start({ ...task("counts"), inbound: { context: "c", note: null } });
+    const { activity, result, expired, inbound = null } = await place.left(String(body["sid"]));
+    assert.deepEqual([activity, result, expired], ["failed", "FAIL internal error", true]);
+    const { turns } = plain(inbound) as { turns: { state: string; result: string }[] };
+    assert.deepEqual(turns.map((one) => [one.state, one.result]), [["failed", "FAIL internal error"]]);
+    assert.match(place.told.join("\n"), /^TypeError: a slip\n +at .*acp\.test\.ts/);
   });
 
   test("does not begin if the log of the last one has to stay, and the session goes on later", { skip: root }, async (t) => {
@@ -374,7 +392,7 @@ describe("a stop", () => {
     await isUp(place, sid);
     await clock.advance(5000);
     await until("it is asked to end", () => existsSync(join(place.folder, "asked")));
-    const ends = [place.acp.stop(sid), endSessions(place.parts.places, "paihuo stopped")];
+    const ends = [place.acp.stop(sid), endAllIn(place.parts.places, "paihuo stopped")];
     await passing(clock, Promise.all(ends));
     assert.deepEqual([place.field(sid, "activity"), place.field(sid, "result")], ["done", "FAIL stopped"]);
     assert.equal(readFileSync(join(place.folder, "asked"), "utf8"), "x\n"); // Once is enough.
@@ -471,7 +489,7 @@ test("an archive ends the session, and only its log stays", async (t) => {
     const sid = await place.start(name);
     if (name === "counts") await place.over(sid);
     else await isUp(place, sid);
-    assert.deepEqual(await archive({ ...place.parts, cli: nobody, acp: place.acp }, sid), { status: 200, body: FINE });
+    assert.deepEqual(await archive({ ...place.parts, cli: nobody, a2a: nobody, acp: place.acp }, sid), { status: 200, body: FINE });
     const { archived, expired, activity, result: found } = Object.fromEntries(place.store.get(sid) ?? []);
     assert.deepEqual([archived, expired, activity, found, place.acp.runs(sid)], [true, true, "done", result, false]);
     assert.deepEqual(await place.acp.send(sid, "x"), GONE);
@@ -494,7 +512,7 @@ test("an agent that is just being started when paihuo ends does not outlive it",
   const asked = new Acp({ ...place.parts, agents: slow }).start(task("hangs"));
   const pid = (): number => (existsSync(join(place.folder, "pid")) ? Number(readFileSync(join(place.folder, "pid"), "utf8")) : 0);
   await until("it runs", () => pid() > 1);
-  const end = endSessions(places, "paihuo stopped");
+  const end = endAllIn(places, "paihuo stopped");
   resolve();
   assert.deepEqual(await asked, { status: 503, body: { error: "paihuo is stopping" } });
   await end;
@@ -507,7 +525,7 @@ test("an agent that still answers when paihuo ends begins no session", async (t)
   const place = await acpRunner(t, { slow: `trap '' TERM; hello; hear; ${waits}; result '{"sessionId": "s"}'; nap` });
   const asked = place.acp.start(task("slow"));
   await until("it is asked for a session", () => existsSync(join(place.folder, "asked")));
-  const end = endSessions(place.parts.places, "paihuo stopped");
+  const end = endAllIn(place.parts.places, "paihuo stopped");
   writeFileSync(join(place.folder, "go"), "");
   assert.deepEqual(await asked, { status: 503, body: { error: "paihuo is stopping" } });
   await end;
@@ -521,7 +539,7 @@ test("one that gets a place only when paihuo ends is not started any more", asyn
   const none = { start: async (command: AgentCommand) => ({ agent: null, reason: `${commands.push(command)}` }) } as unknown as Agents;
   const asked = new Acp({ ...place.parts, agents: none }).start(task("counts"));
   await until("the other one has to go", () => existsSync(join(place.folder, "asked")));
-  await endSessions(place.parts.places, "paihuo stopped");
+  await endAllIn(place.parts.places, "paihuo stopped");
   assert.deepEqual([(await asked).status, commands], [503, []]);
 });
 

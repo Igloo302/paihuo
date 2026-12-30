@@ -127,7 +127,7 @@ describe("sessions without activity for some days", () => {
     const pass = cleanUp.pass();
     const archives = entries.map(async ([sid], n) => {
       await new Promise((resolve) => setTimeout(resolve, n / 2)); // Before it, during it and after it.
-      return archive({ ...parts, acp: nobody, cli }, sid);
+      return archive({ ...parts, acp: nobody, a2a: nobody, cli }, sid);
     });
     const answers = await Promise.all(archives);
     await pass;

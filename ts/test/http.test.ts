@@ -125,21 +125,15 @@ describe("routes", () => {
   });
 
   test("say what comes later", async (t) => {
-    const ask = await served(t, { "a2a-1": { target: "a2a:far", kind: "a2a", activity: "done" } });
-    writeFileSync(join(ask.folder, "a2a-targets.json"), '[{"name": "far", "url": "http://127.0.0.1:1/"}]');
+    const ask = await served(t);
+    writeFileSync(join(ask.folder, "nodes.json"), '[{"name": "box", "url": "http://127.0.0.1:1/", "token_file": "x"}]');
     const words = (what: string) => [501, `${what} is not in the TypeScript version of paihuo yet`];
     const start = (fields: object) => refusal(ask("POST", "/start", { body: JSON.stringify({ text: "x", ...fields }) }));
-    assert.deepEqual(await start({ target: "a2a:far" }), words("/start for a2a: targets"));
+    assert.deepEqual(await start({ target: "box/cli:x" }), words("/start on another machine"));
     // In a batch only its own task has failed.
-    const both = await ask("POST", "/start", { body: JSON.stringify({ wait: true, text: "x", tasks: [{ target: "a2a:far" }, { target: "x" }] }) });
+    const both = await ask("POST", "/start", { body: JSON.stringify({ wait: true, text: "x", tasks: [{ target: "box/cli:x" }, { target: "x" }] }) });
     const { sessions } = JSON.parse(both.text ?? "") as { sessions: { status: string; error: string }[] };
-    assert.deepEqual([both.status, sessions.map(({ status }) => status), sessions[0]?.error], [200, ["failed", "failed"], words("/start for a2a: targets")[1]]);
-    for (const path of ["/send", "/stop"]) {
-      const body = '{"sid": "a2a-1", "text": "x"}';
-      assert.deepEqual(await refusal(ask("POST", path, { body })), words(`${path} for a2a: sessions`));
-    }
-    assert.deepEqual(await refusal(ask("GET", "/a2a/acp:mock/", { key: null })), words("/a2a"));
-    assert.deepEqual(await refusal(ask("POST", "/a2a/acp:mock/", { body: "{}" })), words("/a2a"));
+    assert.deepEqual([both.status, sessions.map(({ status }) => status), sessions[0]?.error], [200, ["failed", "failed"], words("/start on another machine")[1]]);
   });
 });
 
@@ -213,21 +207,4 @@ describe("a body", () => {
     const kind = await refusal(ask("POST", "/resume", { body: '{"sid": "acp-1"}' }));
     assert.deepEqual(kind, [400, "acp session cannot resume or restart"]);
   });
-});
-
-test("/a2a knows which targets there are, and says no more yet", async (t) => {
-  const ask = await served(t);
-  const unknown = [404, "unknown A2A target: use /a2a/acp:<name>/ or /a2a/cli:<name>/"];
-  for (const { path, card, call } of httpVectors.a2a.paths) {
-    const target = path.replaceAll(" ", "%20");
-    const got = await refusal(ask("GET", target, { key: null }));
-    if (card) assert.equal(got[0], 501, path);
-    else if (/^\/(a2a|\.well-known)\//.test(path)) assert.deepEqual(got, unknown, path);
-    else assert.equal(got[0], 401, path);
-    if (!path.startsWith("/a2a/")) continue;
-    const answer = await refusal(ask("POST", target, { body: null }));
-    if (call) assert.equal(answer[0], 413, path);
-    else assert.deepEqual(answer, unknown, path);
-  }
-  assert.equal((await ask("POST", "/a2a/acp:mock", { body: null })).text, httpVectors.too_large_for_a2a);
 });

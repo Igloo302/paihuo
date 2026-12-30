@@ -51,7 +51,7 @@ export function questions(key: string, sids: readonly string[], runs: readonly s
     ...sids.map((sid) => post("/archive", JSON.stringify({ sid }), auth)),
     ...sids.slice(0, 5).map((sid) => post("/archive", JSON.stringify({ sid, more: 1 }), auth)),
   ];
-  const plain = [...odd(auth), ...heads(auth), ...bodies(auth), ...methods(auth)];
+  const plain = [...odd(auth), ...a2a(sids, auth), ...heads(auth), ...bodies(auth), ...methods(auth)];
   return [...lists, ...shows, ...plain, ...waits(sids, runs, auth), ...tools(sids, runs, auth), ...archives, ...lists];
 }
 
@@ -90,6 +90,27 @@ function tools(sids: readonly string[], runs: readonly string[], auth: string): 
   return [
     ...[...MESSAGES, ...calls].map((body) => ({ ...post("/mcp", body, auth), slow: true })),
     ...[...lists, ...changing].map((body) => post("/mcp", body, auth)),
+  ];
+}
+
+/** For clients of A2A: the cards, what is there of their tasks, and calls that are none. More of these are in a2a-server.test.ts. */
+function a2a(sids: readonly string[], auth: string): Question[] {
+  const call = (method: string, params: object): string => JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  const targets = ["acp:ok", "acp:echo", "cli:echo", "cli:ours", "cli%3Aours", "a2a:self", "echo:plain", "none"];
+  const type = "Content-Type: application/json\r\n";
+  return [
+    ...targets.flatMap((target) => ["", "/", "/.well-known/agent-card.json", "/.well-known/agent.json", "/x"].map((end) => get(`/a2a/${target}${end}`, "Host: box.example\r\n"))), // Else the port would be in the card.
+    get("/a2a/acp:ok/", "Host: box.example\r\nX-Forwarded-Proto: https\r\n"),
+    ...targets.map((target) => post(`/a2a/${target}`, call("ListTasks", { includeArtifacts: true }), auth + type)),
+    ...sids.map((sid) => post("/a2a/acp:ok/", call("GetTask", { id: sid }), auth)),
+    ...BODIES.map((body) => post("/a2a/acp:ok/", body, auth)),
+    ...["text/plain", "application/json; charset=x"].map((kind) => post("/a2a/acp:ok/", call("ListTasks", {}), `${auth}Content-Type: ${kind}\r\n`)),
+    ...["1.0", "7"].flatMap((version) => [
+      post("/a2a/acp:ok/", call("tasks/get", { id: "x" }), `${auth}A2A-Version: ${version}\r\n`),
+      post(`/a2a/acp:ok/?A2A-Version=${version}`, call("tasks/get", { id: "x" }), auth),
+    ]),
+    post("/a2a/acp:ok/", call("ListTasks", {}), ""),
+    { name: "a call in chunks", bytes: `POST /a2a/acp:ok ${LINE}${auth}Transfer-Encoding: chunked\r\n\r\n2\r\n[]\r\n0\r\n\r\n` },
   ];
 }
 
@@ -213,6 +234,7 @@ function bodies(auth: string): Question[] {
     "one that is cut off": `${head}Content-Length: 2000000\r\n\r\n${SID}`,
     "one for /mcp that is cut off": `POST /mcp ${LINE}${auth}Content-Length: 2000000\r\n\r\n${SID}`,
     "one for /mcp": `POST /mcp ${LINE}${auth}${tooLarge}`,
+    "a call to /a2a with a length that is too long": `POST /a2a/acp:ok/ ${LINE}${auth}Content-Length: 500\r\n\r\n{"jsonrpc": "2.0", "id": 1, "method": "ListTasks"}`,
     "one for /a2a": `POST /a2a/acp:ok/ ${LINE}${auth}${tooLarge}`,
     "one for a target that is not there": `POST /a2a/acp:none/ ${LINE}${auth}${tooLarge}`,
     "one with a wrong key": `${bare}${tooLarge}`,

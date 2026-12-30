@@ -83,11 +83,11 @@ describe("a config file", () => {
   test("whether a target is there can be asked without making a file", async (t) => {
     const { folder, say } = installation(t, null);
     const targets = new Targets(folder, HOME, say);
-    assert.equal(await targets.hasAgent("acp:a"), false);
+    assert.equal(await targets.agent("acp:a"), undefined);
     assert.deepEqual(fs.readdirSync(folder), ["logs"]);
     fs.writeFileSync(join(folder, "cli-targets.json"), '[{"name": "a:b", "cmd": "b", "extract": "last-line"}]');
     const ids = ["cli:a:b", "cli:a", "acp:a:b", "a:b", "cli", "", "a2a:a:b", " cli:a:b"];
-    assert.deepEqual(await Promise.all(ids.map((id) => targets.hasAgent(id))), ids.map((id) => id === "cli:a:b"));
+    assert.deepEqual(await Promise.all(ids.map(async (id) => (await targets.agent(id))?.name)), ids.map((id) => (id === "cli:a:b" ? "a:b" : undefined)));
   });
 
   test("a token in it is named once for each target, also if the file is read by two at once", async (t) => {

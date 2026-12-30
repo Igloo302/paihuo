@@ -11,6 +11,7 @@ import * as tls from "node:tls";
 
 import { CONNECT_MS, HttpError, NODE_NEEDS, ask, oncePerName } from "../src/os/http-client.ts";
 import type { Question } from "../src/os/http-client.ts";
+import { originOf } from "../src/os/url.ts";
 import { PYTHON, folder, helper, until, vectors } from "./help.ts";
 import { freePort } from "./http-help.ts";
 
@@ -343,6 +344,20 @@ except mod.RemoteError as exc:
 });
 
 describe("names", () => {
+  test("a host that no name can be is one that nobody finds", async () => {
+    const looked: string[] = [];
+    const lookup = (host: string): Promise<never> => {
+      looked.push(host);
+      return Promise.reject(Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND", errno: -3008 }));
+    };
+    const hosts = ["a%zz", "1.2.3.4.5", "a|b", "x_y", "127.1"]; // new URL() refuses some of them, and changes the last one.
+    for (const host of hosts) {
+      const asked = ask(question(0, { to: originOf(`http://${host}/`) }), { lookup });
+      assert.match(await failure(asked), /^unreachable, no: cannot connect: (nodename nor|Name or service)/, host);
+    }
+    assert.deepEqual(looked, hosts);
+  });
+
   test("a name is looked up once, however many ask for it at the same time", async () => {
     const looked: string[] = [];
     let answer = (_: readonly { readonly address: string }[]): void => undefined;
@@ -510,7 +525,8 @@ describe("TLS", { skip: !openssl && "needs openssl to make a certificate" }, () 
 
   test("a certificate that nobody knows is refused, and nothing goes out", async (t) => {
     const { url, requests } = await secure(t);
-    assert.match(await failure(ask(question(0, url("localhost")))), /^unreachable, no: cannot connect: .*certificate/);
+    // Not with what Node says to those who write programs: nobody starts paihuo with an option for it.
+    assert.match(await failure(ask(question(0, url("localhost")))), /^unreachable, no: cannot connect: [a-z -]*certificate$/);
     assert.equal(requests(), 0);
     // This variable switches the check off for a whole program, but not here.
     const script = `

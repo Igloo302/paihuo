@@ -25,22 +25,38 @@ from tests.test_installer import _isolated_env
 TS = os.path.join(ROOT, "ts")
 TESTS = os.path.join(TS, "test")
 # Each is a script that prints what is in the file next to it.
-VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "plugin_vectors")
+VECTORS = ("vectors", "core_vectors", "http_vectors", "cli_vectors", "acp_vectors", "a2a_vectors", "a2a_server_vectors", "plugin_vectors")
 LIMIT = 240  # Seconds for one process with tests. The slowest takes less than a minute.
 TEST_LIMIT = 200  # For one test. The slowest takes 15 seconds, and a minute on slow processors.
 SIDE_BY_SIDE = 3  # Most of the time they wait.
 # Those files of ts/test that take longest. The first ones ask paihuo.py the same, side by side.
-WITH_BOTH = ("side-acp", "side-plugins", "side-batches", "side", "side-cli")
+WITH_BOTH = ("side-a2a-server", "side-a2a", "side-acp", "side-plugins", "side-batches", "side", "side-cli")
 WITH_SERVERS = ("check", "cli-rough", "conformance")
 # Of the others, each of these has a process of its own: they wait long, or measure how long this process works. The
 # longest come first. All that are not named here share one, for most of a short test is the start of Node.
 ALONE = ("process", "acp", "acp-reopen", "listen", "http-client", "cli", "acp-agent", "batch", "command", "main", "lock")
-ALONE += ("transcript", "clock", "cli-loud")
+ALONE += ("transcript", "clock", "cli-loud", "a2a", "client-tasks", "pack", "a2a-agent")
 TOGETHER = 600  # At least so many tests are in the files that share a process.
 # Tests of the Python version that this one passes too, see tests/outside.py. Each step makes the list longer.
 # Left out are those that try no server, those that start paihuo.py all the same, and those that some systems skip.
 # Of what ts/test compares with paihuo.py itself (requests, prompts, outcomes, spellings of folders) there are only a few.
 OUTSIDE = {
+    "test_a2a_client.RequestTest": """
+        nothing_about_this_machine_goes_out""",
+    "test_a2a_client.TokenTest": """
+        the_token_appears_nowhere without_the_token_nothing_is_sent""",
+    "test_a2a_client_sessions.RoundTripTest": """
+        a_stop_reaches_the_agent from_mcp_to_a2a""",
+    "test_a2a_client_sessions.SendTest": """
+        a_question_waits_in_pending_until_it_is_answered an_answer_that_comes_too_late_is_not_sent_elsewhere""",
+    "test_a2a_client_sessions.ShownTest": """
+        a_run_with_every_kind_of_target the_time_of_a_turn_starts_after_the_card""",
+    "test_a2a_protocol.EnvelopeTest": """
+        a_refusal_reaches_a_client_that_is_still_sending""",
+    "test_a2a_tasks.FormatTest": """
+        a_request_as_hermes_sends_it a_request_as_openclaw_sends_it""",
+    "test_a2a_tasks.SlotTest": """
+        finished_a2a_sessions_make_room""",
     "test_acp_only.AcpOnlyTest": """
         sessions_and_pending_work_without_island targets_lists_acp_without_island""",
     "test_acp_reopen.AcpRestartTest": """
@@ -83,6 +99,8 @@ OUTSIDE = {
         no_targets sessions targets the_time_is_that_of_this_computer""",
     "test_cli_tasks.PluginTaskTest": """
         among_other_targets our_default_folder_is_not_reported_as_unused""",
+    "test_cli_tasks.RemoteTaskTest": """
+        a_question_is_not_the_end""",
     "test_cli_tasks.RunTest": """
         a_finished_acp_session_does_not_keep_its_slot a_folder_that_is_not_allowed a_task_that_has_not_begun failed_tasks
         no_conclusion no_wait_and_no_start no_wait_for_a_free_slot one_target_prints_only_its_conclusion several_targets
@@ -122,6 +140,8 @@ OUTSIDE = {
     "test_limits.TimeoutTest": """
         a_cli_target_can_have_a_shorter_limit a_long_limit_does_not_keep_a_stopped_job
         a_short_limit_also_covers_a_blocked_write an_entry_with_a_bad_timeout_is_skipped""",
+    "test_mcp.McpQuestionTest": """
+        a_question_is_seen_and_answered stop_withdraws_a_question""",
     "test_mcp.McpTest": """
         a_body_may_come_in_chunks initialize_ping_and_tools_list notifications_and_batches""",
     "test_mcp_routes.RouteTest": """

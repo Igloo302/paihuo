@@ -9,7 +9,7 @@ import { within } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import type { Agent } from "../os/process.ts";
 import type { Answer } from "./answer.ts";
-import { Places } from "./places.ts";
+import { Places, endAllIn } from "./places.ts";
 import type { Line } from "./places.ts";
 
 /** So long somebody who stops a turn waits for what comes before and after the end of its agent. */
@@ -46,8 +46,7 @@ export class Turns {
 
   /** Ends all of them side by side, and gives nobody a place any more. */
   async endAll(reason: string): Promise<void> {
-    this.#places.close();
-    await Promise.all(this.#places.all().map((turn) => turn.stop(reason)));
+    await endAllIn(this.#places, reason);
   }
 }
 

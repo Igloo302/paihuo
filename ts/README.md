@@ -10,11 +10,13 @@ It works in the same folder with the same files, so both versions can take turns
 
 ## What it can do now
 
-It opens a folder of paihuo, hands out tasks to `acp:` and `cli:` targets and to plugins, and answers in the words of `paihuo.py`:
+It opens a folder of paihuo, hands out tasks to `acp:`, `cli:` and `a2a:` targets and to plugins, and answers in the words of `paihuo.py`:
 
 - `POST /start`, `/send` and `/stop` for the commands in `cli-targets.json`, with everything that the README says under "CLI config": conversations that go on, `extract`, `error`, `timeout`, and `folder` with the rules of `PAIHUO_FOLDERS`. Four run at the same time
-- the same for the agents in `acp-targets.json`, which stay between their turns: `permission`, `timeout`, and conversations that go on after the end of their agent if it can open them again. Four sessions are open at the same time. An idle one ends after 15 minutes. If somebody needs its place, it ends earlier, but only if it can be opened again, if its last turn has failed, or if it is part of a batch
+- the same for the agents in `acp-targets.json`, which stay between their turns: `permission`, `timeout`, and conversations that go on after the end of their agent if it can open them again. Four sessions are open at the same time. An idle one ends after 15 minutes. If somebody needs its place, it ends earlier, but only if it can be opened again, if its last turn has failed, or if it is part of a batch or comes from an A2A client
 - the same for plugins, with everything in [docs/plugins.md](../docs/plugins.md): the manifest and `plugins.json` with all their checks, `accepts`, `multi_turn`, `concurrent`, `env`, and the files that a plugin hands back. They share the four places with the `acp:` targets
+- the same for the agents in `a2a-targets.json`, with everything that the README says under "A2A targets": both versions of the protocol, tokens, questions that an agent asks, and conversations that go on after a restart. Four turns run at the same time. An idle session needs no place, and only `/stop` and `/archive` end it
+- it takes tasks from A2A clients: `/a2a/<target>/` for each `acp:` and `cli:` target of this machine, with everything that the README says under "A2A server": the card, both versions of the protocol, conversations that go on, lists and cancels
 - `node ts/src/main.ts --check-plugin <folder> [--target <name>] [--prompt <text>]`, which says the same as `paihuo.py --check-plugin`. The `plugins/` and the tokens that it looks at are those of the folder that it is called in
 - several tasks in one call: `POST /start` with `tasks`, `max_concurrent`, `task_timeout` and `wait`, as [SPEC.md](../SPEC.md) has it. A task without a free place waits in line for one
 - `GET /health`, `/targets`, `/sessions`, `/pending`, `/show` (also `extract=result`), and `POST /archive`
@@ -30,7 +32,7 @@ And one thing that `paihuo.py` cannot do:
 
 ## What it cannot do yet
 
-- `a2a:` targets, other machines and Vibe Island take no tasks: `/start`, `/send` and `/stop` answer `501`, and so does `/a2a`. In a batch only that task fails, with the same words. In the lists, other machines and Vibe Island count as not set up.
+- Other machines and Vibe Island take no tasks: `/start`, `/send` and `/stop` answer `501`. In a batch only that task fails, with the same words. In the lists they count as not set up.
 - `grokbot:desktop`, `gemini:web` and `doubao:desktop` are not here: they are to become plugins. Until then a task for one of them is `400`.
 - It has no command of its own. That of the Python version works with it: `run`, `wait`, `show`, `send`, `cancel`, `sessions`, `targets` and `status`.
 - With `nohup` it still ends with its terminal.
@@ -108,8 +110,8 @@ python3 -m unittest tests.test_ts       # the same from the root, as CI does it,
 PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 ```
 
-- `test/side.test.ts` sends about 1,500 requests to `paihuo.py` and to this version. `test/side-cli.test.ts`, `test/side-acp.test.ts` and `test/side-plugins.test.ts` give both the same tasks for stand-ins of agents: quick, slow, silent, loud, failing and deaf ones, and `test/side-batches.test.ts` several of them in one call. `test/check.test.ts` lets both check the same plugins. Answers, `registry.json` and logs have to be equal. Where they differ, the lists `DIFFERENT` say why. What they do not show is below.
-- `test/*_vectors.json` is what `paihuo.py` makes of hard inputs. After a change there, write them again: `python3 ts/test/vectors.py > ts/test/vectors.json`, and the same for `acp_vectors`, `cli_vectors`, `core_vectors`, `http_vectors` and `plugin_vectors`.
+- `test/side.test.ts` sends about 1,700 requests to `paihuo.py` and to this version. `test/side-cli.test.ts`, `test/side-acp.test.ts`, `test/side-a2a.test.ts` and `test/side-plugins.test.ts` give both the same tasks for stand-ins of agents: quick, slow, silent, loud, failing and deaf ones, `test/side-batches.test.ts` several of them in one call, and `test/side-a2a-server.test.ts` as an A2A client does it. There each version is the agent of the other one, too. `test/check.test.ts` lets both check the same plugins. Answers, `registry.json` and logs have to be equal. Where they differ, the lists `DIFFERENT` say why. What they do not show is below.
+- `test/*_vectors.json` is what `paihuo.py` makes of hard inputs. After a change there, write them again: `python3 ts/test/vectors.py > ts/test/vectors.json`, and the same for `a2a_vectors`, `a2a_server_vectors`, `acp_vectors`, `cli_vectors`, `core_vectors`, `http_vectors` and `plugin_vectors`.
 - With `PAIHUO_TEST_SERVER`, the tests of `ServerCase` start that server instead of `paihuo.py`; the others still try `paihuo.py`. A test that reaches into the module of `paihuo.py` is skipped and says why ([tests/outside.py](../tests/outside.py)). `tests/test_ts.py` has a list of those that pass; it runs only a few of what `ts/test` compares with `paihuo.py` anyway.
 - `test/pack.test.ts` and `test/pack-bundle.test.ts` try the packages that are described below. The second one needs esbuild, and is skipped where nobody has installed it.
 - `npm run check` checks the types, after an `npm install`.
@@ -151,14 +153,14 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 
 ## What is different on purpose
 
-- What `paihuo.py` refuses with a page of HTML is JSON here, like all other errors. Answers are HTTP/1.1, still with one request per connection.
+- What `paihuo.py` refuses with a page of HTML is JSON here, like all other errors. Answers are HTTP/1.1, still with one request per connection. A slow answer to an A2A client comes in chunks, so that it can tell if something is missing.
 - A request has five minutes to arrive. After that the answer is `408`, and nothing is carried out.
 - What is not ASCII in an address has to be percent-encoded, and `curl` does not do that by itself: `curl -G --data-urlencode "q=..."` does. Else the answer is `400`, for the parser of Node takes no such address. `paihuo.py` reads it as UTF-8.
 - A wait ends when its client leaves. In a list of MCP messages, those after it are not carried out then. A client that only closes its half of the connection still gets its answer. But if that takes longer than half a second, `100 Continue` comes before it, up to two times: only by writing can paihuo tell the two apart. If such a client leaves more than a second later, that is noticed only at the end of its wait.
 - Whoever waits for a turn when paihuo ends is told how it has ended. All others who wait get `503` with `paihuo is stopping`; `paihuo.py` cuts them off.
 - A `registry.json` that cannot be read is kept as `registry.json.unreadable-<time>`, and stderr says so. If it is a link to a file that is not there, paihuo does not start.
-- `NaN` or a number beyond all limits, such as `1e999`, counts as missing, in a config file and in a request. So a target with such a `timeout` gets the usual one; `paihuo.py` leaves the target out.
-- Of a log only the last 32 MB are read, so a `RESULT:` line before them is not found. If the last line alone is longer, its first 32 MB are read. The first MB of the log is read too, for the id of the conversation and the preview.
+- `NaN` or a number beyond all limits, such as `1e999`, counts as missing, in a config file and in a request. So a target with such a `timeout` gets the usual one; `paihuo.py` leaves the target out. Over A2A both are refused, as in `paihuo.py`.
+- Of a log only the last 32 MB are read, so a `RESULT:` line before them is not found. If the last line alone is longer, its first 32 MB are read. The first MB of the log is read too, for the id of the conversation and the preview. An A2A client only hears of such a log that more than so many characters are missing, not how many.
 - So JSON that is longer than 32 MB in one piece cannot be read. The turn ends with `FAIL extract`, and if the id of the conversation is nowhere else, the next `/send` gets `410`.
 - A conclusion has at most 2,000,000 characters, the first ones. `paihuo.py` keeps a last line of 100 MB as it is, and then every list has it.
 - A place that gets free goes to the task that has stood in line for longest. As long as one does, a single `/start` or `/send` gets `429`; with `paihuo.py`, whoever asks at the right moment comes first.
@@ -171,6 +173,14 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 - If `plugins.json` or a `plugin.json` is no JSON, what is wrong with it is said in our own words, with the line and the column. `paihuo.py` has those of its Python, and each version of Python has others. A file of more than 50 MB is not read.
 - If a plugin hands back a file after the answer to its prompt, the file is not listed, and a line on stderr says so. In `paihuo.py` it is mostly not listed either, but nothing says so.
 - A plugin gets `SHLVL=1`, although that is not in the list of its variables, and an agent of an `acp:` target gets it if paihuo has no such variable. Their input is a socket here, and `bash` would take that for a login from another computer and read `~/.bashrc`.
+- If the certificate of an A2A agent is wrong, the reason is in the words of Node. Whom it trusts is a list of its own, or the file in `SSL_CERT_FILE`, and not what the system trusts.
+- An answer of an A2A agent that is nested more than 1,000 levels deep ends the turn with `FAIL invalid answer: nested too deeply`. How many levels `paihuo.py` reads depends on its Python.
+- If an A2A agent refuses the `contextId` that paihuo has made up, paihuo does not use it any more. `paihuo.py` tries it again with the next message if the agent has then answered without a task and without a context of its own.
+- If somebody stops a turn with an A2A agent before its message has gone out, the message is not sent.
+- If the disk is full at the end of its task, the conclusion of an A2A agent, or its reason for a failure, is not lost: it is written later. The rest of its answer may be missing from the log. If the log cannot be written and there is no conclusion, the turn ends with `FAIL paihuo cannot write`. `paihuo.py` ends it so whenever the log cannot be written.
+- The line that says that an A2A agent may still be working is in the log also if that is full.
+- If the disk is full when the task of an A2A client ends, the client is told how it has ended, and that is written later. For `paihuo.py` the task is at work until there is room.
+- A `token_file` has to be a file, not a pipe, and its first line has at most 65,536 bytes.
 - Only a command line with `--check-plugin` in it is read as `paihuo.py` reads it. Of all others the only word is the folder of paihuo, and anything that begins with `-`, `--help` too, is refused with `2`.
 - Of `~name/...`, in a config or as a `folder`, only the user's own name is known.
 - Node reads variables only as UTF-8. If a value is something else, the agents get U+FFFD in it, and a variable with such a name does not reach them.
@@ -192,11 +202,13 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 
 ### 现在能做什么
 
-打开一个 paihuo 目录，把任务派给 `acp:` 目标、`cli:` 目标和插件，用词和 `paihuo.py` 一样：
+打开一个 paihuo 目录，把任务派给 `acp:`、`cli:`、`a2a:` 目标和插件，用词和 `paihuo.py` 一样：
 
 - `POST /start`、`/send`、`/stop`，用于 `cli-targets.json` 里的命令，主 README「CLI 配置」一节写的都支持：接着说、`extract`、`error`、`timeout`，以及 `folder` 和 `PAIHUO_FOLDERS` 的规则。最多同时运行四个
-- `acp-targets.json` 里的 agent 也一样，它们在两轮之间不退出：支持 `permission`、`timeout`；agent 退出以后，只要它自己能重新打开对话，就还能接着说。最多同时开四个会话，空闲 15 分钟会结束。别人需要位置时会更早结束，但只限于能重新打开的、上一轮失败的，或者属于一批任务的会话
+- `acp-targets.json` 里的 agent 也一样，它们在两轮之间不退出：支持 `permission`、`timeout`；agent 退出以后，只要它自己能重新打开对话，就还能接着说。最多同时开四个会话，空闲 15 分钟会结束。别人需要位置时会更早结束，但只限于能重新打开的、上一轮失败的、属于一批任务的，或者由 A2A 客户端派来的会话
 - 插件也一样，[docs/plugins.md](../docs/plugins.md) 里写的都支持：清单和 `plugins.json` 以及所有检查、`accepts`、`multi_turn`、`concurrent`、`env`，还有插件交回的文件。插件和 `acp:` 目标合用那四个位置
+- `a2a-targets.json` 里的 agent 也一样，主 README「A2A 目标」一节写的都支持：两个协议版本、token、对方提问后再回答、重启以后接着说。最多同时运行四轮。空闲的会话不占位置，只有 `/stop` 和 `/archive` 会结束它
+- 接 A2A 客户端派来的任务：这台机器上的每个 `acp:` 和 `cli:` 目标都有自己的地址 `/a2a/<target>/`，主 README「A2A 入口」一节写的都支持：Agent Card、两个协议版本、接着说、列出任务和取消任务
 - `node ts/src/main.ts --check-plugin <目录> [--target <目标>] [--prompt <文本>]`，说的和 `paihuo.py --check-plugin` 一样。它看的 `plugins/` 和 token 变量，是运行它时所在目录里的
 - 一次派多个任务：`POST /start` 带 `tasks`、`max_concurrent`、`task_timeout` 和 `wait`，规则见 [SPEC.md](../SPEC.md)。没有空位的任务会排队等
 - `GET /health`、`/targets`、`/sessions`、`/pending`、`/show`（包括 `extract=result`），以及 `POST /archive`
@@ -212,7 +224,7 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 
 ### 还不能做什么
 
-- `a2a:` 目标、其他机器和 Vibe Island 还不能接任务：`/start`、`/send`、`/stop` 回答 `501`，`/a2a` 也是。一次派多个任务时，只有这种任务失败，写的是同一句话。在各个列表里，其他机器和 Vibe Island 都算作没有配置。
+- 其他机器和 Vibe Island 还不能接任务：`/start`、`/send`、`/stop` 回答 `501`。一次派多个任务时，只有这种任务失败，写的是同一句话。在各个列表里，它们都算作没有配置。
 - 没有 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop`：它们会改成插件。在那之前，派给它们的任务回答 `400`。
 - 没有自己的命令行。Python 版的命令可以配合它用：`run`、`wait`、`show`、`send`、`cancel`、`sessions`、`targets` 和 `status`。
 - 用 `nohup` 启动，终端关掉时它还是会退出。
@@ -290,8 +302,8 @@ python3 -m unittest tests.test_ts       # 在仓库根目录跑，和 CI 一样�
 PAIHUO_TEST_SERVER="node ts/src/main.ts" python3 -m unittest tests.test_cli -v
 ```
 
-- `test/side.test.ts` 把大约 1500 个请求同时发给 `paihuo.py` 和这个版本；`test/side-cli.test.ts`、`test/side-acp.test.ts` 和 `test/side-plugins.test.ts` 让两边把同样的任务派给各种假 agent：快的、慢的、不出声的、话特别多的、失败的、叫不停的；`test/side-batches.test.ts` 则一次派好几个；`test/check.test.ts` 让两边检查同样的插件。回答、`registry.json` 和日志都必须一样。不一样的地方，原因写在各自的 `DIFFERENT` 里；它们测不到的写在下面。
-- `test/*_vectors.json` 是 `paihuo.py` 对各种难处理的输入给出的结果。改了 `paihuo.py` 之后要重新生成：`python3 ts/test/vectors.py > ts/test/vectors.json`，`acp_vectors`、`cli_vectors`、`core_vectors`、`http_vectors` 和 `plugin_vectors` 也一样。
+- `test/side.test.ts` 把大约 1700 个请求同时发给 `paihuo.py` 和这个版本；`test/side-cli.test.ts`、`test/side-acp.test.ts`、`test/side-a2a.test.ts` 和 `test/side-plugins.test.ts` 让两边把同样的任务派给各种假 agent：快的、慢的、不出声的、话特别多的、失败的、叫不停的；`test/side-batches.test.ts` 则一次派好几个；`test/side-a2a-server.test.ts` 像 A2A 客户端那样派任务，还让两个版本互相当对方的 agent；`test/check.test.ts` 让两边检查同样的插件。回答、`registry.json` 和日志都必须一样。不一样的地方，原因写在各自的 `DIFFERENT` 里；它们测不到的写在下面。
+- `test/*_vectors.json` 是 `paihuo.py` 对各种难处理的输入给出的结果。改了 `paihuo.py` 之后要重新生成：`python3 ts/test/vectors.py > ts/test/vectors.json`，`a2a_vectors`、`a2a_server_vectors`、`acp_vectors`、`cli_vectors`、`core_vectors`、`http_vectors` 和 `plugin_vectors` 也一样。
 - 设了 `PAIHUO_TEST_SERVER`，基于 `ServerCase` 的测试就会启动那个服务，而不是 `paihuo.py`；其他测试测的仍然是 `paihuo.py`。要用到 `paihuo.py` 模块内部的测试会跳过，并说明原因（见 [tests/outside.py](../tests/outside.py)）。`tests/test_ts.py` 里列了一批能通过的；`ts/test` 本来就在和 `paihuo.py` 对照的内容，那里只留了几个。
 - `test/pack.test.ts` 和 `test/pack-bundle.test.ts` 测的是下面说的安装包。后一个需要 esbuild，没装就跳过。
 - `npm run check` 检查类型，要先运行 `npm install`。
@@ -333,14 +345,14 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 
 ### 有意做得不一样的地方
 
-- `paihuo.py` 用 HTML 页面拒绝的请求，这里和其他错误一样回 JSON。回答用 HTTP/1.1，仍然是一个连接只处理一个请求。
+- `paihuo.py` 用 HTML 页面拒绝的请求，这里和其他错误一样回 JSON。回答用 HTTP/1.1，仍然是一个连接只处理一个请求。给 A2A 客户端的回答如果很慢，会分块发送，这样对方看得出有没有缺一截。
 - 一个请求最多用五分钟发完。超时回 `408`，什么都不执行。
 - 网址里的非 ASCII 字符（例如中文）要写成百分号编码，`curl` 自己不会做这件事，`curl -G --data-urlencode "q=..."` 会。没有编码就回 `400`，因为 Node 的解析器不收这样的网址。`paihuo.py` 会按 UTF-8 读。
 - 客户端走了，它的等待就结束；如果是一组 MCP 消息，排在后面的也不再执行。只关掉自己那一半连接的客户端照样会收到回答，但如果要等半秒以上，前面会先来最多两次 `100 Continue`：不写点东西，paihuo 分不清这两种情况。这样的客户端如果一秒多以后才走，要到等待结束时才会发现。
 - paihuo 退出时，等某一轮的客户端会得知它是怎么结束的；其他还在等的会收到 `503` 和 `paihuo is stopping`。`paihuo.py` 会直接断开。
 - `registry.json` 读不懂时，原文件留作 `registry.json.unreadable-<时间>`，并在 stderr 里说明。如果它是个链接、指向的文件又不在，paihuo 不会启动。
-- 配置文件和请求里的 `NaN`，以及 `1e999` 这种大得离谱的数字，都当作没写。所以 `timeout` 写成这样的目标会用默认时限，而 `paihuo.py` 会跳过这个目标。
-- 日志只读最后 32 MB，更早的 `RESULT:` 行找不到。如果光是最后一行就超过这个长度，读的是这一行开头的 32 MB。另外会读日志开头的 1 MB，用来找对话的编号和预览。
+- 配置文件和请求里的 `NaN`，以及 `1e999` 这种大得离谱的数字，都当作没写。所以 `timeout` 写成这样的目标会用默认时限，而 `paihuo.py` 会跳过这个目标。A2A 请求里的这两种都会被拒绝，和 `paihuo.py` 一样。
+- 日志只读最后 32 MB，更早的 `RESULT:` 行找不到。如果光是最后一行就超过这个长度，读的是这一行开头的 32 MB。另外会读日志开头的 1 MB，用来找对话的编号和预览。日志这么长时，A2A 客户端只会得知缺了「超过多少个字符」，不是准确的数目。
 - 所以一整段超过 32 MB 的 JSON 读不了：这一轮以 `FAIL extract` 结束；如果对话的编号别处都没有，下一次 `/send` 会得到 `410`。
 - 结论最多 2,000,000 个字符，取开头的部分。`paihuo.py` 会把 100 MB 的最后一行原样留下，之后每个列表里都有它。
 - 空出来的位置给排队最久的任务。只要有任务在排队，单独的 `/start` 或 `/send` 就会得到 `429`；`paihuo.py` 则是谁碰巧问到谁先得。
@@ -353,6 +365,14 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 - `plugins.json` 或 `plugin.json` 不是 JSON 时，哪里不对用的是我们自己的话，带行号和列号。`paihuo.py` 用的是 Python 的原话，每个 Python 版本都不一样。超过 50 MB 的文件不读。
 - 插件回答了提示之后才交回的文件不会列出，stderr 里会写一行。`paihuo.py` 通常也不列出，但什么都不说。
 - 插件会多得到一个 `SHLVL=1`，虽然它不在插件能拿到的变量清单里；`acp:` 目标的 agent 只在 paihuo 自己没有这个变量时才会得到。这里它们的输入是 socket，不这样做，`bash` 会当成是从别的电脑登录，去读 `~/.bashrc`。
+- A2A agent 的证书有问题时，原因用的是 Node 的话。信任哪些证书，看的是 Node 自带的清单，或者 `SSL_CERT_FILE` 指定的文件，不看系统信任什么。
+- A2A agent 的一个回答如果嵌套超过 1000 层，这一轮以 `FAIL invalid answer: nested too deeply` 结束。`paihuo.py` 能读多少层取决于 Python。
+- A2A agent 拒绝了 paihuo 自己生成的 `contextId` 以后，paihuo 不会再用它。`paihuo.py` 在一种情况下会在下一条消息里再试一次：对方随后的回答既没有任务，也没有它自己的编号。
+- 消息还没发出去，这一轮就被叫停时，消息不会再发给 A2A agent。
+- A2A agent 的任务结束时如果磁盘满了，它的结论（失败时则是原因）不会丢，稍后再写；其余的话可能不在日志里。如果日志写不进去，对方又没有给结论，这一轮以 `FAIL paihuo cannot write` 结束；在 `paihuo.py` 里，只要日志写不进去就是这样。
+- 日志已经写满时，最后那行「对方可能还在运行」照样会写进去。
+- A2A 客户端的任务结束时如果磁盘满了，客户端照样得知结果，记录稍后再写。在 `paihuo.py` 里，这个任务在腾出空间之前一直显示还在运行。
+- `token_file` 必须是普通文件，不能是管道；第一行最多 65,536 字节。
 - 只有带 `--check-plugin` 的命令行才按 `paihuo.py` 的方式解读。其他情况下只能写一个词，就是 paihuo 的目录；以 `-` 开头的一律拒绝，退出码 `2`，`--help` 也是。
 - 配置里或者 `folder` 写的 `~名字/...`，只认当前用户自己的名字。
 - Node 只按 UTF-8 读环境变量。值不是 UTF-8 时，agent 拿到的里面会有 U+FFFD；名字不是 UTF-8 的变量，agent 拿不到。

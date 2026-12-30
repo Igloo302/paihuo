@@ -126,6 +126,11 @@ export class Targets {
     return (await this.cli()).find((target) => target.name === name);
   }
 
+  /** The same for an `a2a:` target. */
+  async a2aTarget(name: string): Promise<A2aTarget | undefined> {
+    return (await this.a2a()).find((target) => target.name === name);
+  }
+
   /**
    * The variables that hold the token of a node or an A2A target. An agent must not get them: it
    * may print its environment. A name stays here also if its entry is gone, or the file is broken
@@ -154,12 +159,12 @@ export class Targets {
     return { acp: acp.length, cli: cli.length, a2a: a2a.length };
   }
 
-  /** Whether there is an `acp:` or `cli:` target with this id. It writes nothing either. */
-  async hasAgent(id: string): Promise<boolean> {
+  /** The `acp:` or `cli:` target with this id. It writes nothing either. */
+  async agent(id: string): Promise<AcpTarget | CliTarget | undefined> {
     const colon = id.indexOf(":");
     const [kind, name] = [id.slice(0, colon), id.slice(colon + 1)];
     const targets = kind === "acp" ? await this.acp() : kind === "cli" ? await this.cli() : [];
-    return targets.some((target) => target.name === name);
+    return targets.find((target) => target.name === name);
   }
 
   #path(file: File): string {

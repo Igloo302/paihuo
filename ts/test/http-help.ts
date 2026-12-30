@@ -133,8 +133,17 @@ export function takenApart(all: string): Raw {
     const colon = line.indexOf(":");
     return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
   });
-  const status = Number(/^HTTP\/1\.[01] (\d{3})/.exec(first)?.[1] ?? 0);
-  return { status, headers: new Map(headers), body: all.slice(end + 4), all };
+  const [status, sent] = [Number(/^HTTP\/1\.[01] (\d{3})/.exec(first)?.[1] ?? 0), all.slice(end + 4)];
+  const isChunked = headers.some(([name, value]) => name === "transfer-encoding" && value === "chunked");
+  return { status, headers: new Map(headers), body: isChunked ? unchunked(sent) : sent, all };
+}
+
+/** What comes in pieces, each after its size in bytes. */
+function unchunked(text: string): string {
+  const [, size = "0"] = /^([0-9a-f]+)\r\n/.exec(text) ?? [];
+  const bytes = Buffer.from(text);
+  const [start, end] = [size.length + 2, size.length + 2 + Number.parseInt(size, 16)];
+  return end === start ? "" : bytes.toString("utf8", start, end) + unchunked(bytes.toString("utf8", end + 2));
 }
 
 /**

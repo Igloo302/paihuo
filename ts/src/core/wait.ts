@@ -173,7 +173,7 @@ function rowWithConclusion(sid: string, entry: Entry): WaitRow {
 /** Calls `wake` whenever something has happened that may end a wait. Returns a function that ends that. */
 export type Listen = (wake: () => void) => () => void;
 
-function changesOf(store: Store, sids: readonly string[]): Listen {
+export function changesOf(store: Store, sids: readonly string[]): Listen {
   const all = new Set(sids);
   return (wake) => store.on(({ sid }) => {
     if (all.has(sid)) wake();
@@ -185,7 +185,7 @@ function changesOf(store: Store, sids: readonly string[]): Listen {
  * its answer are of one moment.
  */
 export async function untilOver(
-  parts: WaitParts,
+  parts: Pick<WaitParts, "store" | "clock" | "ending">,
   { gone }: Caller,
   listen: Listen,
   timeout: number,
@@ -204,6 +204,16 @@ export async function untilOver(
     if (ending.aborted) return refusal(503, "paihuo is stopping");
     await news(clock, listen, [gone, ending], end - clock.now());
   }
+}
+
+/**
+ * An answer that tells what sessions do, when all of that is on the disk or the disk has refused
+ * it. As in untilOver(): a crash could make a failure of a turn that somebody was told to be done.
+ */
+export async function onceSaved<T>(store: Store, answer: T | Promise<T>): Promise<T> {
+  const found = await answer;
+  await store.saved().catch(() => undefined); // The writer has told why.
+  return found;
 }
 
 /** Until there is something new, the time is up, or there is no reason to wait any more. */

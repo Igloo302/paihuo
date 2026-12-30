@@ -25,7 +25,7 @@ import type { Way } from "./acp-words.ts";
 import { WORDS_MAX } from "./answer.ts";
 import { STOPPED } from "./conclusion.ts";
 import type { Fields } from "./frozen.ts";
-import { withInbound } from "./inbound.ts";
+import { afterMistake, withInbound } from "./inbound.ts";
 import type { Places } from "./places.ts";
 import { STOP_MS } from "./turns.ts";
 
@@ -189,7 +189,7 @@ export class AcpSession {
 
   /** The whole turn. It never fails: whatever happens, the turn gets an end. */
   async #turn(text: string, said: SaidText, fault: Fault | null): Promise<void> {
-    const { store, logs, say } = this.#parts;
+    const { store, logs, clock, say } = this.#parts;
     const number = store.turnOf(this.sid);
     try {
       const asked = fault === null ? this.#ask(text, said) : Promise.reject(fault.error);
@@ -199,7 +199,7 @@ export class AcpSession {
       if (problem !== null) say(`cannot write a log: ${describeError(problem.error)}`);
     } catch (error) {
       say(traceOf(error));
-      store.change(this.sid, "end", { activity: "failed", result: "FAIL internal error", expired: true, settled: true }, number);
+      store.change(this.sid, "end", afterMistake(store.get(this.sid), clock), number);
       await this.giveUp();
     }
   }
