@@ -18,8 +18,11 @@ import { HandDisk, full, turn } from "./store-help.ts";
 
 const { SESSION_STAYS: STAYS, RUNS_ON } = cliVectors.words;
 const FINE = { exit_code: 0, stdout: "", stderr: "" };
-/** For a minute. It has an end of its own, because a test run may be killed. */
-const GOES_ON = "n=0; while [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done";
+/**
+ * For a minute. It has an end of its own, because a test run may be killed. The steps are long: between
+ * two of them a shell misses a SIGINT, and with steps of 0.1 s that was one of forty.
+ */
+const GOES_ON = "n=0; while [ $n -lt 35 ]; do sleep 1.7; n=$((n+1)); done";
 /** Says one line, and goes on until it is ended. */
 const HANGS = `echo up; ${GOES_ON}`;
 /** Remembers what it was told, in a file next to the logs. */
