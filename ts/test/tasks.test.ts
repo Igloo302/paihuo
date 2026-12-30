@@ -1,4 +1,4 @@
-/** Which agent gets a task. What a command does with it is in cli.test.ts, what an agent that stays does in acp.test.ts, and several at once are in batch.test.ts. */
+/** Which agent gets a task. What a command does with it is in cli.test.ts, what an agent that stays does in acp.test.ts, one on another machine is in a2a.test.ts, and several at once are in batch.test.ts. */
 
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,6 +9,7 @@ import type { TestContext } from "node:test";
 import { Core } from "../src/core/core.ts";
 import type { Answer, Caller, StartQuestion } from "../src/core/core.ts";
 import { writeSpeakers } from "./acp-help.ts";
+import { Far, task } from "./a2a-help.ts";
 import { cliVectors, shell, writeTargets } from "./cli-help.ts";
 import { installation } from "./core-help.ts";
 import { enable, writePlugin } from "./plugin-help.ts";
@@ -37,16 +38,14 @@ async function begun(t: TestContext, sessions: object = {}) {
 }
 
 test("what has its own step says so, and what is not there is refused", async (t) => {
-  const { core, start, home } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a" }, "box/cli-1": { node: "box" } });
-  assert.deepEqual(await start({ target: "a2a:far" }), later("/start for a2a: targets"));
+  const { core, start, home } = await begun(t, { "acp-1": { kind: "acp" }, "a2a-1": { kind: "a2a", expired: true }, "box/cli-1": { node: "box" } });
   for (const target of ["box/cli:x", "box/echo:one"]) assert.deepEqual(await start({ target }), later("/start on another machine"));
   assert.deepEqual(await start({ target: "echo:none" }), { status: 400, body: { error: "unknown echo target" } });
   assert.deepEqual(await start({ target: "bad:one" }), { status: 400, body: { error: "plugin cannot be used", stderr: "there is no plugins/bad/plugin.json" } });
   for (const kind of ["acp", "a2a", "cli", "grokbot", "gemini", "doubao"]) {
     assert.deepEqual(await start({ target: `${kind}:none` }), { status: 400, body: { error: `unknown ${kind} target` } });
   }
-  assert.deepEqual(await core.send(me, { sid: "a2a-1", text: "x" }), later("/send for a2a: sessions"));
-  assert.deepEqual(await core.stop(me, "a2a-1"), later("/stop for a2a: sessions"));
+  assert.deepEqual(await core.send(me, { sid: "a2a-1", text: "x" }), { status: 410, body: { error: "a2a session expired" } });
   assert.deepEqual(await core.send(me, { sid: "acp-1", text: "x" }), { status: 410, body: { error: "acp session expired" } });
   const gone = { status: 410, body: { error: "node is gone" } };
   assert.deepEqual([await core.send(me, { sid: "box/cli-1", text: "x" }), await core.stop(me, " box/cli-1 ")], [gone, gone]);
@@ -74,6 +73,26 @@ test("a task that names what its target cannot use is told so, if it has begun",
     assert.equal((await core.archive(me, sid)).status, 200);
   }
   assert.deepEqual((await start({ target: "cli:none", model: "m" })).body, { error: "unknown cli target" });
+});
+
+test("an agent on another machine gets the text and nothing else", async (t) => {
+  const { core, folder, start, home } = await begun(t);
+  const far = (await Far.listening(t)).script("SendMessage", task("completed", { outputs: ["RESULT: one"] }), task("completed", { outputs: ["two"] }));
+  writeFileSync(join(folder, "a2a-targets.json"), JSON.stringify([{ name: "far", url: far.url }]));
+  const all = { target: "a2a:far", text: "do it", folder: `${home}/secret`, model: "secret", effort: "secret", run: "secret", report: true };
+  const { status, body } = await start(all);
+  const sid = String(body["sid"]);
+  assert.deepEqual([status, body["ignored"], body["run"]], [200, ["folder", "model", "effort"], "secret"]);
+  const { body: over } = await core.wait(me, { run: "secret", timeout: 20, summary: true });
+  assert.match(String(over["summary"]), /^1\/1 ok\n- \[ok\] a2a:far \(a2a-[0-9a-f-]+\): one$/);
+  assert.equal((await core.send(me, { sid: sid.slice(0, 12), text: "more" })).status, 200);
+  await core.wait(me, { sid, timeout: 20 });
+  assert.equal((await core.show(me, { sid, limit: null, offset: 0, extract: "result" })).body["found"], false);
+  assert.equal((await core.archive(me, sid)).status, 200);
+  assert.deepEqual(await core.send(me, { sid, text: "x" }), { status: 410, body: { error: "a2a session expired" } });
+  assert.deepEqual(far.messages().map(({ parts }) => parts), [[{ text: `do it\n\n${cliVectors.words.REPORT_SUFFIX}` }], [{ text: "more" }]]);
+  const sent = JSON.stringify(far.heard);
+  for (const secret of ["secret", sid.slice(4), folder]) assert.ok(!sent.includes(secret), secret);
 });
 
 test("no agent gets a token, also if the file that names it has changed since", async (t) => {

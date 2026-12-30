@@ -4,13 +4,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
-import { Acp, endSessions } from "../src/core/acp.ts";
+import { Acp } from "../src/core/acp.ts";
 import type { AcpParts } from "../src/core/acp.ts";
 import type { AcpSession } from "../src/core/acp-session.ts";
 import type { Answer } from "../src/core/answer.ts";
 import { Folders } from "../src/core/folders.ts";
 import { Logs } from "../src/core/logs.ts";
-import { Places } from "../src/core/places.ts";
+import { Places, endAllIn } from "../src/core/places.ts";
 import type { Line } from "../src/core/places.ts";
 import { Plugins } from "../src/core/plugins.ts";
 import { Store } from "../src/core/store.ts";
@@ -156,7 +156,7 @@ export async function acpRunner(t: TestContext, speakers: Speakers, options: Acp
   };
   const acp = new Acp(parts);
   end = async () => {
-    const all = Promise.all([endSessions(places, "test over"), agents.endAll()]).then(() => store.end());
+    const all = Promise.all([endAllIn(places, "test over"), agents.endAll()]).then(() => store.end());
     await (clock instanceof HandClock ? passing(clock, all) : all);
   };
   const field = (sid: string, name: string): JsonValue | undefined => store.get(sid)?.get(name);

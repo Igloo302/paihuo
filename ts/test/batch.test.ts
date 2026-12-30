@@ -99,7 +99,7 @@ describe("a batch", () => {
       { text: "one", id: "a", model: "m" }, { target: "cli:none" }, { target: "cli:fail" }, { folder: "relative" },
       { target: "a2a:far" }, { target: "claude" }, { text: "FAIL no tests" }, { text: "last" },
     ], { most: 3, run: "r" });
-    const [first, none, fail, folder, later, island, soft, last] = rowsIn(answer);
+    const [first, none, fail, folder, far, island, soft, last] = rowsIn(answer);
     const { sid, duration_sec: spent, ...row } = first ?? {};
     assert.deepEqual([typeof sid, spent instanceof Float], ["string", true]);
     const right = { id: "a", target: "cli:echo", activity: "done", status: "ok", result: "one", process_exit_code: 0, ignored: ["model"] };
@@ -109,7 +109,7 @@ describe("a batch", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(none)), { id: "t2", target: "cli:none", ...lost, result: `FAIL ${error}`, error });
     assert.deepEqual([fail?.["status"], fail?.["result"], fail?.["process_exit_code"]], ["failed", "FAIL exit 3: no", 3]);
     assert.match(String(folder?.["error"]), /^folder must be an absolute path/);
-    assert.match(String(later?.["error"]), /^\/start for a2a: targets is not in the TypeScript version/);
+    assert.deepEqual([far?.["error"], far?.["stderr"]], ["a2a start failed", "cannot connect: Connection refused"]);
     assert.match(`${island?.["error"]}\n${island?.["stderr"]}`, /^\[Errno 2\] No such file[^\n]+\n\[Errno 2\]/);
     assert.deepEqual([soft?.["status"], soft?.["result"], last?.["result"]], ["failed", "FAIL no tests", "last"]);
     const { sessions: _sessions, summary, ...others } = answer.body;
@@ -227,9 +227,9 @@ describe("agents that stay after their turn", () => {
     const { batch, core, go, look, wait } = await begun(t);
     const waits = Array.from({ length: 4 }, () => acp("waits"));
     await batch([...waits, acp("answers"), { target: "cli:echo", text: "quick" }], { most: 6, run: "r", timeout: null });
-    // A command needs no place of theirs.
-    await until("the command is over", async () => states(await look("r"))[5] === "ok");
-    assert.deepEqual(states(await look("r")), ["running", "running", "running", "running", "queued", "ok"]);
+    // A command needs no place of theirs. It may be over before the last of the four agents is up.
+    const four = ["running", "running", "running", "running"];
+    await until("four run, and the command is over", async () => states(await look("r")).join() === [...four, "queued", "ok"].join());
     go();
     assert.deepEqual(results(await wait("r")), ["waited", "waited", "waited", "waited", "fine", "quick"]);
     const late = await batch([acp("hangs", { limit: 0.3 }), acp("answers", { limit: 20 })], { run: "late" });

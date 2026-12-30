@@ -11,7 +11,7 @@ import { replaceFile } from "../src/os/files.ts";
 import { Float } from "../src/os/json.ts";
 import type { JsonValue } from "../src/os/json.ts";
 import { lockLog } from "../src/os/lock.ts";
-import { cliVectors, nobody, runner, shell, talker, writeTargets } from "./cli-help.ts";
+import { cliVectors, nobody, plain, runner, shell, talker, writeTargets } from "./cli-help.ts";
 import type { Runner } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
 import { HandDisk, full, turn } from "./store-help.ts";
@@ -213,6 +213,9 @@ test("a mistake of ours ends the turn, and stderr says where it is", async (t) =
     assert.match(line, /^TypeError: a slip\n +at .*cli\.test\.ts/);
     assert.deepEqual(others, []);
   }
+  // Else its client would wait for ever.
+  const { turns: found } = plain(place.field("cli-1", "inbound") ?? null) as { turns: { state: string; result: string }[] };
+  assert.deepEqual(found.map(({ state, result }) => [state, result]), [["completed", "one"], ["failed", "FAIL internal error"]]);
 });
 
 test("no turn leaves a file open", async (t) => {
@@ -253,8 +256,8 @@ describe("a stop", () => {
     const place = await runner(t, [shell("hangs", HANGS)], { disk });
     const sid = await place.start("hangs");
     await said(place, sid);
-    const { store, queue, logs, say } = place.parts;
-    const parts = { store, queue, logs, say, acp: nobody, cli: place.cli };
+    const { store, queue } = place.parts;
+    const parts = { store, queue, acp: nobody, a2a: nobody, cli: place.cli };
     isFull = true;
     await assert.rejects(archive(parts, sid), { code: "ENOSPC" });
     assert.deepEqual([place.cli.runs(sid), place.field(sid, "result"), place.field(sid, "archived")], [false, "FAIL stopped", undefined]);
@@ -286,8 +289,8 @@ describe("a stop", () => {
     const started = place.start("talks");
     await until("it is being written", () => disk.isBusy);
     const [sid = ""] = place.store.sids(); // Somebody has seen it in the list.
-    const { store, queue, logs, say } = place.parts;
-    const archived = archive({ store, queue, logs, say, acp: nobody, cli: place.cli }, sid);
+    const { store, queue } = place.parts;
+    const archived = archive({ store, queue, acp: nobody, a2a: nobody, cli: place.cli }, sid);
     await turn();
     const refused = assert.rejects(started, { code: "ENOSPC" });
     await disk.end(full());

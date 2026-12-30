@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { isHttpUrl, pathOfFile, queryFields, splitTarget, unquote } from "../src/os/url.ts";
+import { isHttpUrl, isThisMachine, originOf, partsOf, pathFrom, pathOfFile, queryFields, quote, splitTarget, unquote } from "../src/os/url.ts";
+import { a2aVectors } from "./a2a-help.ts";
 import { coreVectors } from "./core-help.ts";
 import { httpVectors } from "./http-help.ts";
 
@@ -16,6 +17,40 @@ test("in brackets there has to be an address of version 6", () => {
   }
   assert.equal(isHttpUrl("https://[fe80::1%25en0]:8977/a"), true); // It cannot be asked, and says so then.
   assert.equal(isHttpUrl("https://[2001:db8::1]:8977?x"), true);
+});
+
+test("where a request to an address goes", () => {
+  for (const { url, origin } of a2aVectors.places) {
+    const { protocol, hostname, port, host } = originOf(url);
+    const usual = protocol === "https:" ? 443 : 80;
+    assert.deepEqual([protocol.slice(0, -1), hostname.replace(/^\[|\]$/g, ""), Number(port) || usual], origin, url);
+    assert.equal(host, port === "" ? hostname : `${hostname}:${port}`);
+  }
+  // Two that are one have the same words, and nothing of a name is repaired: "127.1" would be this machine then.
+  assert.deepEqual(originOf("HTTP://X:0080/a"), originOf("http://x/b"));
+  assert.deepEqual(originOf("https://127.1:80"), { protocol: "https:", hostname: "127.1", port: "80", host: "127.1:80" });
+  assert.equal(originOf("http://[FE80::1%25En0]").hostname, "[fe80::1%25En0]");
+});
+
+test("which addresses are this machine", () => {
+  for (const { host, near } of a2aVectors.hosts) assert.equal(isThisMachine(originOf(`http://${host}:80/`)), near, host);
+});
+
+test("the parts of an address", () => {
+  assert.deepEqual(partsOf("HTTP://X:1/a/../b;c?d?e"), { scheme: "http", place: "X:1", path: "/a/../b;c", query: "d?e" });
+  assert.deepEqual(partsOf("a/b:c#d?e"), { scheme: null, place: null, path: "a/b:c", query: null });
+  assert.equal(partsOf("//[x"), null);
+});
+
+test("where a path in a document leads", () => { // More of them are in a2a-words.test.ts.
+  assert.equal(pathFrom("http://x/a/b?c", "d?e#f"), "/a/d?e");
+  assert.equal(pathFrom("http://x/a/b?c", " \0 \thttp://y"), "/"); // Newer versions of Python take these away, and older ones do not.
+  assert.equal(pathFrom("http://x/a", "mailto:x"), null);
+});
+
+test("a name as a part of a path", () => { // More of them are in a2a-server.test.ts.
+  assert.equal(quote("cli:a/b c%\u{1f600}~", ":"), "cli:a%2Fb%20c%25%F0%9F%98%80~");
+  assert.equal(unquote(quote("cli:a/b c%\u{1f600}~\0")), "cli:a/b c%\u{1f600}~\0");
 });
 
 test("what a request asks for", () => {

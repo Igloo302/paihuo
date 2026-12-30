@@ -18,7 +18,8 @@ import type { Command, RunParts } from "./cli-run.ts";
 import { PREVIEW_MAX, argumentsOf, sessionIdIn } from "./cli-words.ts";
 import type { Folders } from "./folders.ts";
 import type { Entry } from "./frozen.ts";
-import { inboundTurns, recordNextTurn, withInbound } from "./inbound.ts";
+import { afterMistake, inboundField, inboundTurns, recordNextTurn, withInbound } from "./inbound.ts";
+import type { Context } from "./inbound.ts";
 import type { Line } from "./places.ts";
 import { isKind } from "./session.ts";
 import type { CliTarget } from "./targets.ts";
@@ -41,6 +42,8 @@ export interface NewTask {
   readonly text: string;
   readonly run: string | null;
   readonly folder: string | null;
+  /** If an A2A client gives it. */
+  readonly inbound?: Context;
 }
 
 /** What a new task needs before it can have a place. */
@@ -62,7 +65,7 @@ export class Cli {
    */
   async start(task: NewTask, line: Line | null = null): Promise<Answer> {
     const { store, turns, queue, clock } = this.#parts;
-    const { name, text, run } = task;
+    const { name, text, run, inbound } = task;
     const sid = `cli-${crypto.randomUUID()}`;
     let ready = await this.#checked(task); // What is wrong with it shows at once.
     if ("status" in ready) return ready;
@@ -80,7 +83,7 @@ export class Cli {
     const entry = {
       ...{ target: `cli:${name}`, run, at: utcStamp(clock.date()), kind: "cli", folder },
       ...{ activity: "processing", result: "", preview: firstCharacters(text, PREVIEW_MAX), expired: false, extract },
-      ...(conversation === null ? {} : { session }),
+      ...{ ...(conversation === null ? {} : { session }), ...(inbound === undefined ? {} : { inbound: inboundField(inbound, clock) }) },
     };
     // In the queue too: somebody may see it in the list and stop it before we have answered.
     await this.#recorded(turn, () => queue.run(sid, () => store.record(sid, "begin", entry)));
@@ -228,7 +231,7 @@ export class Cli {
       store.change(sid, "end", await withInbound(sid, store.get(sid), fields, logs, clock), number);
     } catch (error) {
       say(traceOf(error));
-      store.change(sid, "end", { activity: "failed", result: "FAIL internal error", expired: true, settled: true }, number);
+      store.change(sid, "end", afterMistake(store.get(sid), clock), number);
     }
     turns.free(turn);
     await store.saved().catch(() => undefined); // The writer has told why, and tries again.

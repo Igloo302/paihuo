@@ -11,7 +11,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 
-import { sleep, systemClock } from "../os/clock.ts";
+import { sleep, systemClock, within } from "../os/clock.ts";
 import { Room } from "../os/output.ts";
 import { VERSION } from "../version.ts";
 import { BODY_MAX, refuse } from "./reply.ts";
@@ -23,6 +23,7 @@ const LOOKS = 2;
 export const DROP_MAX = 10_000_000;
 /** What each piece counts besides. Else 10 MB in chunks of one byte take seconds, for all others too. */
 const PIECE = 100;
+const JSON_TYPE = "application/json; charset=utf-8";
 
 /** The time of a client was over before all of its body was here. */
 export class LateError extends Error {
@@ -40,15 +41,21 @@ export interface Limits {
   readonly endMs: number;
   /** How long after the last word of a client we look whether it is still there, and then once more. */
   readonly leftMs: number;
+  /** After so much silence a client that waits for a slow answer gets a sign of life. */
+  readonly aliveMs: number;
 }
 
 export class Exchange implements Request {
   readonly #request: IncomingMessage;
   readonly #response: ServerResponse;
   readonly #limits: Limits;
+  readonly #port: number;
   readonly #gone = new AbortController();
   /** The answer is with the system, or there is nobody to get it. */
   readonly over: Promise<void>;
+  /** The head of the answer is out. */
+  #hasBegun = false;
+  /** All of it is. */
   #hasAnswered = false;
   #isBroken = false;
   #isLate = false;
@@ -59,6 +66,7 @@ export class Exchange implements Request {
     this.#response = response;
     this.#limits = limits;
     const { socket } = request;
+    this.#port = socket.localPort ?? 0;
     this.over = new Promise((resolve) => {
       socket.once("finish", resolve);
       socket.once("close", resolve);
@@ -79,6 +87,10 @@ export class Exchange implements Request {
 
   get target(): string {
     return this.#request.url ?? "";
+  }
+
+  get port(): number {
+    return this.#port;
   }
 
   get gone(): AbortSignal {
@@ -143,14 +155,15 @@ export class Exchange implements Request {
     if (httpVersion !== "1.1") return; // An old one would take it for the answer.
     for (let look = 1; look <= LOOKS; look += 1) {
       await sleep(systemClock, this.#limits.leftMs);
-      if (this.#hasAnswered || socket.destroyed) return;
+      if (this.#hasBegun || socket.destroyed) return;
       this.#response.writeContinue();
     }
   }
 
   /** Sends the answer, and ends the connection as soon as the client can have it. */
-  answer(reply: Reply): void {
-    this.#hasAnswered = true;
+  async answer(reply: Reply): Promise<void> {
+    if (reply.later !== undefined) return this.#answerSlowly(reply, reply.later);
+    [this.#hasBegun, this.#hasAnswered] = [true, true];
     const { socket, complete } = this.#request;
     socket.setTimeout(this.#limits.silentMs);
     this.#response.writeHead(reply.status, headersOf(reply));
@@ -162,6 +175,24 @@ export class Exchange implements Request {
     this.#response.flushHeaders();
     if (reply.text !== null && this.method !== "HEAD") this.#response.write(reply.text);
     leave(socket, this.#limits);
+  }
+
+  /** Its length is not known yet, so it goes out in pieces: if the last one is missing, the client can tell. */
+  async #answerSlowly(reply: Reply, later: Promise<string>): Promise<void> {
+    this.#hasBegun = true;
+    this.#response.writeHead(reply.status, headersOf({ ...reply, headers: { "Content-Type": JSON_TYPE, ...reply.headers } }));
+    let text: string | undefined;
+    do {
+      this.#response.write(" ");
+      text = await within(systemClock, this.#limits.aliveMs, later).catch((error: unknown) => {
+        if (!this.gone.aborted) throw error;
+        return undefined; // Nobody waits for it any more.
+      });
+      if (this.gone.aborted) return;
+    } while (text === undefined);
+    this.#hasAnswered = true;
+    this.#request.socket.setTimeout(this.#limits.silentMs);
+    this.#response.end(text);
   }
 }
 
@@ -184,7 +215,7 @@ export function answerRaw(socket: Duplex, status: number, error: string, limits:
 
 function headersOf({ text, headers }: Reply): Record<string, string> {
   const length = String(Buffer.byteLength(text ?? ""));
-  const body = { "Content-Type": "application/json; charset=utf-8", "Content-Length": length };
+  const body = { "Content-Type": JSON_TYPE, "Content-Length": length };
   // The command of paihuo knows by Server to whom it gives the key.
   const all = { Server: `paihuo/${VERSION}`, "Cache-Control": "no-store", Connection: "close" };
   return { ...all, ...(text === null ? {} : body), ...headers };

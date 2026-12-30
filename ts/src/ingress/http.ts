@@ -44,10 +44,10 @@ export function routes(core: Core, key: Key, say: (line: string) => void): Handl
     switch (request.method) {
       case "GET":
         if (path === "/health") return given(await health(core));
-        if (path.startsWith("/a2a/") || path.startsWith("/.well-known/")) return a2aCard(core, path);
+        if (path.startsWith("/a2a/") || path.startsWith("/.well-known/")) return a2aCard(core, path, request);
         return hasKey ? get(core, request, path, query) : unauthorized();
       case "POST":
-        return hasKey ? post(core, request, path, say) : unauthorized();
+        return hasKey ? post(core, request, path, query, say) : unauthorized();
       case "DELETE":
         if (hasKey && MCP_PATHS.includes(path)) return mcpDelete(request);
         break;
@@ -95,8 +95,8 @@ async function get(core: Core, request: Request, path: string, query: string): P
   });
 }
 
-async function post(core: Core, request: Request, path: string, say: (line: string) => void): Promise<Reply> {
-  if (path.startsWith("/a2a/")) return a2aCall(core, path, request);
+async function post(core: Core, request: Request, path: string, query: string, say: (line: string) => void): Promise<Reply> {
+  if (path.startsWith("/a2a/")) return a2aCall(core, path, query, request, say);
   if (MCP_PATHS.includes(path)) return mcpPost(core, request, say);
   const body = objectIn(await request.body());
   if (body === null) return refuse(400, "invalid json");

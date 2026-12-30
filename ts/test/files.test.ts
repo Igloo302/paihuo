@@ -329,8 +329,8 @@ describe("reading", () => {
       const found = await files.readStart(path, most);
       return found && [found.bytes.toString(), found.cut];
     };
-    const end = async (most: number) => {
-      const found = await files.readEnd(path, most);
+    const end = async (most: number, of?: number) => {
+      const found = await files.readEnd(path, most, of);
       return found && [found.bytes.toString(), found.cut];
     };
     assert.deepEqual(await start(12), ["派活派活", false]);
@@ -342,6 +342,9 @@ describe("reading", () => {
     assert.deepEqual(await end(11), ["活派活", true]);
     assert.deepEqual(await end(3), ["活", true]);
     assert.deepEqual(await end(0), ["", true]);
+    // As if the file ended earlier. Whoever says where has to know whether that is within a character.
+    assert.deepEqual([await end(100, 6), await end(6, 6), await end(5, 6), await end(3, 9)], [["派活", false], ["派活", false], ["活", true], ["派", true]]);
+    assert.deepEqual([await end(100, 7), await end(100, 100), await end(100, 0)], [["派活\ufffd", false], ["派活派活", false], ["", false]]);
   });
 
   test("a large file does not come into memory as a whole", async (t) => {

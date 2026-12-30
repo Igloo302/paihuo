@@ -23,12 +23,16 @@ export async function start(core: Core, caller: Caller, fields: Fields, usual: n
 export function startQuestion(fields: Fields): StartQuestion {
   const target = fields("target");
   if (typeof target !== "string" || strip(target) === "") throw new WrongValue("target required");
-  const [text, report] = [wordsIn(fields), fields("report") ?? null];
+  const [text, options] = [wordsIn(fields), optionsIn(fields)];
+  return { target: strip(target), text, ...options, model: optionIn(fields, "model"), effort: optionIn(fields, "effort") };
+}
+
+/** What a task can have over A2A too. */
+export function optionsIn(fields: Fields): Pick<StartQuestion, "report" | "run" | "folder"> {
+  const report = fields("report") ?? null;
   // Any other text or number is a no.
   if (report instanceof Float || isJsonList(report) || isJsonObject(report)) throw new WrongValue("report must be a boolean");
-  const run = runIn(fields);
-  const [folder, model, effort] = [optionIn(fields, "folder"), optionIn(fields, "model"), optionIn(fields, "effort")];
-  return { target: strip(target), text, report: isYes(report), run, folder, model, effort };
+  return { report: isYes(report), run: runIn(fields), folder: optionIn(fields, "folder") };
 }
 
 function optionIn(fields: Fields, name: "folder" | "model" | "effort"): string | null {

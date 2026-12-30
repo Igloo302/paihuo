@@ -19,10 +19,11 @@ import { systemClock } from "./clock.ts";
 import type { Clock } from "./clock.ts";
 import { errorCode, systemWords } from "./errors.ts";
 import { Room } from "./output.ts";
+import { isPath } from "./url.ts";
+import type { Origin } from "./url.ts";
 
 export const CONNECT_MS = 10_000;
 const HEADERS_MAX = 65_536;
-const PATH = /^\/[!-~]*$/;
 
 /**
  * What has to be in the environment when Node is started for paihuo.
@@ -36,7 +37,7 @@ export const NODE_NEEDS = { UV_THREADPOOL_SIZE: "32" } as const;
 
 export interface Question {
   /** Only the scheme, the host and the port of it count. */
-  readonly to: URL;
+  readonly to: Origin;
   readonly method: "GET" | "POST";
   /** Path and query, as they go out. */
   readonly path: string;
@@ -139,7 +140,7 @@ function late(): Cut {
 /** A request that would not be one, or be two, is a mistake of ours: it must not even connect. */
 function check({ to, path, headers = {} }: Question): void {
   if (!["http:", "https:"].includes(to.protocol)) throw new TypeError("not an http address");
-  if (!PATH.test(path)) throw new TypeError("not a path for a request");
+  if (!isPath(path)) throw new TypeError("not a path for a request");
   for (const [name, value] of Object.entries(headers)) {
     validateHeaderName(name);
     validateHeaderValue(name, value);
@@ -287,6 +288,6 @@ function reasonOf(error: unknown): string {
   if (code === "ERR_TLS_CERT_ALTNAME_INVALID") return "the certificate is not valid for this name";
   // An error of the TLS library also has the names of its files and functions in its message.
   if (error instanceof Error && "library" in error && "reason" in error) return `TLS: ${error.reason}`;
-  const words = systemWords(error);
+  const [words = ""] = systemWords(error).split("; if the root CA", 1); // What follows is advice for programmers.
   return words === "socket hang up" ? "Remote end closed connection without response" : words;
 }

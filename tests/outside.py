@@ -6,7 +6,8 @@ The server is a process of its own in the folder of the test, and a test reaches
 through its files only. One that wants more of the module of paihuo.py is skipped and says what.
 What the module only reads is still that of paihuo.py, so its texts and limits count. Four things
 that tests change in it have another way in: the usual time limit of a turn, the end of idle
-sessions, the folders that are allowed, and HOME. And check_plugin() runs the command for that.
+sessions, the folders that are allowed, and HOME. The pauses over A2A do not change.
+And check_plugin() runs the command for that.
 """
 
 import contextlib
@@ -29,7 +30,9 @@ END_SEC = 15
 READS = ("acp_log_path", "acp_stderr_path", "created_sec", "files_folder", "load_registry", "log_size", "read_acp_log")
 READS += ("read_folder_roots", "registry_session", "run_sids")
 HOME = os.environ.get("HOME")
-KINDS = ("acp", "cli")  # Of the agents of this machine that the other server can start. Each step makes it longer.
+KINDS = ("acp", "cli", "a2a")  # Of the agents that the other server can start. Each step makes it longer.
+# So often an A2A agent is asked. With the usual times a test only takes longer.
+FASTER = ("REMOTE_POLL_SEC", "REMOTE_POLL_MAX_SEC", "REMOTE_SETTLE_SEC")
 LISTENS = re.compile(r"^paihuo listening on http://127\.0\.0\.1:(\d+)$", re.M)
 
 
@@ -72,6 +75,9 @@ class Module(object):
             entries = self._module.load_registry()["sessions"].items()
             kind = name[:3].lower()  # A command has a place only during its turn, an agent until its session is over.
             return Live((sid, None) for sid, entry in entries if entry.get("kind") == kind and not entry.get("expired"))
+        if name == "REMOTE_LIVE":  # Its sessions do not end by themselves.
+            entries = self._module.load_registry()["sessions"].items()
+            return Live((sid, None) for sid, entry in entries if entry.get("kind") == "a2a" and entry.get("activity") == "processing")
         if name == "reap_acp_idle" and self._idle_ends:
             return self._end_idle
         if name == "check_plugin":
@@ -110,6 +116,8 @@ class Module(object):
             self.__dict__["_idle_ends"] = value == 0
         elif name == "FOLDER_ROOTS":
             self._server.allow(value)
+        elif name in FASTER or (name == "A2A_KEEP_ALIVE_SEC" and value < self._module.A2A_KEEP_ALIVE_SEC):
+            pass  # A slow answer to an A2A client begins after the usual two seconds.
         elif name in ("ACP_TURN_HARD_SEC", "CLI_TURN_HARD_SEC") and isinstance(value, int) and value > 0:
             path = getattr(self._module, name[:3] + "_TARGETS_PATH")
             with open(path, encoding="utf-8") as fh:

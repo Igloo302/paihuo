@@ -203,6 +203,12 @@ export class Places<T extends { readonly sid: string }> {
   }
 }
 
+/** Ends all that have a place, side by side, and gives nobody one any more. */
+export async function endAllIn<T extends { readonly sid: string; stop(reason: string): Promise<void> }>(places: Places<T>, reason: string): Promise<void> {
+  places.close();
+  await Promise.all(places.all().map((one) => one.stop(reason)));
+}
+
 function isFull(name: string): Answer {
   return refusal(429, `${name} concurrency limit`);
 }

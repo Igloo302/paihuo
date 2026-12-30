@@ -8,6 +8,7 @@ import {
   isJsonObject,
   isTruthy,
   parseJson,
+  parseOpenJson,
   parsePythonJson,
   pythonJsonIn,
   pythonStr,
@@ -133,6 +134,13 @@ test("a value as a text and as a condition, as Python has them", () => {
     assert.equal(isTruthy(parseJson(json)), isTrue, json);
   }
   assert.deepEqual([undefined, new Float(0), new Float(-0), 0n].map(isTruthy), [false, false, false, false]);
+});
+
+test("a call may have a number that is too large, but none that is no JSON", () => {
+  const [large, small, one] = parseOpenJson("[1e999, -1e999, 1e3]") as readonly JsonValue[];
+  assert.deepEqual([large, small, one].map(asNumber), [Infinity, -Infinity, 1000]);
+  assert.throws(() => writeJson(large ?? null), RangeError);
+  for (const bad of ["NaN", "[Infinity]", "-Infinity", "9".repeat(4001), "[".repeat(501), ""]) assert.throws(() => parseOpenJson(bad), JsonError, bad.slice(0, 20));
 });
 
 test("numbers that only Python writes count as nothing where they may come", () => {

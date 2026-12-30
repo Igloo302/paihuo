@@ -23,7 +23,7 @@ test("core/ knows nothing of HTTP, of a key or of a socket", () => {
   assert.ok(found.length >= 8);
   for (const { name, text } of found) {
     for (const from of imported(text)) {
-      const isAllowed = /^\.\/[a-z-]+\.ts$|^\.\.\/(os\/[a-z-]+|version)\.ts$|^node:(fs|fs\/promises|os|path)$/.test(from);
+      const isAllowed = /^\.\/[a-z0-9-]+\.ts$|^\.\.\/(os\/[a-z-]+|version)\.ts$|^node:(fs|fs\/promises|os|path)$/.test(from);
       assert.ok(isAllowed, `${name} imports ${from}`);
     }
     // The environment belongs to who starts the server, and so does the end of the process.

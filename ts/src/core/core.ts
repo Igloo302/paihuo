@@ -1,8 +1,7 @@
 /**
- * What paihuo does, for whoever asks: HTTP and MCP today, later A2A and an inbox.
+ * What paihuo does, for whoever asks: HTTP, MCP and A2A today, later an inbox.
  *
- * Nothing here knows how a request gets in. Of the agents, those of acp: and cli: targets and
- * plugins can be started.
+ * Nothing here knows how a request gets in. Tasks go to acp:, cli: and a2a: targets and plugins.
  */
 
 import { join } from "node:path";
@@ -10,18 +9,19 @@ import { join } from "node:path";
 import { endForAll, within } from "../os/clock.ts";
 import type { JsonObject } from "../os/json.ts";
 import { strip } from "../os/text.ts";
-import { Acp, endSessions } from "./acp.ts";
+import { A2aError } from "./a2a-protocol.ts";
 import { refusal } from "./answer.ts";
 import type { Answer, Caller } from "./answer.ts";
 import { archive } from "./archive.ts";
 import { startBatch, waitForBatch } from "./batches.ts";
 import type { BatchQuestion } from "./batches.ts";
 import { CleanUp } from "./cleanup.ts";
-import { Cli } from "./cli.ts";
-import { toolsFor } from "./core-parts.ts";
-import type { CoreParts, Tools } from "./core-parts.ts";
+import type { ClientTasks } from "./client-tasks.ts";
+import { openedFor, toolsFor } from "./core-parts.ts";
+import type { CoreParts, Opened, Tools } from "./core-parts.ts";
 import { listOf } from "./island.ts";
 import type { IslandQuestion } from "./island.ts";
+import { endAllIn } from "./places.ts";
 import { rowsOfPlugins, statesOf } from "./plugins.ts";
 import { entryNow, needsSomething, nodeProblem, rowsOf, sessionOf, sidOf, sidProblem } from "./session.ts";
 import { settleSessions } from "./settle.ts";
@@ -32,12 +32,13 @@ import { sendText, startTask, stopSession } from "./tasks.ts";
 import type { StartQuestion } from "./tasks.ts";
 import { transcriptQuestion } from "./transcript.ts";
 import { STOP_MS } from "./turns.ts";
-import { wait } from "./wait.ts";
+import { onceSaved, wait } from "./wait.ts";
 import type { WaitQuestion } from "./wait.ts";
 
-export { laterAnswer } from "./answer.ts";
+export { A2A_CODES, A2A_STATES, A2aError, envelope, isA2aVersion, textParts, wrongField } from "./a2a-protocol.ts";
 export type { Answer, Caller } from "./answer.ts";
 export type { BatchQuestion } from "./batches.ts";
+export type { ClientTask, TaskPlace } from "./client-tasks.ts";
 export { ISLAND } from "./island.ts";
 export type { IslandQuestion } from "./island.ts";
 export type { Programs } from "./conversations.ts";
@@ -48,13 +49,7 @@ export { SIDS_MAX, WAIT_MAX_SEC } from "./wait.ts";
 export type { WaitQuestion } from "./wait.ts";
 
 const STOPPED = "paihuo stopped";
-
-/** What there is as soon as the sessions are settled. */
-interface Opened {
-  readonly store: Store;
-  readonly acp: Acp;
-  readonly cli: Cli;
-}
+const STOPPING = "paihuo is stopping";
 
 export class Core {
   readonly #parts: CoreParts;
@@ -98,8 +93,7 @@ export class Core {
       await store.saved();
       this.#cleanUp = new CleanUp({ ...this.#tools, store, keepDays });
       await this.#cleanUp.begin();
-      const parts = { ...this.#tools, store };
-      this.#begun.resolve({ store, acp: new Acp(parts), cli: new Cli(parts) });
+      this.#begun.resolve(openedFor(this.#tools, store, this.#ending.signal));
     } catch (error) {
       this.#begun.reject(error);
       await store?.end(); // Else it would go on trying, and the program would not end.
@@ -112,10 +106,10 @@ export class Core {
    * so, and whoever has waited for one of them is told.
    */
   async stopAgents(): Promise<void> {
-    const { batches, turns, places, agents, clock } = this.#tools;
+    const { batches, turns, places, remotes, agents, clock } = this.#tools;
     this.#cleanUp?.end();
     const areOver = batches.end(STOPPED); // First: they must not begin a task in a place that gets free.
-    await Promise.all([turns.endAll(STOPPED), endSessions(places, STOPPED)]);
+    await Promise.all([turns.endAll(STOPPED), endAllIn(places, STOPPED), endAllIn(remotes, STOPPED)]);
     await agents.endAll(); // None should be left. If one is, it must not outlive us.
     await within(clock, STOP_MS, areOver);
   }
@@ -145,11 +139,20 @@ export class Core {
   }
 
   /**
-   * Whether an `acp:` or `cli:` target of this machine has this id. It needs no key either: whoever
-   * asks for the card of an agent knows its name.
+   * The `acp:` or `cli:` target of this machine with this id, or null. It needs no key either:
+   * whoever asks for the card of an agent knows its name.
    */
-  hasAgent(id: string): Promise<boolean> {
-    return this.#tools.targets.hasAgent(id);
+  async agent(id: string): Promise<{ readonly remembers: boolean } | null> {
+    const target = await this.#tools.targets.agent(id);
+    return target === undefined ? null : { remembers: !("conversation" in target) || target.conversation !== null };
+  }
+
+  /** The tasks that A2A clients have given to these. An A2aError if there is no answer for this caller. */
+  async clientTasks(caller: Caller): Promise<ClientTasks> {
+    if (caller.may !== "all") throw new A2aError("INVALID_REQUEST", "not allowed");
+    const opened = await this.#begun.promise;
+    if (opened === null) throw new A2aError("INTERNAL_ERROR", STOPPING);
+    return opened.clientTasks;
   }
 
   targets(caller: Caller): Promise<Answer> {
@@ -260,7 +263,7 @@ export class Core {
   async #with(caller: Caller, work: (opened: Opened) => Promise<Answer>): Promise<Answer> {
     if (caller.may !== "all") return refusal(403, "not allowed");
     const opened = await this.#begun.promise;
-    return opened === null ? refusal(503, "paihuo is stopping") : work(opened);
+    return opened === null ? refusal(503, STOPPING) : work(opened);
   }
 
   /** Finds the session of a sid. `work` gets null if only Vibe Island may know it, and what was asked for. */
@@ -276,14 +279,4 @@ export class Core {
       return nodeProblem(store, asked) ?? sidProblem(store, asked) ?? (await work(opened, sidOf(store, asked), asked));
     });
   }
-}
-
-/**
- * An answer that tells what sessions do, when all of that is on the disk or the disk has refused
- * it. As in wait.ts: a crash could make a failure of a turn that somebody was told to be done.
- */
-async function onceSaved(store: Store, answer: Answer | Promise<Answer>): Promise<Answer> {
-  const found = await answer;
-  await store.saved().catch(() => undefined); // The writer has told why.
-  return found;
 }

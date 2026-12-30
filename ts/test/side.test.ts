@@ -67,7 +67,9 @@ const DIFFERENT: Readonly<Record<string, readonly [number, number, string]>> = {
   "one that is cut off after it": [200, 400, CUT_OFF],
   "one that is cut off in its headers": [200, 400, CUT_OFF],
 };
-const HEADERS = ["content-type", "content-length", "cache-control", "www-authenticate", "allow", "server"];
+/** Python refuses these before it has read all of them, and hangs up. Then the system may take its answer away again: how often depends on how fast the computer is. */
+const UNREAD = ["a header that is far too long", "a header with a long name and a long value"];
+const HEADERS = ["content-type", "content-length", "cache-control", "www-authenticate", "allow", "etag", "server"];
 
 /** What has to be the same, as text. */
 function essence({ status, headers, body }: Raw): string {
@@ -92,7 +94,9 @@ async function stateOf({ over, said }: Server): Promise<string> {
 /** What is wrong with the answers to one question; null if nothing is. */
 async function compare(python: Server, here: Server, { name, bytes, half = false }: Question): Promise<string | null> {
   const answer = (server: Server): Promise<Raw | Error> => ask(server.port, bytes, { half }).catch((error: Error) => error);
-  const [theirs, ours] = await Promise.all([answer(python), answer(here)]);
+  const [first, ours] = await Promise.all([answer(python), answer(here)]);
+  let theirs = first;
+  for (let tries = 0; theirs instanceof Error && UNREAD.includes(name) && tries < 50; tries += 1) theirs = await answer(python);
   if (theirs instanceof Error) return `${name}: ${theirs.message} from Python, which ${await stateOf(python)}`;
   if (ours instanceof Error) return `${name}: ${ours.message} from here, which ${await stateOf(here)}`;
   const known = DIFFERENT[name];
@@ -128,8 +132,8 @@ test("the same answers to the same requests", async (t) => {
   assert.equal(here.key, python.key);
   assert.deepEqual(leftIn(folders[1]), leftIn(folders[0]));
   const all = questions(here.key, sidsIn(folders[0]), runsIn(folders[0]));
-  assert.ok(all.length > 1400, `${all.length}`);
-  assert.deepEqual(Object.keys(DIFFERENT).filter((name) => !all.some((one) => one.name === name)), []);
+  assert.ok(all.length > 1600, `${all.length}`);
+  assert.deepEqual([...Object.keys(DIFFERENT), ...UNREAD].filter((name) => !all.some((one) => one.name === name)), []);
   const problems: string[] = [];
   for (let at = 0; at < all.length; ) {
     // Slow ones that follow each other go together, but not so many that Python gets no thread.

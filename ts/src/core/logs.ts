@@ -80,6 +80,12 @@ export class Logs {
     return { start: logText((await readStart(path, START_MAX))?.bytes ?? Buffer.alloc(0)), end: text };
   }
 
+  /** The first `size` bytes of an output, or their end if they are too many: what came later belongs to nobody. */
+  async readFirst(name: string, size: number): Promise<{ readonly text: string; readonly cut: boolean }> {
+    const found = await readEnd(this.output(name), this.#most, size);
+    return found === null ? { text: "", cut: false } : { text: logText(found.bytes), cut: found.cut };
+  }
+
   async #end(path: string): Promise<{ readonly text: string; readonly cut: boolean }> {
     const end = await readEnd(path, this.#most);
     if (end === null) return { text: "", cut: false };

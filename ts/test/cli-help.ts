@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
-import type { Runner as ArchiveRunner } from "../src/core/archive.ts";
+import type { ArchiveParts } from "../src/core/archive.ts";
 import { Cli } from "../src/core/cli.ts";
 import type { CliParts } from "../src/core/cli.ts";
 import { Folders } from "../src/core/folders.ts";
@@ -178,7 +178,7 @@ export async function runner(t: TestContext, targets: readonly Target[], options
 }
 
 /** Who runs nothing, for archive(). */
-export const nobody: ArchiveRunner = { runs: () => false, end: async () => false, runsOn: async () => false };
+export const nobody: ArchiveParts["a2a"] = { runs: () => false, end: async () => false, runsOn: async () => false, withdraw: async () => undefined };
 
 /** A runner only for those who need one that runs nothing. */
 export function idleCli(place: Installation, store: Store, queue: Queue): Cli {

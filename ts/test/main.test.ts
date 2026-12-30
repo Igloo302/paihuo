@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { Far, task } from "./a2a-help.ts";
 import { shell, writeTargets } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
 import { ask, freePort, run, served } from "./http-help.ts";
@@ -175,6 +176,33 @@ test("whoever waits for the sessions when it ends is told so", async (t) => {
   assert.equal(await program.over, 0);
   assert.equal(program.said().split("\n").at(-2), '127.0.0.1 - "GET /sessions HTTP/1.1" 503 -');
   assert.doesNotMatch(program.said(), /Error|listening/);
+});
+
+test("the key of paihuo goes to no other machine, and a token to no agent", async (t) => {
+  const place = folder(t);
+  writeTargets(place, [shell("env", "env")]);
+  const write = (name: string, rows: unknown): void => fs.writeFileSync(join(place, name), JSON.stringify(rows));
+  fs.writeFileSync(join(place, "api-key.txt"), "the-key\n");
+  const server = await served(t, { folder: place, env: { FAR_TOKEN: "t-1", COPY: " the-key " } });
+  const post = async (path: string, body: object) => JSON.parse((await server.ask("POST", path, JSON.stringify(body))).body) as Record<string, unknown>;
+  // Nobody asks for the address of this name: the key is looked at first.
+  for (const source of [{ token_file: "api-key.txt" }, { token_env: "COPY" }]) {
+    write("a2a-targets.json", [{ name: "far", url: "https://box.invalid/", ...source }]);
+    const { error, stderr } = await post("/start", { target: "a2a:far", text: "x" });
+    assert.deepEqual([error, stderr], ["a2a start failed", "the token is the key of this paihuo, which stays here"]);
+  }
+  const far = await Far.listening(t);
+  far.script("SendMessage", task("completed", { outputs: ["RESULT: fine"] }));
+  write("a2a-targets.json", [{ name: "far", url: far.url, token_env: "FAR_TOKEN" }]);
+  const { sid } = await post("/start", { target: "a2a:far", text: "x" });
+  assert.match((await server.ask("GET", `/wait?sid=${String(sid)}&timeout=20`)).body, /"activity": "waiting_for_input"/);
+  assert.deepEqual(new Set(far.heard.map(({ headers }) => headers.authorization)), new Set(["Bearer t-1"]));
+  const { sid: other } = await post("/start", { target: "cli:env", text: "x" });
+  await server.ask("GET", `/wait?sid=${String(other)}&timeout=20`);
+  const variables = fs.readFileSync(join(place, "logs", `${String(other)}.md`), "utf8");
+  assert.ok(variables.includes("PATH=") && !variables.includes("t-1"));
+  server.kill("SIGTERM");
+  assert.equal(await server.over, 0);
 });
 
 test("200 who wait for a turn keep nobody else waiting, and at the end they are told so", async (t) => {

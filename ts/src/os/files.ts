@@ -236,11 +236,12 @@ export function readStart(path: string, most: number, of: "file" | "last line" =
   });
 }
 
-/** The last bytes of a file, without half a character at the start. Null if there is no file. */
-export function readEnd(path: string, most: number): Promise<Piece | null> {
-  return withFile(path, async (file, size) => {
+/** The last bytes of a file, or of its first `of`, without half a character at the start. Null if there is no file. */
+export function readEnd(path: string, most: number, of = Infinity): Promise<Piece | null> {
+  return withFile(path, async (file, all) => {
+    const size = Math.min(all, of);
     const cut = size > most;
-    const bytes = await bytesFrom(file, cut ? size - most : 0, most);
+    const bytes = await bytesFrom(file, cut ? size - most : 0, Math.min(of, most));
     let start = 0;
     while (cut && isInside(bytes[start])) start += 1;
     return { bytes: bytes.subarray(start), cut };

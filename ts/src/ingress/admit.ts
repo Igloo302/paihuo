@@ -21,9 +21,14 @@ const KEY_BYTES = 32;
 const HOP_HEADER = "X-Paihuo-Hop";
 const LOCAL_PAGE = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/i;
 
+/** The path of the file with the key. */
+export function keyFile(folder: string): string {
+  return join(folder, FILE);
+}
+
 /** The key of this folder; a new one at the first start. The lock of the folder has to come first. */
 export async function readOrCreateKey(folder: string, say: (line: string) => void): Promise<string> {
-  const path = join(folder, FILE);
+  const path = keyFile(folder);
   const fresh = randomBytes(KEY_BYTES).toString("base64url");
   if (await createPrivate(path, `${fresh}\n`)) return fresh;
   const start = await readStart(path, FILE_MAX);
@@ -49,8 +54,17 @@ export class Key {
     const [scheme = "", ...rest] = (header ?? "").split(" ");
     const token = strip(rest.join(" "));
     if (scheme.toLowerCase() !== "bearer" || token === "") return false;
-    // Node gives the bytes of a header as latin-1. The time must not tell how much of it is right.
-    return timingSafeEqual(digestOf(Buffer.from(token, "latin1")), this.#digest);
+    return this.#is(Buffer.from(token, "latin1")); // As Node gives the bytes of a header.
+  }
+
+  /** Whether a text is it, such as a token that somebody has set for another machine. */
+  is(text: string): boolean {
+    return this.#is(Buffer.from(text));
+  }
+
+  /** The time must not tell how much of it is right. */
+  #is(bytes: Buffer): boolean {
+    return timingSafeEqual(digestOf(bytes), this.#digest);
   }
 }
 

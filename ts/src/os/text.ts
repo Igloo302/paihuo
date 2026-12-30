@@ -69,6 +69,27 @@ export function resultOf(text: string): string | null {
   return null;
 }
 
+/**
+ * Whether these lines are in a text, one right after the other. Not with includes(): somebody can
+ * write two texts for which that takes minutes, and this looks at each character once or twice.
+ */
+export function hasLines(text: string, lines: string): boolean {
+  const [all, wanted] = [`\n${text}\n`, `\n${lines}\n`];
+  /** For each place in `wanted`: how much of its start has just come once more. */
+  const again = new Int32Array(wanted.length);
+  const next = (found: number, char: number): number => {
+    let at = found;
+    while (at > 0 && wanted.charCodeAt(at) !== char) at = again[at - 1] ?? 0;
+    return wanted.charCodeAt(at) === char ? at + 1 : 0;
+  };
+  for (let at = 1, found = 0; at < wanted.length; at += 1) again[at] = found = next(found, wanted.charCodeAt(at));
+  for (let at = 0, found = 0; at < all.length; at += 1) {
+    found = next(found, all.charCodeAt(at));
+    if (found === wanted.length) return true;
+  }
+  return false;
+}
+
 /** A conclusion for one row of an answer. */
 export function conclusionLine(text: string | null | undefined): string {
   return firstCharacters(oneLine(text), CONCLUSION_MAX);

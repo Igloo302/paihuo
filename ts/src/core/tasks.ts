@@ -1,6 +1,7 @@
 /** Which agent gets a task or a message: how its name begins says so. */
 
 import type { Queue } from "../os/queue.ts";
+import type { A2a } from "./a2a.ts";
 import type { Acp } from "./acp.ts";
 import { laterAnswer, refusal, withIgnored } from "./answer.ts";
 import type { Answer } from "./answer.ts";
@@ -33,6 +34,7 @@ export interface TaskParts {
   readonly plugins: Plugins;
   readonly acp: Acp;
   readonly cli: Cli;
+  readonly a2a: A2a;
   readonly island: Island;
   readonly queue: Queue;
 }
@@ -44,7 +46,7 @@ export interface TaskParts {
  * without places calls `joined` as soon as it no longer matters who comes first.
  */
 export async function startTask(
-  { targets, plugins, acp, cli, island }: TaskParts,
+  { targets, plugins, acp, cli, a2a, island }: TaskParts,
   question: StartQuestion,
   line: Line | null = null,
 ): Promise<Answer> {
@@ -57,10 +59,8 @@ export async function startTask(
       return acp.start({ ...question, kind, name, text }, line);
     case "cli":
       return withIgnored(await cli.start({ name, text, run, folder }, line), question, ["model", "effort"]);
-    case "a2a": {
-      const isThere = (await targets.a2a()).some((one) => one.name === name);
-      return isThere ? laterAnswer("/start for a2a: targets") : refusal(400, "unknown a2a target");
-    }
+    case "a2a": // The other side has its own folder, and nobody is told of ours.
+      return withIgnored(await a2a.start({ name, text, run }, line), question, ["folder", "model", "effort"]);
     case "grokbot":
     case "gemini":
     case "doubao":
@@ -72,18 +72,20 @@ export async function startTask(
   return island.act("/start");
 }
 
-export async function sendText({ store, acp, cli, island }: TaskParts, sid: string, text: string): Promise<Answer> {
+export async function sendText({ store, acp, cli, a2a, island }: TaskParts, sid: string, text: string): Promise<Answer> {
   const found = sessionOf(store, sid);
   if (found === null) return sidProblem(store, sid) ?? island.act("/send");
   if (found.kind === "acp") return acp.send(found.sid, text);
+  if (found.kind === "a2a") return a2a.send(found.sid, text);
   return found.kind === "cli" ? cli.send(found.sid, text) : laterAnswer(`/send for ${found.kind}: sessions`);
 }
 
-export async function stopSession({ store, acp, cli, island }: TaskParts, sid: string): Promise<Answer> {
+export async function stopSession({ store, acp, cli, a2a, island }: TaskParts, sid: string): Promise<Answer> {
   const problem = sidProblem(store, sid);
   if (problem !== null) return problem;
   const found = sessionOf(store, sid);
   if (found === null) return island.act("/stop");
   if (found.kind === "acp") return acp.stop(found.sid);
+  if (found.kind === "a2a") return a2a.stop(found.sid);
   return found.kind === "cli" ? cli.stop(found.sid) : laterAnswer(`/stop for ${found.kind}: sessions`);
 }
