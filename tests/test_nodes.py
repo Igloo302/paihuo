@@ -4,6 +4,7 @@ Real paihuo processes that have each other in nodes.json, reached over HTTP. Wha
 goes wrong on the way is in test_nodes_errors.py, which shares the helpers here.
 """
 
+import contextlib
 import http.client
 import json
 import os
@@ -202,6 +203,12 @@ class Machine(object):
         return status, payload
 
     def files_with_secrets(self):
+        for _ in range(100):
+            with contextlib.suppress(FileNotFoundError):  # It was renamed since we have seen its name.
+                return self.find_secrets()
+        raise AssertionError("the files never stay as they are")
+
+    def find_secrets(self):
         found = []
         for folder, _dirs, names in os.walk(self.base):
             for name in names:

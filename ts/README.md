@@ -153,6 +153,7 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 
 - What `paihuo.py` refuses with a page of HTML is JSON here, like all other errors. Answers are HTTP/1.1, still with one request per connection.
 - A request has five minutes to arrive. After that the answer is `408`, and nothing is carried out.
+- What is not ASCII in an address has to be percent-encoded, and `curl` does not do that by itself: `curl -G --data-urlencode "q=..."` does. Else the answer is `400`, for the parser of Node takes no such address. `paihuo.py` reads it as UTF-8.
 - A wait ends when its client leaves. In a list of MCP messages, those after it are not carried out then. A client that only closes its half of the connection still gets its answer. But if that takes longer than half a second, `100 Continue` comes before it, up to two times: only by writing can paihuo tell the two apart. If such a client leaves more than a second later, that is noticed only at the end of its wait.
 - Whoever waits for a turn when paihuo ends is told how it has ended. All others who wait get `503` with `paihuo is stopping`; `paihuo.py` cuts them off.
 - A `registry.json` that cannot be read is kept as `registry.json.unreadable-<time>`, and stderr says so. If it is a link to a file that is not there, paihuo does not start.
@@ -171,9 +172,7 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 - If a plugin hands back a file after the answer to its prompt, the file is not listed, and a line on stderr says so. In `paihuo.py` it is mostly not listed either, but nothing says so.
 - A plugin gets `SHLVL=1`, although that is not in the list of its variables, and an agent of an `acp:` target gets it if paihuo has no such variable. Their input is a socket here, and `bash` would take that for a login from another computer and read `~/.bashrc`.
 - Only a command line with `--check-plugin` in it is read as `paihuo.py` reads it. Of all others the only word is the folder of paihuo, and anything that begins with `-`, `--help` too, is refused with `2`.
-- A `/start` that the end of paihuo cuts off is `503` with `paihuo is stopping`, and nothing was started. In `paihuo.py` it is `502`, as if the agent had failed.
 - Of `~name/...`, in a config or as a `folder`, only the user's own name is known.
-- On a Mac, a `folder` that is named by its number (`/.vol/...`) is always refused: nobody can tell whether it is in paihuo's own folder.
 - Node reads variables only as UTF-8. If a value is something else, the agents get U+FFFD in it, and a variable with such a name does not reach them.
 - The agents get the limit for open files that Node has raised for itself, not the one that paihuo was started with. Signals that were ignored or blocked when paihuo was started work as usual in them.
 
@@ -336,6 +335,7 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 
 - `paihuo.py` 用 HTML 页面拒绝的请求，这里和其他错误一样回 JSON。回答用 HTTP/1.1，仍然是一个连接只处理一个请求。
 - 一个请求最多用五分钟发完。超时回 `408`，什么都不执行。
+- 网址里的非 ASCII 字符（例如中文）要写成百分号编码，`curl` 自己不会做这件事，`curl -G --data-urlencode "q=..."` 会。没有编码就回 `400`，因为 Node 的解析器不收这样的网址。`paihuo.py` 会按 UTF-8 读。
 - 客户端走了，它的等待就结束；如果是一组 MCP 消息，排在后面的也不再执行。只关掉自己那一半连接的客户端照样会收到回答，但如果要等半秒以上，前面会先来最多两次 `100 Continue`：不写点东西，paihuo 分不清这两种情况。这样的客户端如果一秒多以后才走，要到等待结束时才会发现。
 - paihuo 退出时，等某一轮的客户端会得知它是怎么结束的；其他还在等的会收到 `503` 和 `paihuo is stopping`。`paihuo.py` 会直接断开。
 - `registry.json` 读不懂时，原文件留作 `registry.json.unreadable-<时间>`，并在 stderr 里说明。如果它是个链接、指向的文件又不在，paihuo 不会启动。
@@ -354,9 +354,7 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 - 插件回答了提示之后才交回的文件不会列出，stderr 里会写一行。`paihuo.py` 通常也不列出，但什么都不说。
 - 插件会多得到一个 `SHLVL=1`，虽然它不在插件能拿到的变量清单里；`acp:` 目标的 agent 只在 paihuo 自己没有这个变量时才会得到。这里它们的输入是 socket，不这样做，`bash` 会当成是从别的电脑登录，去读 `~/.bashrc`。
 - 只有带 `--check-plugin` 的命令行才按 `paihuo.py` 的方式解读。其他情况下只能写一个词，就是 paihuo 的目录；以 `-` 开头的一律拒绝，退出码 `2`，`--help` 也是。
-- paihuo 退出时打断的 `/start` 得到 `503` 和 `paihuo is stopping`，什么都没有启动。`paihuo.py` 回 `502`，好像是 agent 出了错。
 - 配置里或者 `folder` 写的 `~名字/...`，只认当前用户自己的名字。
-- 在 Mac 上，用编号写的 `folder`（`/.vol/...`）一律拒绝：没法判断它是不是在 paihuo 自己的目录里。
 - Node 只按 UTF-8 读环境变量。值不是 UTF-8 时，agent 拿到的里面会有 U+FFFD；名字不是 UTF-8 的变量，agent 拿不到。
 - agent 能同时打开多少文件，用的是 Node 给自己调高后的上限，不是启动 paihuo 时的那个。启动 paihuo 时被忽略或屏蔽的信号，在 agent 里恢复正常。
 

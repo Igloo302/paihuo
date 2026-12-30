@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 from tests.harness import STUB_CLI, ServerCase
 
@@ -295,6 +296,69 @@ class ResultTest(SessionsCase):
         self.mod.save_registry = real
         self.assertEqual(self.call("POST", "/stop", {"sid": sid})[0], 200)
         self.assert_same_result(sid, "ok 2")
+
+
+class FullDiskTest(SessionsCase):
+    """registry.json does not take the end of a turn. It is told all the same, and not taken back."""
+
+    def told(self, sid):
+        """What every way to ask says about a session that is over."""
+        waited = self.call("GET", "/wait?timeout=1&sid=" + sid)[1]
+        rows = self.call("GET", "/wait?timeout=1&summary=1&sids=" + sid)[1]["sessions"]
+        row = self.listed()[sid]
+        self.assertFalse(waited["timed_out"], waited)
+        self.assertEqual({each["activity"] for each in rows + [waited]}, {row["activity"]})
+        self.assertEqual({row["result"], rows[0]["result"]}, {self.result(sid)["result"]})
+        return row["activity"], row["result"]
+
+    def test_the_end_of_a_command(self):
+        for target, told in (
+            ("cli:echo", ("done", "answer to hello")),
+            ("cli:fail", ("failed", "FAIL exit 4: stub: no credit left")),
+        ):
+            repair = self.full_disk()
+            sid = self.start(target)
+            self.wait(sid)
+            self.assertEqual(self.mod.registry_session(sid)["activity"], "processing")
+            self.assertEqual(self.told(sid), told)
+            repair()
+            self.mod.record_ends()
+            self.assertEqual(self.told(sid), told)
+
+    def test_the_end_of_a_turn_after_its_agent_has_ended(self):
+        repair = self.full_disk()
+        sid = self.start("ok")
+        self.wait(sid)
+        before = self.told(sid)
+        self.assertEqual(before, ("waiting_for_input", "ok 1"))
+        with self.assertRaises(OSError), mock.patch.object(self.mod, "ACP_IDLE_TTL_SEC", 0):
+            self.mod.reap_acp_idle()
+        self.assertEqual(self.mod.ACP_LIVE, {})
+        self.assertEqual(self.told(sid), before)
+        repair()
+        self.mod.record_ends()
+        self.assertEqual(self.told(sid), before)
+
+    def test_an_end_is_recorded_when_paihuo_ends(self):
+        """The disk may have room again by then, and the next look of paihuo never comes."""
+        repair = self.full_disk()
+        sid = self.start("cli:echo")
+        self.wait(sid)
+        told = self.told(sid)
+        self.mod.stop_all("paihuo stopped")
+        self.assertEqual(self.mod.registry_session(sid)["activity"], "processing")
+        repair()
+        self.mod.stop_all("paihuo stopped")
+        entry = self.mod.registry_session(sid)
+        self.assertEqual((entry["activity"], entry["result"]), told)
+
+    def test_a_batch_comes_to_its_end(self):
+        self.full_disk()
+        task = {"target": "cli:echo", "text": "x"}
+        body = {"tasks": [task, dict(task, timeout=30)], "wait": True, "timeout": 20}
+        payload = self.call("POST", "/start", body)[1]
+        self.assertFalse(payload["timed_out"], payload)
+        self.assertEqual([row["status"] for row in payload["sessions"]], ["ok", "ok"])
 
 
 class OldEntryTest(SessionsCase):

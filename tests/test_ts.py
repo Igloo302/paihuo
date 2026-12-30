@@ -123,7 +123,7 @@ OUTSIDE = {
         it_uses_the_model_and_remembers_its_turns""",
     "test_restart.RestartTest": """
         a_half_written_result_is_not_a_result_after_a_crash a_signal_ends_the_agents_and_paihuo_exits_cleanly
-        the_time_and_the_exit_code_survive_a_restart""",
+        it_goes_on_although_stderr_takes_no_more_lines the_time_and_the_exit_code_survive_a_restart""",
     "test_sessions.ResultTest": """
         a_command a_command_that_is_ended an_agent lines_written_after_the_end_do_not_change_it""",
     "test_webhook_plugin.TaskTest": """
