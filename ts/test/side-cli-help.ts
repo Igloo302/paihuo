@@ -293,6 +293,20 @@ export class Pair {
     }
   }
 
+  /**
+   * Waits until a session is over for good on both sides. paihuo.py has that on the disk a moment
+   * before it says so: until then its answers are those of the live session.
+   */
+  async gone(name: string): Promise<void> {
+    await this.until(name, ({ expired }) => expired === true);
+    for (const { server, sids } of this.#sides) {
+      await until(`${name} is gone`, async () => {
+        const { body } = await server.ask("GET", `/wait?sid=${sids.get(name) ?? ""}`);
+        return (JSON.parse(body) as { activity: string }).activity !== "waiting_for_input";
+      });
+    }
+  }
+
   /** Waits until a session has said something on both sides. */
   async said(name: string, count = 1): Promise<void> {
     for (const { place, sids } of this.#sides) {
