@@ -365,9 +365,9 @@ With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to s
 
 ### 允许的工作目录（可选 / optional）
 
-`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行，用得上 `folder` 的插件也一样。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。
+`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行，用得上 `folder` 的插件也一样。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。paihuo 自己的 `workspace/` 和它下面的目录总是可以用，所以在那里干活的 agent 也能用 `paihuo run` 再派活。
 
-The `folder` of `/start` is the directory an ACP or CLI task runs in, or one with a plugin that uses `folder`. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials.
+The `folder` of `/start` is the directory an ACP or CLI task runs in, or one with a plugin that uses `folder`. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials. The `workspace/` of paihuo and what is below it can always be used, so an agent that works there can give tasks to others with `paihuo run`.
 
 要用别的目录，设置环境变量 `PAIHUO_FOLDERS`，多个目录用 `:` 隔开，每个写绝对路径或以 `~` 开头。列出的目录和它下面的所有目录都可以用，包括隐藏目录。设置后默认范围不再生效，用户目录里要用的也得列出来。
 

@@ -55,6 +55,15 @@ class FolderCase(ServerCase):
         self.assertIn("folder is not allowed: ", payload["error"])
         return payload["error"]
 
+    def check_workspace(self):
+        """An agent that works there gives a task to another one, with the folder it stands in."""
+        workspace = os.path.realpath(self.mod.WORKSPACE_DIR)
+        os.makedirs(os.path.join(workspace, "app"))
+        for folder in (workspace, os.path.join(workspace, "app")):
+            self.assertRunsIn(folder, folder)
+        for name in ("", "logs", "workspace/../logs", "workspace-2"):
+            self.assertForbidden(os.path.join(self.dir, name))
+
     def assertRunsIn(self, folder, resolved, target="cli:cwd"):
         sid = self.start(target, folder=folder)
         self.wait(sid)
@@ -171,6 +180,21 @@ class DefaultFolderTest(FolderCase):
         )
 
 
+class HiddenPaihuoTest(FolderCase):
+    """As install.sh places it: in ~/.paihuo, and hidden folders are refused."""
+
+    def setUp(self):
+        super().setUp()
+        hidden = self.at_home(".paihuo")
+        os.symlink(self.dir, hidden)
+
+    def test_the_workspace_is_allowed_all_the_same(self):
+        self.check_workspace()
+        real = os.path.realpath(os.path.join(self.dir, "workspace", "app"))
+        self.assertRunsIn("~/.paihuo/workspace/app", real)
+        self.assertForbidden("~/.paihuo/logs")
+
+
 class ListedFolderTest(FolderCase):
     """PAIHUO_FOLDERS is set."""
 
@@ -184,6 +208,10 @@ class ListedFolderTest(FolderCase):
         for name in ("code", "code/app", "code/app/.cache", ".ssh", ".ssh/keys"):
             self.assertRunsIn("~/" + name, self.at_home(*name.split("/")))
         self.assertEqual(self.refusal("~/code/nope"), (400, MISSING))
+
+    def test_the_workspace_needs_no_place_on_the_list(self):
+        self.allow("~/code")
+        self.check_workspace()
 
     def test_nothing_else_is_allowed_then(self):
         os.mkdir(self.at_home("code2"))
@@ -296,7 +324,8 @@ class ListedFolderTest(FolderCase):
 
     def test_where_paihuo_lives_is_not_told_outside_the_listed_folders(self):
         self.allow("~/code")
-        for folder in (self.dir, os.path.dirname(self.dir), self.dir + "/workspace"):
+        # But for the workspace: whoever has the key sees its path in any task without a folder.
+        for folder in (self.dir, os.path.dirname(self.dir), self.dir + "/logs"):
             self.assertIn("PAIHUO_FOLDERS", self.assertForbidden(folder))
 
 

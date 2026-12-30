@@ -118,7 +118,7 @@ describe("the workspace", () => {
     assert.deepEqual(await folders.forNextTurn(workspace), { folder: workspace, refusal: null });
     assert.deepEqual(await folders.forNextTurn(null), { folder: workspace, refusal: null });
     assert.deepEqual(await folders.forNextTurn(undefined), { folder: workspace, refusal: null });
-    assert.equal((await folders.forTask(workspace)).refusal?.status, 403); // Nobody has listed it.
+    assert.deepEqual(await folders.forTask(workspace), { folder: workspace, refusal: null }); // Nobody has to list it.
   });
 
   test("may be a link, and the real path is written down", async (t) => {

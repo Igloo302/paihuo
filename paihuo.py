@@ -2766,6 +2766,8 @@ def names_below(root, path):
 
 
 def in_folder_roots(path):
+    if names_below(WORKSPACE_DIR, path) is not None:
+        return True  # Tasks without a folder run there anyway, and in ~/.paihuo it is hidden.
     if FOLDER_ROOTS is not None:
         return any(names_below(root, path) is not None for root in FOLDER_ROOTS)
     home = os.path.expanduser("~")
@@ -2868,7 +2870,7 @@ def last_folder(entry):
     """agent_folder() for the next turn of a session: is its folder still allowed?"""
     folder = entry.get("folder")
     if folder == os.path.realpath(WORKSPACE_DIR):
-        folder = None  # It is allowed, but not as a folder that somebody asks for.
+        folder = None  # A task without a folder may run there whatever is set by now.
     return agent_folder(folder)
 
 

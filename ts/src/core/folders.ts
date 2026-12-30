@@ -76,7 +76,7 @@ export class Folders {
 
   /** The same for the next turn of a session: its folder may not be allowed any more. */
   async forNextTurn(folder: JsonValue | undefined): Promise<Place> {
-    // The workspace is allowed, but not as a folder that somebody asks for.
+    // A task without a folder may run in the workspace whatever is set by now.
     const isOurs = (folder ?? null) === null || folder === (await realPath(this.#workspace));
     if (isOurs) return this.forTask(null);
     return typeof folder === "string" ? this.forTask(folder) : refused(400, MISSING);
@@ -93,6 +93,8 @@ export class Folders {
 
   async #isListed(path: string): Promise<boolean> {
     const { home, roots } = this.#parts;
+    // Tasks without a folder run there anyway, and in ~/.paihuo it is hidden.
+    if ((await namesBelow(this.#workspace, path)) !== null) return true;
     if (roots !== null) {
       for (const root of roots) if ((await namesBelow(root, path)) !== null) return true;
       return false;
