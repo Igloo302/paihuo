@@ -10,11 +10,11 @@ from urllib.parse import urlencode
 
 from tests.harness import ServerCase
 from tests.test_mcp import McpCalls
-from tests.test_nodes import NodeCase
+from tests.test_nodes import NodeCase, until
 
 
 class FanoutTest(McpCalls, ServerCase):
-    def add_cli(self, name, code, extract="last-line", timeout=None):
+    def add_cli(self, name, code, extract="last-line", timeout=None, **more):
         path = os.path.join(self.dir, "cli-targets.json")
         with open(path, encoding="utf-8") as fh:
             entries = json.load(fh)
@@ -27,7 +27,7 @@ class FanoutTest(McpCalls, ServerCase):
         }
         if timeout is not None:
             entry["timeout"] = timeout
-        entries.append(entry)
+        entries.append(dict(entry, **more))
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(entries, fh)
 
@@ -618,6 +618,42 @@ class FanoutTest(McpCalls, ServerCase):
         row["activity"] = "done"
         payload = self.call("GET", "/wait?run=%s&timeout=5" % run)[1]
         self.assertFalse(payload["timed_out"], payload)
+
+    def test_a_row_is_about_the_first_turn_even_if_the_next_one_was_faster(self):
+        """The thread of a batch may be slow: it looks for the first time when somebody has sent a message."""
+        gate = os.path.join(self.dir, "gate")
+        code = "import os, sys, time\ntext = sys.argv[-1]\n"
+        code += "while os.path.isabs(text) and not os.path.exists(text): time.sleep(0.02)\nprint(text)"
+        more = {"new": ["--new", "{id}"], "resume": ["--resume", "{id}"]}
+        self.add_cli("goes-on", code, args=["-c", code, "{session}", "{prompt}"], **more)
+        look, real = threading.Event(), self.mod.BatchRun._wait_local
+        self.addCleanup(look.set)
+
+        def late(*args):
+            look.wait(60)
+            real(*args)
+
+        self.mod.BatchRun._wait_local = late
+        body = {"text": "RESULT: first", "tasks": [{"target": "acp:echo"}, {"target": "cli:goes-on"}]}
+        run = self.call("POST", "/start", body)[1]["run"]
+        tasks = self.mod.get_batch_run(run).tasks
+        until(lambda: all(task["sid"] for task in tasks))
+        acp, cli = [task["sid"] for task in tasks]
+        for sid, text in ((acp, "RESULT: second"), (acp, "RESULT: third"), (cli, gate)):
+            self.wait(sid)
+            self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": text})[0], 200)
+        self.wait(acp)
+        look.set()
+        payload = self.call("GET", "/wait?timeout=20&run=" + run)[1]
+        self.assertFalse(payload["timed_out"], payload)
+        rows = payload["sessions"]
+        self.assertEqual([row["result"] for row in rows], ["first"] * 2)
+        self.assertEqual([row["activity"] for row in rows], ["waiting_for_input", "done"])
+        self.assertEqual(rows[1]["process_exit_code"], 0)
+        self.assertEqual(self.result(acp)["result"], "third")
+        self.assertEqual(self.mod.exec_wait_sid(cli, 0)[1]["activity"], "processing")
+        with open(gate, "w"):
+            pass
 
     def test_stop_all_cancels_queued_batch_and_wakes_wait(self):
         status, started = self.call(
