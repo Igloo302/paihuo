@@ -5,7 +5,6 @@ import { test } from "node:test";
 
 import { Pair, stubPlugin } from "./side-cli-help.ts";
 
-const isOver = ({ expired }: { readonly [field: string]: unknown }): boolean => expired === true;
 
 test("tasks, and all that can become of them", async (t) => {
   const pair = new Pair(t, {});
@@ -28,7 +27,7 @@ test("tasks, and all that can become of them", async (t) => {
   // These end by themselves, or for good with their turn.
   for (const [name, target] of [["dies", "stub:die"], ["leaves", "stub:leave"], ["late", "brief:hang"]] as const) {
     await pair.start(name, target, "x");
-    await pair.until(name, isOver);
+    await pair.gone(name);
     await pair.over(name);
     assert.equal(await pair.ask("POST", "/send", { sid: `$${name}`, text: "x" }), 410, name);
   }
@@ -112,17 +111,17 @@ test("places, the limits of plugins, and the end", async (t) => {
   await pair.start("fails", "one:limit");
   await pair.over("fails");
   await pair.start("next", "one:plain"); // The one that has failed gives way.
-  await pair.until("fails", isOver);
+  await pair.gone("fails");
   await pair.over("next");
   assert.equal(await start("one:plain"), 429);
   for (const name of ["back-1", "back-2", "back-3"]) { // Two at a time, and the oldest one goes.
     await pair.start(name, "resumes:plain");
     await pair.over(name);
   }
-  await pair.until("back-1", isOver);
+  await pair.gone("back-1");
   await pair.over("back-1");
   await pair.start("full", "stub:hang"); // For this one, too, one of them has to go.
-  await pair.until("back-2", isOver);
+  await pair.gone("back-2");
   assert.equal(await pair.ask("POST", "/send", { sid: "$back-1", text: "again" }), 200);
   await pair.over("back-1");
   await pair.ask("GET", "/sessions");

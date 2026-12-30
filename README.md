@@ -126,6 +126,7 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo mcp-config` | 按宿主（`claude-code` / `cursor` / `generic` / `all`）输出 MCP 配置片段（终端默认带本机 Bearer Token，`--mask` 脱敏；`--json` 默认占位符，`--include-token` 包含真实密钥） / print ready-to-use MCP config snippets |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
+| `paihuo server` | 看用的是哪个服务，或换成试用中的新版，见「试用新版服务」 / show which server is in use, or switch to the new one that is on trial, see "Try the new server" |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） / show recent logs |
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） / show masked key and usage (`--raw` prints full key) |
 | `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
@@ -327,6 +328,41 @@ loginctl enable-linger
 `KillMode=mixed` lets paihuo end its own tasks when it stops, and record how they ended. Where the text below says to add a variable to `EnvironmentVariables` in the plist, add a line here instead, such as `Environment=PAIHUO_KEEP_DAYS=30`. Then run `paihuo restart` or, without the `paihuo` command, `systemctl --user daemon-reload` and `systemctl --user restart paihuo`.
 
 `paihuo start`, `restart` and `setup` treat this file like the plist above: the lines that you added (such as `Environment=`, `EnvironmentFile=` or `MemoryMax=`), a `Restart` that you changed, and comments stay; `ExecStart`, `WorkingDirectory` and the variables `PATH` and `PAIHUO_PORT` are written anew each time.
+
+### 试用新版服务 / Try the new server
+
+**这是试用，还没写完。不运行下面的命令，什么都不会变。** paihuo 的服务正在用 TypeScript 重写，代码在 [`ts/`](ts/README.md)。`paihuo` 命令还是原来的 Python 版，两种服务它都能管。
+
+- **新在哪里：** 服务自带 Node，不用另外安装；派活的方式不变。多了一件事：把一段对话的原文写成文件（`POST /transcript`，见 [ts/README.md](ts/README.md)）。
+- **对你有什么不同：** 还不能派给别的机器（`nodes.json`）、Vibe Island、`grokbot:desktop`、`gemini:web` 和 `doubao:desktop`。换的时候如果 paihuo 在运行，会列出你少了哪些目标。它只在启动时读一次 `registry.json`，所以运行时不要手工改这个文件。它占大约 120 MB 磁盘。macOS 可能会再问一次能不能访问某些目录，因为运行的是另一个程序。其余的小差别也在 [ts/README.md](ts/README.md) 里。
+- **从哪里来：** 现在还没有可以下载的压缩包，要自己做，见 [ts/README.md](ts/README.md) 的「打包」。
+
+**This is a trial, and it is not finished. As long as you do not run the commands below, nothing changes.** The server of paihuo is being written anew in TypeScript, in [`ts/`](ts/README.md). The command `paihuo` is still the Python one, and it works with both servers.
+
+- **What is new:** the server brings its own Node, so there is nothing else to install, and you hand out tasks as before. It can do one thing more: write the original text of a conversation into a file (`POST /transcript`, see [ts/README.md](ts/README.md)).
+- **What differs for you:** it cannot hand out tasks to other machines (`nodes.json`), Vibe Island, `grokbot:desktop`, `gemini:web` and `doubao:desktop` yet; if paihuo runs when you switch, the command names the targets that you lose. It reads `registry.json` only when it starts, so do not edit that file while it runs. It needs about 120 MB on the disk. macOS may ask once more whether it may open some folders, because this is another program. The smaller differences are in [ts/README.md](ts/README.md) too.
+- **Where to get it:** there is no archive to download yet. You make it yourself, see "Make the packages" in [ts/README.md](ts/README.md).
+
+```bash
+# 换成新版 / switch to the new server
+paihuo server ts ts/dist/paihuo-darwin-arm64.tar.xz
+# 看用的是哪个 / see which one is in use
+paihuo server
+# 换回来 / go back
+paihuo server python
+# 再换过去，不用再写压缩包 / once more, now without the archive
+paihuo server ts
+```
+
+- **换的时候：** 先检查压缩包：是不是给这台电脑的，完不完整，能不能启动；旁边的 `SHA256SUMS` 里有它，就核对。然后服务重启，正在做的任务会停下，命令会说有几个。端口、服务名、你加进服务文件的变量、密钥、配置和会话都不变。另一个服务没有起来，或者你按了 Ctrl-C，会自动恢复原样；没有起来时会说明原因。在终端里用 `paihuo serve` 或 `python3 paihuo.py` 启动的服务，这个命令停不了，请先在那个终端里结束它。
+- **换了以后：** `paihuo start`、`restart` 和再次运行 `install.sh` 都沿用你的选择。新版在安装目录的 `app/` 里，Python 版的文件一个也没有动。`install.sh` 不更新 `app/`：要更新，就用新的压缩包再运行一次 `paihuo server ts`。如果 `app/` 坏了、被删了，或者新版起不来，这些命令会改为启动 Python 版，并告诉你。登录时是系统自己启动服务，没有这一步：如果登录后 paihuo 没有运行，执行 `paihuo start`。
+- **会话记录：** 两个版本读写同一个 `registry.json`，所以换来换去，会话都在。第一次换之前，它会另存为 `registry.json.before-ts`，只有你能读；用不着了可以删掉。
+- **发现问题：** 先换回来，再到 [Issues](https://github.com/Igloo302/paihuo/issues) 告诉我们，附上 `paihuo server --json` 的输出和 `paihuo logs` 里相关的几行。发之前看一眼，里面可能有你的目录名。
+
+- **During the switch:** first it checks the archive: whether it is for this computer, complete, and starts; if a `SHA256SUMS` next to it lists the archive, the sum has to be right. Then the service restarts. Tasks that are at work end, and the command says how many. The port, the name of the service, the variables that you added to the service file, the key, the configs and the sessions stay. If the other server does not start, or if you press Ctrl-C, everything is put back as it was; if it did not start, you are told why. The command cannot stop a server that you have started in a terminal with `paihuo serve` or `python3 paihuo.py`: end that one there first.
+- **After it:** `paihuo start`, `restart` and `install.sh` when you run it again keep your choice. The new server is in `app/` in the install folder, and no file of the Python version was touched. `install.sh` does not update `app/`: for that, run `paihuo server ts` again with a new archive. If `app/` is broken or gone, or if the new server does not start, these commands start the Python version and tell you. When you log in, the system starts the service by itself, without that: if paihuo is not running then, run `paihuo start`.
+- **Sessions:** both versions read and write the same `registry.json`, so your sessions are there whichever way you switch. Before the first switch, it is copied to `registry.json.before-ts`, for you only; delete the copy when you do not need it any more.
+- **If something is wrong:** go back first, then tell us in the [issues](https://github.com/Igloo302/paihuo/issues), with the output of `paihuo server --json` and the lines of `paihuo logs` that belong to it. Look at them before you send them: the names of your folders may be in there.
 
 ### Tailscale Serve（可选 / optional）
 

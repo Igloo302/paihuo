@@ -11,7 +11,6 @@ const QUICK = (
   "big-permission rpc-error wrapped-error result-then-error bad-text-error cwd echo silent gives-up mock reads garbage"
 ).split(" ");
 const WAYS = ["ways-resume", "ways-load", "ways-missing-load", "ways-missing", "ways-none"];
-const isOver = ({ expired }: { readonly [field: string]: unknown }): boolean => expired === true;
 
 test("tasks, and all that can become of them", async (t) => {
   const pair = new Pair(t, {});
@@ -29,7 +28,7 @@ test("tasks, and all that can become of them", async (t) => {
   // These end by themselves, or for good with their turn.
   for (const name of ["crash-in-turn", "crash-with-child", "exit-after", "exit-slowly", "brief"]) {
     await pair.start(name, `acp:${name}`, "x", { folder: pair.project });
-    await pair.until(name, isOver);
+    await pair.gone(name);
     await pair.over(name);
     assert.equal(await pair.ask("POST", "/send", { sid: `$${name}`, text: "x" }), 410, name);
   }
@@ -80,7 +79,7 @@ test("stops, archives, places and the end", async (t) => {
   }
   for (const [name, gone] of [["next-1", "both"], ["next-2", "loads"], ["next-3", "fails"]] as const) {
     await pair.start(name, "acp:hang");
-    await pair.until(gone, isOver);
+    await pair.gone(gone);
     await pair.over(gone);
   }
   assert.equal(await pair.ask("POST", "/start", { target: "acp:ok", text: "x" }), 429);

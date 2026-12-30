@@ -4,6 +4,8 @@
 
 **It is not finished, so please do not use it for your work yet.** This is the next version of [paihuo](https://github.com/Igloo302/paihuo): one local server that hands out tasks to the coding agents on your computer, and gives you back their conclusions. It cannot do everything yet, and it has no command `paihuo` of its own. What it can do and what is missing is in [ts/README.md](https://github.com/Igloo302/paihuo/blob/main/ts/README.md). The version to use today, and how to install it, is on the [main page](https://github.com/Igloo302/paihuo).
 
+If you have paihuo already and want to try this server with it, run `paihuo server ts <this archive>`. `paihuo server python` goes back.
+
 ## Try it
 
 Give it a new folder and a port of its own, then it stays away from a paihuo that you already have. It writes a key and its records into that folder.
@@ -31,6 +33,8 @@ MIT, see `LICENSE`. In the archives there is also an unchanged Node.js; its lice
 ## 中文
 
 **还没写完，请先不要用它干活。** 这是 [paihuo](https://github.com/Igloo302/paihuo) 的下一个版本：一个只在本机运行的服务，把任务派给你电脑上的各个编程 agent，再把结论交回来。它还不是什么都能做，也没有自己的 `paihuo` 命令。能做什么、缺什么，见 [ts/README.md](https://github.com/Igloo302/paihuo/blob/main/ts/README.md)。现在该用哪个版本、怎么安装，见[项目主页](https://github.com/Igloo302/paihuo)。
+
+已经装了 paihuo，想用它试试这个服务，就运行 `paihuo server ts <这个压缩包>`；`paihuo server python` 换回去。
 
 ### 试一试
 
