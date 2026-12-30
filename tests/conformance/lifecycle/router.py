@@ -52,11 +52,12 @@ def kill_group(server):
 
 def configs(state):
     """{config file: what is in it}. The targets of each kind have the same names."""
-    cli = {"cmd": sys.executable, "args": [AGENT, state, "cli", "{session}", "{prompt}"]}
+    agent = ["-B", AGENT, state]  # A plugin does not get PYTHONDONTWRITEBYTECODE, see Router.
+    cli = {"cmd": sys.executable, "args": agent + ["cli", "{session}", "{prompt}"]}
     cli.update(extract="last-line", resume=["--resume", "{id}"])
     ours = dict(cli, new=["--new", "{id}"])  # The router makes the id up, not the agent.
-    acp = {"cmd": sys.executable, "args": [AGENT, state, "resume"]}
-    loads = {"cmd": sys.executable, "args": [AGENT, state, "load"]}
+    acp = {"cmd": sys.executable, "args": agent + ["resume"]}
+    loads = {"cmd": sys.executable, "args": agent + ["load"]}
     rows = [
         {"name": "plain", "permission": "readonly"},
         {"name": "hasty", "permission": "readonly", "timeout": LIMIT_SEC},

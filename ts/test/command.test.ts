@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { talker, writeTargets } from "./cli-help.ts";
-import { PYTHON, folder } from "./help.ts";
+import { folder } from "./help.ts";
 import { ROOT, served } from "./http-help.ts";
+import { fork } from "./quick.ts";
 
 const OVER = { target: "cli:x", kind: "cli", at: "2026-12-24T01:02:03Z", activity: "done", result: "fine" };
 const SHORT = ["one", "two", "RESULT: fine"];
@@ -19,7 +19,7 @@ const CHANGING = /cli-[0-9a-f]{8}(?:-[0-9a-f-]{27})?|run-[0-9a-f]{12}|\d\d-\d\d 
 interface Said {
   readonly out: string;
   readonly err: string;
-  readonly code: number | null;
+  readonly code: number | string;
 }
 type Say = (...words: string[]) => Promise<Said>;
 
@@ -28,14 +28,13 @@ async function command(t: TestContext, place: string, old: boolean): Promise<Say
   const project = folder(t);
   const { port } = await served(t, { folder: place, old, env: { PAIHUO_FOLDERS: project } });
   const env = { PATH: process.env["PATH"] ?? "", HOME: "/nonexistent/home", PAIHUO_HOME: place, PAIHUO_PORT: String(port) };
+  const output = folder(t);
+  let count = 0;
   return async (...words) => {
-    // Not spawnSync(): somebody has to read what the server says meanwhile.
-    const child = spawn(PYTHON, [join(ROOT, "paihuo_cli.py"), ...words], { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] });
-    let [out, err] = ["", ""];
-    child.stdout.setEncoding("utf8").on("data", (piece: string) => (out += piece));
-    child.stderr.setEncoding("utf8").on("data", (piece: string) => (err += piece));
-    const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-    return { out: out.replaceAll(project, "$PROJECT"), err: err.replaceAll(project, "$PROJECT"), code };
+    const [out, err] = [join(output, `out-${(count += 1)}`), join(output, `err-${count}`)] as const;
+    const code = await fork({ args: [join(ROOT, "paihuo_cli.py"), ...words], cwd: project, env, out, err }).over;
+    const [said, complained] = [out, err].map((path) => readFileSync(path, "utf8").replaceAll(project, "$PROJECT"));
+    return { out: said ?? "", err: complained ?? "", code };
   };
 }
 

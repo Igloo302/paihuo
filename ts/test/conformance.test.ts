@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { writeSpeakers } from "./acp-help.ts";
@@ -63,11 +63,13 @@ test("SPEC.md: what this version has is right, and all else says that it comes l
   assert.deepEqual(await passed(t), PASS);
 });
 
-for (const target of ["cli:slow", "acp:slow", "slow:one"]) {
-  test(`SPEC.md: so are the tasks of ${target}`, async (t) => {
-    const found = await passed(t, "--target", target, "--queue");
-    const wanted = PASS_WITH_TARGET.filter((name) => target !== "slow:one" || !NOT_FOR_PLUGINS.includes(name));
-    assert.deepEqual(found.filter((name) => !PASS.includes(name)), wanted);
-    assert.deepEqual(found.filter((name) => PASS.includes(name)), PASS);
-  });
-}
+describe("SPEC.md: so are the tasks", { concurrency: true }, () => { // For ten seconds each, nearly all of which is a sleep.
+  for (const target of ["cli:slow", "acp:slow", "slow:one"]) {
+    test(`of ${target}`, async (t) => {
+      const found = await passed(t, "--target", target, "--queue");
+      const wanted = PASS_WITH_TARGET.filter((name) => target !== "slow:one" || !NOT_FOR_PLUGINS.includes(name));
+      assert.deepEqual(found.filter((name) => !PASS.includes(name)), wanted);
+      assert.deepEqual(found.filter((name) => PASS.includes(name)), PASS);
+    });
+  }
+});

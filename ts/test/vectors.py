@@ -7,6 +7,7 @@ After a change to one of these functions in paihuo.py, write the file again:
 """
 
 import base64
+import functools
 import hashlib
 import importlib.util
 import json
@@ -173,13 +174,18 @@ PIECES = [
 ]
 
 
+@functools.lru_cache(maxsize=1)
+def compiled(source):
+    """Some scripts load it for each vector anew, and nearly all of their time was for this."""
+    return compile(source, "paihuo.py", "exec", dont_inherit=True)
+
+
 def load(folder):
     """paihuo.py as a module of its own. It writes its key next to itself, so not here."""
-    shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
-    path = os.path.join(folder, "paihuo.py")
-    spec = importlib.util.spec_from_file_location("paihuo_for_vectors", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    path = shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_file_location("paihuo_for_vectors", path))
+    with open(path, "rb") as fh:
+        exec(compiled(fh.read()), vars(module))
     return module
 
 
