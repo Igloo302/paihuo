@@ -340,6 +340,30 @@
   {
    "host": "[fe80::1]",
    "near": false
+  },
+  {
+   "host": "[::1%25lo0]",
+   "near": true
+  },
+  {
+   "host": "[::2%25lo0]",
+   "near": false
+  },
+  {
+   "host": "localhost%lo0",
+   "near": false
+  },
+  {
+   "host": "localhost%25.example.com",
+   "near": false
+  },
+  {
+   "host": "127.0.0.1%lo0",
+   "near": false
+  },
+  {
+   "host": "127.0.0.1%.example.com",
+   "near": false
   }
  ],
  "card_url": "http://box:1/agents/x/.well-known/agent-card.json?v=1",
@@ -501,6 +525,78 @@
    "card": "{\"supportedInterfaces\": [{\"url\": \"//box2\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
    "chosen": {
     "path": "/",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"../../../../rpc\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/rpc",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"../../../../../../a/b?c\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/a/b?c",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"../../../..\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"../../../..//a\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/a",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"/../rpc\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/rpc",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"/../../a/../b/\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/b/",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"/../..\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/",
+    "version": "1.0",
+    "tenant": ""
+   },
+   "error": null
+  },
+  {
+   "card": "{\"supportedInterfaces\": [{\"url\": \"/..//a\", \"protocolBinding\": \"JSONRPC\", \"protocolVersion\": \"1.0\"}]}",
+   "chosen": {
+    "path": "/a",
     "version": "1.0",
     "tenant": ""
    },

@@ -195,7 +195,10 @@ export class A2aTurn {
     if (agent.remote.task !== "") this.#known.resolve();
     const { note, output, text: all } = wordsOf(answer, state);
     const text = agent.clean(all);
-    if (text !== this.#text && !this.#hasEnded) this.#write(text);
+    const result = state === "completed" ? resultOf(text) : null;
+    // A conclusion counts also if its log cannot be written. Without one, the log is all that there is of the answer.
+    const isKept = this.#isOver && (state !== "completed" || result !== null);
+    if (!isKept && text !== this.#text && !this.#hasEnded) this.#write(text);
     if (state === "submitted" || state === "working") {
       if (!hasNews || this.#hasEnded) return this.#hasEnded;
       store.change(this.sid, "progress", { remote: remoteField(agent.remote, store.get(this.sid)) }, this.#number);
@@ -205,13 +208,12 @@ export class A2aTurn {
     if (this.#stopped !== null && !this.#isOver) return true; // stop() goes on: it cancels the task.
     const preview = text === "" ? {} : { preview: firstCharacters(text, PREVIEW_MAX) };
     if (state === "completed") {
-      const result = resultOf(text);
-      await this.#finish({ ...preview, activity: "waiting_for_input", result: result && firstCharacters(result, FIELD_MAX) });
+      await this.#finish({ ...preview, activity: "waiting_for_input", result: result && firstCharacters(result, FIELD_MAX) }, true, text);
     } else if (state === "input_required") {
       await this.#finish({ ...preview, activity: "waiting_for_input", result: null, attention: "input-required" });
     } else {
       const isSure = state !== "auth_required" || (await this.#cancel());
-      await this.#finish({ ...preview, activity: "failed", result: failureOf(state, agent.clean(note), agent.clean(output)) }, isSure);
+      await this.#finish({ ...preview, activity: "failed", result: failureOf(state, agent.clean(note), agent.clean(output)) }, isSure, text);
     }
     return true;
   }

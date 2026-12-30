@@ -234,6 +234,7 @@ function bodies(auth: string): Question[] {
     "one that is cut off": `${head}Content-Length: 2000000\r\n\r\n${SID}`,
     "one for /mcp that is cut off": `POST /mcp ${LINE}${auth}Content-Length: 2000000\r\n\r\n${SID}`,
     "one for /mcp": `POST /mcp ${LINE}${auth}${tooLarge}`,
+    "a call to /a2a with a length that is too long": `POST /a2a/acp:ok/ ${LINE}${auth}Content-Length: 500\r\n\r\n{"jsonrpc": "2.0", "id": 1, "method": "ListTasks"}`,
     "one for /a2a": `POST /a2a/acp:ok/ ${LINE}${auth}${tooLarge}`,
     "one for a target that is not there": `POST /a2a/acp:none/ ${LINE}${auth}${tooLarge}`,
     "one with a wrong key": `${bare}${tooLarge}`,

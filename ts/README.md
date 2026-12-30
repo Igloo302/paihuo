@@ -175,9 +175,9 @@ What is missing: the switch in `install.sh`, updates, a command `paihuo` in the 
 - A plugin gets `SHLVL=1`, although that is not in the list of its variables, and an agent of an `acp:` target gets it if paihuo has no such variable. Their input is a socket here, and `bash` would take that for a login from another computer and read `~/.bashrc`.
 - If the certificate of an A2A agent is wrong, the reason is in the words of Node. Whom it trusts is a list of its own, or the file in `SSL_CERT_FILE`, and not what the system trusts.
 - An answer of an A2A agent that is nested more than 1,000 levels deep ends the turn with `FAIL invalid answer: nested too deeply`. How many levels `paihuo.py` reads depends on its Python.
-- If an A2A agent refuses the `contextId` that paihuo has made up, paihuo does not use it any more. `paihuo.py` tries it again with the next message, unless the agent has named one of its own.
+- If an A2A agent refuses the `contextId` that paihuo has made up, paihuo does not use it any more. `paihuo.py` tries it again with the next message if the agent has then answered without a task and without a context of its own.
 - If somebody stops a turn with an A2A agent before its message has gone out, the message is not sent.
-- What an A2A agent has said at the end of its task is not lost if the disk is full: the end is written later. In `paihuo.py` the turn may fail then.
+- If the disk is full at the end of its task, the conclusion of an A2A agent, or its reason for a failure, is not lost: it is written later. The rest of its answer may be missing from the log. If the log cannot be written and there is no conclusion, the turn ends with `FAIL paihuo cannot write`. `paihuo.py` ends it so whenever the log cannot be written.
 - The line that says that an A2A agent may still be working is in the log also if that is full.
 - If the disk is full when the task of an A2A client ends, the client is told how it has ended, and that is written later. For `paihuo.py` the task is at work until there is room.
 - A `token_file` has to be a file, not a pipe, and its first line has at most 65,536 bytes.
@@ -367,9 +367,9 @@ npm run build -- bundle         # 不做压缩包，也不下载任何东西
 - 插件会多得到一个 `SHLVL=1`，虽然它不在插件能拿到的变量清单里；`acp:` 目标的 agent 只在 paihuo 自己没有这个变量时才会得到。这里它们的输入是 socket，不这样做，`bash` 会当成是从别的电脑登录，去读 `~/.bashrc`。
 - A2A agent 的证书有问题时，原因用的是 Node 的话。信任哪些证书，看的是 Node 自带的清单，或者 `SSL_CERT_FILE` 指定的文件，不看系统信任什么。
 - A2A agent 的一个回答如果嵌套超过 1000 层，这一轮以 `FAIL invalid answer: nested too deeply` 结束。`paihuo.py` 能读多少层取决于 Python。
-- A2A agent 拒绝了 paihuo 自己生成的 `contextId` 以后，paihuo 不会再用它。`paihuo.py` 下一条消息还会再试一次，除非对方给了自己的编号。
+- A2A agent 拒绝了 paihuo 自己生成的 `contextId` 以后，paihuo 不会再用它。`paihuo.py` 在一种情况下会在下一条消息里再试一次：对方随后的回答既没有任务，也没有它自己的编号。
 - 消息还没发出去，这一轮就被叫停时，消息不会再发给 A2A agent。
-- 磁盘满了，A2A agent 在任务结束时说的话也不会丢：结果稍后再写。在 `paihuo.py` 里，这一轮可能会算作失败。
+- A2A agent 的任务结束时如果磁盘满了，它的结论（失败时则是原因）不会丢，稍后再写；其余的话可能不在日志里。如果日志写不进去，对方又没有给结论，这一轮以 `FAIL paihuo cannot write` 结束；在 `paihuo.py` 里，只要日志写不进去就是这样。
 - 日志已经写满时，最后那行「对方可能还在运行」照样会写进去。
 - A2A 客户端的任务结束时如果磁盘满了，客户端照样得知结果，记录稍后再写。在 `paihuo.py` 里，这个任务在腾出空间之前一直显示还在运行。
 - `token_file` 必须是普通文件，不能是管道；第一行最多 65,536 字节。

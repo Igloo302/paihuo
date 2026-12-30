@@ -5,6 +5,7 @@
  * another type, and then it means what it means in paihuo.py.
  */
 
+import { LOG_MAX } from "../os/files.ts";
 import { isJsonList, isJsonObject, isTruthy, pythonStr, writeJson } from "../os/json.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import { countCharacters, firstCharacters, hasLines, lastLine, oneLine, resultOf, strip, stripEnd } from "../os/text.ts";
@@ -127,7 +128,8 @@ export function wordsOf(answer: JsonObject, state: A2aState): Words {
   if (!isTask(answer)) return { note: "", output: "", text: partsText(answer) };
   const status = answer.get("status");
   const note = partsText(isJsonObject(status) ? status.get("message") : null);
-  const output = joined("\n\n", objectsIn(answer.get("artifacts")).map(partsText));
+  const lines = new DataLines();
+  const output = joined("\n\n", objectsIn(answer.get("artifacts")).map((artifact) => partsText(artifact, lines)));
   return { note, output, text: shownText(state, note, output) || historyText(answer) };
 }
 
@@ -153,15 +155,15 @@ function historyText(task: JsonObject): string {
   return "";
 }
 
-/** The text of a message or an artifact; "" if it says nothing. */
-function partsText(holder: JsonValue | undefined): string {
+/** The text of a message or an artifact; "" if it says nothing. `lines` is for all that becomes one text. */
+function partsText(holder: JsonValue | undefined, lines = new DataLines()): string {
   const texts: string[] = [];
   let pieces: string[] = [];
   for (const part of objectsIn(isJsonObject(holder) ? holder.get("parts") : null)) {
     const text = part.get("text");
     if (typeof text === "string") pieces.push(text);
     else {
-      texts.push(joinedPieces(pieces), otherPart(part));
+      texts.push(joinedPieces(pieces), otherPart(part, lines));
       pieces = [];
     }
   }
@@ -183,10 +185,40 @@ function joinedPieces(all: readonly string[]): string {
   return pieces.map((piece, at) => (needsLine(piece, pieces[at - 1]) ? `\n${piece}` : piece)).join("");
 }
 
+/**
+ * Writes data like writeJson(data, 2), but leaves out what comes after more spaces than a log has
+ * room for. In data of a thousand levels each small number has a line of 2,000 characters: an answer
+ * of 3 MB would take more memory than there is, and paihuo would end with all that runs in it.
+ */
+class DataLines {
+  #spaces = 0;
+
+  textOf(data: JsonValue): string {
+    const pieces: string[] = [];
+    this.#write(data, "\n", pieces);
+    return pieces.join("");
+  }
+
+  #write(value: JsonValue, line: string, pieces: string[]): void {
+    if (!isJsonList(value) && !isJsonObject(value)) return void pieces.push(writeJson(value));
+    const [open, close] = isJsonList(value) ? "[]" : "{}";
+    const inner = `${line}  `;
+    let before = open;
+    for (const [name, item] of value.entries()) {
+      if (this.#spaces > LOG_MAX) break;
+      this.#spaces += inner.length;
+      pieces.push(typeof name === "string" ? `${before}${inner}${writeJson(name)}: ` : before + inner);
+      this.#write(item, inner, pieces);
+      before = ",";
+    }
+    pieces.push(before === open ? `${open}${close}` : line + close);
+  }
+}
+
 /** What stands for a part that is not text. */
-function otherPart(part: JsonObject): string {
+function otherPart(part: JsonObject, lines: DataLines): string {
   const data = part.get("data") ?? null;
-  if (data !== null) return writeJson(data, 2);
+  if (data !== null) return lines.textOf(data);
   const file = part.get("file");
   const held = isJsonObject(file) ? file : part;
   if (!["raw", "url", "bytes", "uri"].some((name) => isTruthy(held.get(name)))) return "";

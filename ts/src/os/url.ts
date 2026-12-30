@@ -50,7 +50,8 @@ export function originOf(address: string): Origin {
 
 /** Whether what is sent there surely stays on this machine. */
 export function isThisMachine({ hostname }: Origin): boolean {
-  const [host = ""] = hostname.replace(/^\[|\]$/g, "").split("%", 1);
+  // Only an address in brackets may have the name of a network behind a "%". Any other name with one belongs to somebody else.
+  const host = hostname.replace(/^\[([^%\]]*).*$/, "$1");
   const family = isIP(host);
   return host === "localhost" || (family !== 0 && loopback.check(host, family === 6 ? "ipv6" : "ipv4"));
 }
@@ -96,7 +97,8 @@ function resolved(document: string, path: string): string {
     else if (name !== ".") found.push(name);
   }
   if ([".", ".."].includes(names.at(-1) ?? "")) found.push("");
-  return found.join("/") || "/";
+  const joined = found.join("/");
+  return joined.startsWith("/") ? joined : `/${joined}`; // A ".." too many has taken away the start.
 }
 
 /**
