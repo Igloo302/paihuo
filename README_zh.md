@@ -67,6 +67,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | Claude Code | `acp:claude-acp` | ACP（`@agentclientprotocol/claude-agent-acp`） | 多轮 ACP 会话 |
 | Codex | `cli:codex` | CLI（`codex exec --json`） | 默认只读，支持续聊 |
 | Codex | `acp:codex-acp` | ACP（`@agentclientprotocol/codex-acp`） | 多轮 ACP 会话 |
+| CodeBuddy Code | `cli:codebuddy` | CLI（`codebuddy -p`） | 默认只读，支持续聊 |
 | DeepSeek Harness | `cli:dsh` | CLI（`dsh headless --json`） | 只读，使用 API key，支持续聊 |
 | Grok CLI | `cli:grok` | CLI（`grok -p`） | 单轮 |
 | OpenCode | `cli:opencode` | CLI（`opencode run`） | 自带免费模型，无需登录 |
@@ -104,6 +105,8 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | 标准 | `<node>/<target>` | HTTP(S) 单跳转发 | `nodes.json`；调用其他机器上的 `paihuo` |
 | 标准 | Island 目标 | `~/.vibe-island/bin/island --json` | 可选的 Vibe Island 桥接 |
 | 实验性插件 | `grokbot:desktop`、`gemini:web`、`doubao:desktop` | 本机回环 CDP（`9333`、`9222`、`9334`） | 操作 Grok Bot、豆包工作的桌面端和 Gemini 网页版；不随 paihuo 安装，要用的照 [experimental/](experimental/README.md) 装一次 |
+
+示例配置里的 CLI 有 `cli:claude`、`cli:codex`、`cli:codebuddy`、`cli:dsh`、`cli:grok` 和 `cli:opencode`。其中 `cli:codebuddy`（腾讯 CodeBuddy Code，npm 包 `@tencent-ai/codebuddy-code`）只读，已在 2.191.3 实测（支持续聊与只读限制），见 [README.md](README.md) 的「CodeBuddy Code」。
 
 `/targets` 每条记录都带 `"tier": "standard"` 或 `"tier": "experimental"`。可以用 `PAIHUO_EXPERIMENTAL` 开关实验性插件（默认开启；设为 `0`/`off` 全部关闭，或填子集如 `gemini,grokbot`）。
 
