@@ -67,6 +67,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | Claude Code | `acp:claude-acp` | ACP（`@agentclientprotocol/claude-agent-acp`） | 多轮 ACP 会话 |
 | Codex | `cli:codex` | CLI（`codex exec --json`） | 默认只读，支持续聊 |
 | Codex | `acp:codex-acp` | ACP（`@agentclientprotocol/codex-acp`） | 多轮 ACP 会话 |
+| CodeBuddy Code | `cli:codebuddy` | CLI（`codebuddy -p`） | 默认只读，支持续聊 |
 | DeepSeek Harness | `cli:dsh` | CLI（`dsh headless --json`） | 只读，使用 API key，支持续聊 |
 | Grok CLI | `cli:grok` | CLI（`grok -p`） | 单轮 |
 | OpenCode | `cli:opencode` | CLI（`opencode run`） | 自带免费模型，无需登录 |
@@ -106,6 +107,8 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | 实验性 | `grokbot:desktop` | 本机回环 CDP (`9333`) | 连接 Grok Bot 桌面端，最多 1 路并发 |
 | 实验性 | `gemini:web` | 本机 Chrome CDP (`9222`) | 操作 Gemini 网页版，最多 1 路并发（含 `gemini_web_images.py`） |
 | 实验性 | `doubao:desktop` | 本机回环 CDP (`9334`) | 连接豆包工作/桌面端，单轮一问一答 |
+
+示例配置里的 CLI 有 `cli:claude`、`cli:codex`、`cli:codebuddy`、`cli:dsh`、`cli:grok` 和 `cli:opencode`。其中 `cli:codebuddy`（腾讯 CodeBuddy Code，npm 包 `@tencent-ai/codebuddy-code`）只读，已在 2.191.3 实测（支持续聊与只读限制），见 [README.md](README.md) 的「CodeBuddy Code」。
 
 `/targets` 每条记录都带 `"tier": "standard"` 或 `"tier": "experimental"`。可以用 `PAIHUO_EXPERIMENTAL` 控制实验性目标（默认开启；设为 `0`/`off` 全部关闭，或填子集如 `gemini`）。
 
