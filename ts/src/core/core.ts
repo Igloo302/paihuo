@@ -17,7 +17,7 @@ import { archive } from "./archive.ts";
 import { isSecondHop, startBatch, waitForBatch } from "./batches.ts";
 import type { BatchQuestion } from "./batches.ts";
 import { CleanUp } from "./cleanup.ts";
-import type { Cli } from "./cli.ts";
+import { openLocal, openOnNode } from "./cli-open.ts";
 import type { ClientTasks } from "./client-tasks.ts";
 import { openedFor, prepareFiles, toolsFor } from "./core-parts.ts";
 import type { CoreParts, Opened, Tools } from "./core-parts.ts";
@@ -63,8 +63,7 @@ export class Core {
   /** paihuo ends, and with it all waits. */
   readonly #ending = endForAll();
   #cleanUp: CleanUp | null = null;
-  #cli: Cli | null = null;
-  #far: NodeSessions | null = null;
+  #opened: Opened | null = null;
 
   /** Makes the files that are missing. It does not touch the sessions: the port may be taken. */
   static async prepare(parts: CoreParts): Promise<Core> {
@@ -94,8 +93,7 @@ export class Core {
       this.#cleanUp = new CleanUp({ ...this.#tools, store, keepDays });
       await this.#cleanUp.begin();
       const opened = openedFor(this.#tools, store, this.#ending.signal);
-      this.#cli = opened.cli;
-      this.#far = opened.far;
+      this.#opened = opened;
       this.#begun.resolve(opened);
     } catch (error) {
       this.#begun.reject(error);
@@ -112,14 +110,7 @@ export class Core {
     const { batches, turns, places, remotes, island, agents, clock } = this.#tools;
     this.#cleanUp?.end();
     const areOver = batches.end(STOPPED); // First: they must not begin a task in a place that gets free.
-    await Promise.all([
-      turns.endAll(STOPPED),
-      endAllIn(places, STOPPED),
-      endAllIn(remotes, STOPPED),
-      island.end(),
-      this.#cli?.stopOpening(),
-      this.#far?.close(),
-    ]);
+    await Promise.all([turns.endAll(STOPPED), endAllIn(places, STOPPED), endAllIn(remotes, STOPPED), island.end(), this.#opened?.cli.stopOpening(), this.#opened?.far.close()]);
     await agents.endAll(); // None should be left. If one is, it must not outlive us.
     await within(clock, STOP_MS, areOver);
   }
@@ -247,18 +238,7 @@ export class Core {
 
   /** Shows a CLI session's conversation in its agent's desktop app, here or on a node. */
   open(caller: Caller, sid: string): Promise<Answer> {
-    const far = async (nodes: NodeSessions, asked: string): Promise<Answer | null> => {
-      const answer = await nodes.post(caller, "/open", asked);
-      if (answer?.status === 404 && answer.body["error"] === "not found") {
-        return { status: 404, body: { ...answer.body, error: "node has no /open: update paihuo there" } };
-      }
-      return answer;
-    };
-    return this.#about(caller, sid, far, async (opened, _full, asked) => {
-      const found = sessionOf(opened.store, asked);
-      if (found?.kind !== "cli") return refusal(400, "only cli sessions can open");
-      return opened.cli.open(found.sid);
-    });
+    return this.#about(caller, sid, (far, asked) => openOnNode(caller, far, asked), (opened, _full, asked) => openLocal(opened, asked));
   }
 
   /**

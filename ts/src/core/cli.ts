@@ -10,11 +10,10 @@ import { traceOf } from "../os/errors.ts";
 import { isTruthy, pythonStr, writeJson } from "../os/json.ts";
 import { isLocked } from "../os/lock.ts";
 import type { Queue } from "../os/queue.ts";
-import { runInTerminal } from "../os/terminal.ts";
-import { firstCharacters, strip } from "../os/text.ts";
-import { agentVariables } from "./agent-variables.ts";
+import { firstCharacters } from "../os/text.ts";
 import { STOPPING, refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
+import { OPENED, OPEN_SEC, STOP_OPEN_SEC, openInQueue } from "./cli-open.ts";
 import { runCommand } from "./cli-run.ts";
 import type { Command, RunParts } from "./cli-run.ts";
 import { PREVIEW_MAX, argumentsOf, sessionIdIn } from "./cli-words.ts";
@@ -29,9 +28,7 @@ import type { Turn, Turns } from "./turns.ts";
 
 export const STAYS = "the conversation stays: send continues it";
 export const RUNS_ON = "the command still runs since before paihuo restarted; it cannot be stopped here";
-export const OPENED = "opened in the app of the agent: go on there";
-export const OPEN_SEC = 20;
-const STOP_OPEN_SEC = 2; // Matches A2A_LAST_ANSWER_SEC in paihuo.py.
+export { OPENED, OPEN_SEC };
 export const DONE = { exit_code: 0, stdout: "", stderr: "" };
 
 export interface CliParts extends RunParts {
@@ -138,7 +135,9 @@ export class Cli {
     if (turns.isClosed || this.#stopping.signal.aborted) return STOPPING;
     this.#opening.add(sid);
     try {
-      return await queue.run(sid, () => this.#openInQueue(sid, target));
+      return await queue.run(sid, () =>
+        openInQueue(this.#parts, sid, target, (entry) => this.#conversationOf(sid, entry, target), this.#stopping.signal),
+      );
     } finally {
       this.#opening.delete(sid);
       if (this.#opening.size === 0) this.#openingIdle?.();
@@ -252,42 +251,6 @@ export class Cli {
     const fault = await logs.clear(sid).then(() => undefined, (error: unknown) => ({ error }));
     const args = argumentsOf(target, "later", session, text);
     return { target, args, folder: place.folder, isFirst: false, ...(fault === undefined ? {} : { fault }) };
-  }
-
-  /** Runs the `open` command for a session currently listed in `#opening`. */
-  async #openInQueue(sid: string, target: CliTarget): Promise<Answer> {
-    const { store, logs, folders } = this.#parts;
-    if (await isLocked(logs.output(sid))) return refusal(409, "cli turn in progress");
-    const session = await this.#conversationOf(sid, store.get(sid), target);
-    if (session === null) return refusal(410, "cli session expired");
-    const place = await folders.forNextTurn(store.get(sid)?.get("folder"));
-    if (place.refusal !== null) return place.refusal;
-    const entry = store.get(sid);
-    if (entry === undefined || isTruthy(entry.get("removed"))) return refusal(404, "sid not found");
-    const before = isTruthy(entry.get("opened"));
-    // Mark first: if paihuo stops unexpectedly mid-command, the app may already have the conversation.
-    await store.record(sid, "progress", { opened: true });
-    const cmd = (target.conversation?.open ?? []).map((word) => word.replaceAll("{id}", () => session));
-    const env = await agentVariables(this.#parts);
-    const outcome = await runInTerminal(cmd, {
-      cwd: place.folder,
-      env,
-      timeoutSec: OPEN_SEC,
-      stopSec: STOP_OPEN_SEC,
-      stopSignal: this.#stopping.signal,
-    });
-    if (outcome.kind === "timeout") {
-      return { status: 504, body: { exit_code: 124, stdout: "", stderr: outcome.output, error: "timeout" } };
-    }
-    const code = outcome.kind === "exit" ? outcome.code : 127;
-    let output = outcome.kind === "exit" ? outcome.output : `\`open\` in cli-targets.json cannot start: ${outcome.error}`;
-    if (code !== 0 && strip(output) === "") {
-      output = `\`open\` ended with exit code ${code} and said nothing`;
-    }
-    if (code !== 0 && !before) {
-      await store.recordWithout(sid, "progress", ["opened"]);
-    }
-    return { status: 200, body: { exit_code: code, stdout: "", stderr: code !== 0 ? output : "" } };
   }
 
   /** For a session that has no turn to stop: it is over, whatever its entry says. */
