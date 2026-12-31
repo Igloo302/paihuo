@@ -8,12 +8,11 @@ but does not know the method). next.json in the state folder changes how it open
 an old session, see reopen(). Every call goes into calls.log.
 """
 
-import json
 import os
-import subprocess
 import sys
 import time
-import uuid
+
+import stub_json as json
 
 STATE, WAYS = sys.argv[1], sys.argv[2].split(",")
 
@@ -31,6 +30,12 @@ def update(session, kind, **fields):
 
 def words(session, text, kind="agent_message_chunk"):
     return update(session, kind, content={"type": "text", "text": text})
+
+
+def new_id():
+    """As str(uuid.uuid4()): that module, too, would take longer than all that is done here."""
+    word = os.urandom(16).hex()
+    return "-".join((word[:8], word[8:12], word[12:16], word[16:20], word[20:]))
 
 
 def note(*what):
@@ -65,7 +70,7 @@ def reopen(method, reply, params):
     session, how = params["sessionId"], {}
     if os.path.exists(os.path.join(STATE, "next.json")):
         with open(os.path.join(STATE, "next.json")) as fh:
-            how = json.load(fh)
+            how = json.loads(fh.read())
     if method == "session/resume" and "missing" in WAYS:
         return send(dict(reply, error={"code": -32601, "message": "Method not found"}))
     if how.get("said"):
@@ -79,7 +84,7 @@ def reopen(method, reply, params):
         error = {"code": -32002, "message": "Resource not found"}
         return send(dict(reply, error=dict(error, data={"sessionId": session})))
     with open(path(session)) as fh:
-        known = json.load(fh)
+        known = json.loads(fh.read())
     if known["cwd"] != params["cwd"]:
         return send(dict(reply, error={"code": -32602, "message": "another cwd"}))
     if method == "session/load":
@@ -106,7 +111,7 @@ def turn(session, known, prompt):
     """The text of the answer. The prompt is remembered first."""
     known["turns"].append([prompt, "answer\n"])
     with open(path(session), "w") as fh:
-        json.dump(known, fh)
+        fh.write(json.dumps(known))
     if prompt == "die":
         sys.stderr.write("it broke\n")
         sys.stderr.flush()
@@ -115,6 +120,8 @@ def turn(session, known, prompt):
         send(words(session, "I look\n"))
         wait_for(prompt[5:])
     if prompt == "daemon":
+        import subprocess  # Few need it, and it takes as long as all else at the start.
+
         # It outlives the agent, with every file that the agent had open.
         sleep = [sys.executable, "-c", "import time; time.sleep(20)"]
         files = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
@@ -144,7 +151,7 @@ def main():
                 can["sessionCapabilities"]["resume"] = {}
             send(dict(reply, result={"protocolVersion": 1, "agentCapabilities": can}))
         elif method == "session/new":
-            session = str(uuid.uuid4())
+            session = new_id()
             known[session] = {"cwd": params["cwd"], "turns": []}
             send(dict(reply, result={"sessionId": session}))
         elif method in ("session/load", "session/resume"):
@@ -160,6 +167,8 @@ def main():
                 send(words(session, text))
             send(dict(reply, result={"stopReason": "end_turn"}))
             if prompt == "leave":
+                import subprocess
+
                 # The child keeps the output open, so its end is not seen.
                 subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
                 os._exit(4)

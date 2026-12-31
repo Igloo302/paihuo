@@ -1,0 +1,4664 @@
+{
+ "cuts": [
+  0,
+  1,
+  2,
+  3,
+  7,
+  80,
+  300,
+  6000
+ ],
+ "limits": {
+  "ACP_TURN_MAX": 2000000,
+  "ACP_WRITE_SEC": 30,
+  "CLI_CHILD_WAIT_SEC": 1,
+  "CLI_INTERRUPT_SEC": 3,
+  "JSON_DEPTH_MAX": 100,
+  "REMOTE_CONNECT_SEC": 10,
+  "forced_after_sec": 2.0
+ },
+ "texts": [
+  {
+   "name": "empty",
+   "parts": [],
+   "length": 0,
+   "lines": 0,
+   "joined": "",
+   "strip": "",
+   "result": null,
+   "one_line": "",
+   "conclusion": "",
+   "clean": "",
+   "repr": "''",
+   "starts": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+   ],
+   "ends": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+   ]
+  },
+  {
+   "name": "every kind of white space",
+   "parts": [
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000"
+   ],
+   "length": 21,
+   "lines": 11,
+   "joined": "\t\n\n\n\n\n\n\n\u001f \n\u00a0\u1680\u2000\u2005\u200a\n\n\u202f\u205f\u3000",
+   "strip": "",
+   "result": null,
+   "one_line": "",
+   "conclusion": "",
+   "clean": "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+   "repr": "'\\t\\n\\x0b\\x0c\\r\\x1c\\x1d\\x1e\\x1f \\x85\\xa0\\u1680\\u2000\\u2005\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000'",
+   "starts": [
+    "",
+    "\t",
+    "\t\n",
+    "\t\n\u000b",
+    "\t\n\u000b\f\r\u001c\u001d",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000"
+   ],
+   "ends": [
+    "",
+    "\u3000",
+    "\u205f\u3000",
+    "\u202f\u205f\u3000",
+    "\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000"
+   ]
+  },
+  {
+   "name": "white space around a word",
+   "parts": [
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "word",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000"
+   ],
+   "length": 46,
+   "lines": 21,
+   "joined": "\t\n\n\n\n\n\n\n\u001f \n\u00a0\u1680\u2000\u2005\u200a\n\n\u202f\u205f\u3000word\t\n\n\n\n\n\n\n\u001f \n\u00a0\u1680\u2000\u2005\u200a\n\n\u202f\u205f\u3000",
+   "strip": "word",
+   "result": null,
+   "one_line": "word",
+   "conclusion": "word",
+   "clean": "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000word\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+   "repr": {
+    "length": 192,
+    "sha256": "565154e6b265fc4016f645ffd4e77b26bb39aa438c1ebd79764ad93cfefe06f8"
+   },
+   "starts": [
+    "",
+    "\t",
+    "\t\n",
+    "\t\n\u000b",
+    "\t\n\u000b\f\r\u001c\u001d",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000word\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000word\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000word\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000"
+   ],
+   "ends": [
+    "",
+    "\u3000",
+    "\u205f\u3000",
+    "\u202f\u205f\u3000",
+    "\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000word\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000word\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000word\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000"
+   ]
+  },
+  {
+   "name": "white space between words",
+   "parts": [
+    "a",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "b",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+    "c"
+   ],
+   "length": 66,
+   "lines": 31,
+   "joined": "a\t\n\n\n\n\n\n\n\u001f \n\u00a0\u1680\u2000\u2005\u200a\n\n\u202f\u205f\u3000b\t\n\n\n\n\n\n\n\u001f \n\u00a0\u1680\u2000\u2005\u200a\n\n\u202f\u205f\u3000\t\n\n\n\n\n\n\n\u001f \n\u00a0\u1680\u2000\u2005\u200a\n\n\u202f\u205f\u3000c",
+   "strip": "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c",
+   "result": null,
+   "one_line": "a b c",
+   "conclusion": "a b c",
+   "clean": "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c",
+   "repr": {
+    "length": 284,
+    "sha256": "b2fa7bb819f1437c1bad540bb0a3fa7ab9ee24b2667cc0dc359ca0a14e801979"
+   },
+   "starts": [
+    "",
+    "a",
+    "a\t",
+    "a\t\n",
+    "a\t\n\u000b\f\r\u001c",
+    "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c",
+    "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c",
+    "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c"
+   ],
+   "ends": [
+    "",
+    "c",
+    "\u3000c",
+    "\u205f\u3000c",
+    "\u200a\u2028\u2029\u202f\u205f\u3000c",
+    "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c",
+    "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c",
+    "a\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000b\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000\t\n\u000b\f\r\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000c"
+   ]
+  },
+  {
+   "name": "one line",
+   "parts": [
+    "RESULT: done"
+   ],
+   "length": 12,
+   "lines": 1,
+   "joined": "RESULT: done",
+   "strip": "RESULT: done",
+   "result": "done",
+   "one_line": "RESULT: done",
+   "conclusion": "RESULT: done",
+   "clean": "RESULT: done",
+   "repr": "'RESULT: done'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT: done",
+    "RESULT: done",
+    "RESULT: done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "T: done",
+    "RESULT: done",
+    "RESULT: done",
+    "RESULT: done"
+   ]
+  },
+  {
+   "name": "ends with a line end",
+   "parts": [
+    "RESULT: done\n"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "RESULT: done",
+   "strip": "RESULT: done",
+   "result": "done",
+   "one_line": "RESULT: done",
+   "conclusion": "RESULT: done",
+   "clean": "RESULT: done\n",
+   "repr": "'RESULT: done\\n'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT: done\n",
+    "RESULT: done\n",
+    "RESULT: done\n"
+   ],
+   "ends": [
+    "",
+    "\n",
+    "e\n",
+    "ne\n",
+    ": done\n",
+    "RESULT: done\n",
+    "RESULT: done\n",
+    "RESULT: done\n"
+   ]
+  },
+  {
+   "name": "ends with two",
+   "parts": [
+    "a\n\n"
+   ],
+   "length": 3,
+   "lines": 2,
+   "joined": "a\n",
+   "strip": "a",
+   "result": null,
+   "one_line": "a",
+   "conclusion": "a",
+   "clean": "a\n\n",
+   "repr": "'a\\n\\n'",
+   "starts": [
+    "",
+    "a",
+    "a\n",
+    "a\n\n",
+    "a\n\n",
+    "a\n\n",
+    "a\n\n",
+    "a\n\n"
+   ],
+   "ends": [
+    "",
+    "\n",
+    "\n\n",
+    "a\n\n",
+    "a\n\n",
+    "a\n\n",
+    "a\n\n",
+    "a\n\n"
+   ]
+  },
+  {
+   "name": "only line ends",
+   "parts": [
+    "\r\n\n\r\r\n"
+   ],
+   "length": 6,
+   "lines": 4,
+   "joined": "\n\n\n",
+   "strip": "",
+   "result": null,
+   "one_line": "",
+   "conclusion": "",
+   "clean": "\r\n\n\r\r\n",
+   "repr": "'\\r\\n\\n\\r\\r\\n'",
+   "starts": [
+    "",
+    "\r",
+    "\r\n",
+    "\r\n\n",
+    "\r\n\n\r\r\n",
+    "\r\n\n\r\r\n",
+    "\r\n\n\r\r\n",
+    "\r\n\n\r\r\n"
+   ],
+   "ends": [
+    "",
+    "\n",
+    "\r\n",
+    "\r\r\n",
+    "\r\n\n\r\r\n",
+    "\r\n\n\r\r\n",
+    "\r\n\n\r\r\n",
+    "\r\n\n\r\r\n"
+   ]
+  },
+  {
+   "name": "nothing after it",
+   "parts": [
+    "RESULT:"
+   ],
+   "length": 7,
+   "lines": 1,
+   "joined": "RESULT:",
+   "strip": "RESULT:",
+   "result": "",
+   "one_line": "RESULT:",
+   "conclusion": "RESULT:",
+   "clean": "RESULT:",
+   "repr": "'RESULT:'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT:",
+    "RESULT:",
+    "RESULT:"
+   ],
+   "ends": [
+    "",
+    ":",
+    "T:",
+    "LT:",
+    "RESULT:",
+    "RESULT:",
+    "RESULT:",
+    "RESULT:"
+   ]
+  },
+  {
+   "name": "only spaces after it",
+   "parts": [
+    "RESULT: \u3000\t"
+   ],
+   "length": 10,
+   "lines": 1,
+   "joined": "RESULT: \u3000\t",
+   "strip": "RESULT:",
+   "result": "",
+   "one_line": "RESULT:",
+   "conclusion": "RESULT:",
+   "clean": "RESULT: \u3000\t",
+   "repr": "'RESULT: \\u3000\\t'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT: \u3000\t",
+    "RESULT: \u3000\t",
+    "RESULT: \u3000\t"
+   ],
+   "ends": [
+    "",
+    "\t",
+    "\u3000\t",
+    " \u3000\t",
+    "ULT: \u3000\t",
+    "RESULT: \u3000\t",
+    "RESULT: \u3000\t",
+    "RESULT: \u3000\t"
+   ]
+  },
+  {
+   "name": "no space after it",
+   "parts": [
+    "RESULT:done"
+   ],
+   "length": 11,
+   "lines": 1,
+   "joined": "RESULT:done",
+   "strip": "RESULT:done",
+   "result": "done",
+   "one_line": "RESULT:done",
+   "conclusion": "RESULT:done",
+   "clean": "RESULT:done",
+   "repr": "'RESULT:done'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT:done",
+    "RESULT:done",
+    "RESULT:done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "LT:done",
+    "RESULT:done",
+    "RESULT:done",
+    "RESULT:done"
+   ]
+  },
+  {
+   "name": "a space before the colon",
+   "parts": [
+    "RESULT : done"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "RESULT : done",
+   "strip": "RESULT : done",
+   "result": null,
+   "one_line": "RESULT : done",
+   "conclusion": "RESULT : done",
+   "clean": "RESULT : done",
+   "repr": "'RESULT : done'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT ",
+    "RESULT : done",
+    "RESULT : done",
+    "RESULT : done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    " : done",
+    "RESULT : done",
+    "RESULT : done",
+    "RESULT : done"
+   ]
+  },
+  {
+   "name": "lower case",
+   "parts": [
+    "result: done"
+   ],
+   "length": 12,
+   "lines": 1,
+   "joined": "result: done",
+   "strip": "result: done",
+   "result": null,
+   "one_line": "result: done",
+   "conclusion": "result: done",
+   "clean": "result: done",
+   "repr": "'result: done'",
+   "starts": [
+    "",
+    "r",
+    "re",
+    "res",
+    "result:",
+    "result: done",
+    "result: done",
+    "result: done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "t: done",
+    "result: done",
+    "result: done",
+    "result: done"
+   ]
+  },
+  {
+   "name": "in the middle of a line",
+   "parts": [
+    "the RESULT: done"
+   ],
+   "length": 16,
+   "lines": 1,
+   "joined": "the RESULT: done",
+   "strip": "the RESULT: done",
+   "result": null,
+   "one_line": "the RESULT: done",
+   "conclusion": "the RESULT: done",
+   "clean": "the RESULT: done",
+   "repr": "'the RESULT: done'",
+   "starts": [
+    "",
+    "t",
+    "th",
+    "the",
+    "the RES",
+    "the RESULT: done",
+    "the RESULT: done",
+    "the RESULT: done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "T: done",
+    "the RESULT: done",
+    "the RESULT: done",
+    "the RESULT: done"
+   ]
+  },
+  {
+   "name": "twice",
+   "parts": [
+    "RESULT: first\nmore\n  RESULT: second  \nend"
+   ],
+   "length": 41,
+   "lines": 4,
+   "joined": "RESULT: first\nmore\n  RESULT: second  \nend",
+   "strip": "RESULT: first\nmore\n  RESULT: second  \nend",
+   "result": "second",
+   "one_line": "RESULT: first more RESULT: second end",
+   "conclusion": "RESULT: first more RESULT: second end",
+   "clean": "RESULT: first\nmore\n  RESULT: second  \nend",
+   "repr": "'RESULT: first\\nmore\\n  RESULT: second  \\nend'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT: first\nmore\n  RESULT: second  \nend",
+    "RESULT: first\nmore\n  RESULT: second  \nend",
+    "RESULT: first\nmore\n  RESULT: second  \nend"
+   ],
+   "ends": [
+    "",
+    "d",
+    "nd",
+    "end",
+    "d  \nend",
+    "RESULT: first\nmore\n  RESULT: second  \nend",
+    "RESULT: first\nmore\n  RESULT: second  \nend",
+    "RESULT: first\nmore\n  RESULT: second  \nend"
+   ]
+  },
+  {
+   "name": "twice in one line",
+   "parts": [
+    "RESULT: RESULT: done"
+   ],
+   "length": 20,
+   "lines": 1,
+   "joined": "RESULT: RESULT: done",
+   "strip": "RESULT: RESULT: done",
+   "result": "RESULT: done",
+   "one_line": "RESULT: RESULT: done",
+   "conclusion": "RESULT: RESULT: done",
+   "clean": "RESULT: RESULT: done",
+   "repr": "'RESULT: RESULT: done'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT: RESULT: done",
+    "RESULT: RESULT: done",
+    "RESULT: RESULT: done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "T: done",
+    "RESULT: RESULT: done",
+    "RESULT: RESULT: done",
+    "RESULT: RESULT: done"
+   ]
+  },
+  {
+   "name": "a failure",
+   "parts": [
+    "text\nRESULT: FAIL  no   disk \n"
+   ],
+   "length": 30,
+   "lines": 2,
+   "joined": "text\nRESULT: FAIL  no   disk ",
+   "strip": "text\nRESULT: FAIL  no   disk",
+   "result": "FAIL  no   disk",
+   "one_line": "text RESULT: FAIL no disk",
+   "conclusion": "text RESULT: FAIL no disk",
+   "clean": "text\nRESULT: FAIL  no   disk \n",
+   "repr": "'text\\nRESULT: FAIL  no   disk \\n'",
+   "starts": [
+    "",
+    "t",
+    "te",
+    "tex",
+    "text\nRE",
+    "text\nRESULT: FAIL  no   disk \n",
+    "text\nRESULT: FAIL  no   disk \n",
+    "text\nRESULT: FAIL  no   disk \n"
+   ],
+   "ends": [
+    "",
+    "\n",
+    " \n",
+    "k \n",
+    " disk \n",
+    "text\nRESULT: FAIL  no   disk \n",
+    "text\nRESULT: FAIL  no   disk \n",
+    "text\nRESULT: FAIL  no   disk \n"
+   ]
+  },
+  {
+   "name": "a wide colon",
+   "parts": [
+    "RESULT\uff1a done"
+   ],
+   "length": 12,
+   "lines": 1,
+   "joined": "RESULT\uff1a done",
+   "strip": "RESULT\uff1a done",
+   "result": null,
+   "one_line": "RESULT\uff1a done",
+   "conclusion": "RESULT\uff1a done",
+   "clean": "RESULT\uff1a done",
+   "repr": "'RESULT\uff1a done'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT\uff1a",
+    "RESULT\uff1a done",
+    "RESULT\uff1a done",
+    "RESULT\uff1a done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "T\uff1a done",
+    "RESULT\uff1a done",
+    "RESULT\uff1a done",
+    "RESULT\uff1a done"
+   ]
+  },
+  {
+   "name": "a byte order mark",
+   "parts": [
+    "\ufeffRESULT: done"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\ufeffRESULT: done",
+   "strip": "\ufeffRESULT: done",
+   "result": null,
+   "one_line": "\ufeffRESULT: done",
+   "conclusion": "\ufeffRESULT: done",
+   "clean": "\ufeffRESULT: done",
+   "repr": "'\\ufeffRESULT: done'",
+   "starts": [
+    "",
+    "\ufeff",
+    "\ufeffR",
+    "\ufeffRE",
+    "\ufeffRESULT",
+    "\ufeffRESULT: done",
+    "\ufeffRESULT: done",
+    "\ufeffRESULT: done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "T: done",
+    "\ufeffRESULT: done",
+    "\ufeffRESULT: done",
+    "\ufeffRESULT: done"
+   ]
+  },
+  {
+   "name": "a byte order mark after it",
+   "parts": [
+    "RESULT:\ufeff done\ufeff"
+   ],
+   "length": 14,
+   "lines": 1,
+   "joined": "RESULT:\ufeff done\ufeff",
+   "strip": "RESULT:\ufeff done\ufeff",
+   "result": "\ufeff done\ufeff",
+   "one_line": "RESULT:\ufeff done\ufeff",
+   "conclusion": "RESULT:\ufeff done\ufeff",
+   "clean": "RESULT:\ufeff done\ufeff",
+   "repr": "'RESULT:\\ufeff done\\ufeff'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT:\ufeff done\ufeff",
+    "RESULT:\ufeff done\ufeff",
+    "RESULT:\ufeff done\ufeff"
+   ],
+   "ends": [
+    "",
+    "\ufeff",
+    "e\ufeff",
+    "ne\ufeff",
+    "\ufeff done\ufeff",
+    "RESULT:\ufeff done\ufeff",
+    "RESULT:\ufeff done\ufeff",
+    "RESULT:\ufeff done\ufeff"
+   ]
+  },
+  {
+   "name": "a mark from right to left",
+   "parts": [
+    "\u200fRESULT: done"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u200fRESULT: done",
+   "strip": "\u200fRESULT: done",
+   "result": null,
+   "one_line": "\u200fRESULT: done",
+   "conclusion": "\u200fRESULT: done",
+   "clean": "\u200fRESULT: done",
+   "repr": "'\\u200fRESULT: done'",
+   "starts": [
+    "",
+    "\u200f",
+    "\u200fR",
+    "\u200fRE",
+    "\u200fRESULT",
+    "\u200fRESULT: done",
+    "\u200fRESULT: done",
+    "\u200fRESULT: done"
+   ],
+   "ends": [
+    "",
+    "e",
+    "ne",
+    "one",
+    "T: done",
+    "\u200fRESULT: done",
+    "\u200fRESULT: done",
+    "\u200fRESULT: done"
+   ]
+  },
+  {
+   "name": "marks from right to left inside",
+   "parts": [
+    "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e"
+   ],
+   "length": 17,
+   "lines": 1,
+   "joined": "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+   "strip": "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+   "result": "\u200f\u05d0\u05d1\u202e x \u202c\u200e",
+   "one_line": "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+   "conclusion": "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+   "clean": "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+   "repr": "'RESULT: \\u200f\u05d0\u05d1\\u202e x \\u202c\\u200e'",
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+    "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+    "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e"
+   ],
+   "ends": [
+    "",
+    "\u200e",
+    "\u202c\u200e",
+    " \u202c\u200e",
+    "\u05d1\u202e x \u202c\u200e",
+    "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+    "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e",
+    "RESULT: \u200f\u05d0\u05d1\u202e x \u202c\u200e"
+   ]
+  },
+  {
+   "name": "a family",
+   "parts": [
+    [
+     "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+     60
+    ]
+   ],
+   "length": 420,
+   "lines": 1,
+   "joined": {
+    "length": 420,
+    "sha256": "2b4c01b9859a8eaa4eff7d728c21d998ff793679c90cc4960c490e66d7c60094"
+   },
+   "strip": {
+    "length": 420,
+    "sha256": "2b4c01b9859a8eaa4eff7d728c21d998ff793679c90cc4960c490e66d7c60094"
+   },
+   "result": null,
+   "one_line": {
+    "length": 420,
+    "sha256": "2b4c01b9859a8eaa4eff7d728c21d998ff793679c90cc4960c490e66d7c60094"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "75cdd04610db2d9dd76e706404b97fc8531065d0e76220909675dbc291d341b9"
+   },
+   "clean": {
+    "length": 420,
+    "sha256": "2b4c01b9859a8eaa4eff7d728c21d998ff793679c90cc4960c490e66d7c60094"
+   },
+   "repr": {
+    "length": 1322,
+    "sha256": "116e73e971e81d39d2abf7b188a7b4685dafc6647ac47911ad5b28c9d27c8745"
+   },
+   "starts": [
+    "",
+    "\ud83d\udc68",
+    "\ud83d\udc68\u200d",
+    "\ud83d\udc68\u200d\ud83d\udc69",
+    "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+    "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69",
+    {
+     "length": 300,
+     "sha256": "75cdd04610db2d9dd76e706404b97fc8531065d0e76220909675dbc291d341b9"
+    },
+    {
+     "length": 420,
+     "sha256": "2b4c01b9859a8eaa4eff7d728c21d998ff793679c90cc4960c490e66d7c60094"
+    }
+   ],
+   "ends": [
+    "",
+    "\ud83d\udc66",
+    "\u200d\ud83d\udc66",
+    "\ud83d\udc67\u200d\ud83d\udc66",
+    "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+    "\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+    {
+     "length": 300,
+     "sha256": "77867fb66e9704795aa651ca5fcff78e6e621ccbaec18cf5203207b345a697c6"
+    },
+    {
+     "length": 420,
+     "sha256": "2b4c01b9859a8eaa4eff7d728c21d998ff793679c90cc4960c490e66d7c60094"
+    }
+   ]
+  },
+  {
+   "name": "flags",
+   "parts": [
+    [
+     "\ud83c\udde8\ud83c\uddf3",
+     200
+    ]
+   ],
+   "length": 400,
+   "lines": 1,
+   "joined": {
+    "length": 400,
+    "sha256": "3dd9febf88d1431062a1c5462ab46252e5c251488e1d9e44937c443ed9589e47"
+   },
+   "strip": {
+    "length": 400,
+    "sha256": "3dd9febf88d1431062a1c5462ab46252e5c251488e1d9e44937c443ed9589e47"
+   },
+   "result": null,
+   "one_line": {
+    "length": 400,
+    "sha256": "3dd9febf88d1431062a1c5462ab46252e5c251488e1d9e44937c443ed9589e47"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "37f595a67ae5920b6e28b29d1d74e0bd13870c54a1ec37b7d79dac7a59de488e"
+   },
+   "clean": {
+    "length": 400,
+    "sha256": "3dd9febf88d1431062a1c5462ab46252e5c251488e1d9e44937c443ed9589e47"
+   },
+   "repr": {
+    "length": 402,
+    "sha256": "8c468f3f04adc9355f905ab9d42a2b1fdb77067117c83c27424933d752dc5ecb"
+   },
+   "starts": [
+    "",
+    "\ud83c\udde8",
+    "\ud83c\udde8\ud83c\uddf3",
+    "\ud83c\udde8\ud83c\uddf3\ud83c\udde8",
+    "\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8",
+    "\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3",
+    {
+     "length": 300,
+     "sha256": "37f595a67ae5920b6e28b29d1d74e0bd13870c54a1ec37b7d79dac7a59de488e"
+    },
+    {
+     "length": 400,
+     "sha256": "3dd9febf88d1431062a1c5462ab46252e5c251488e1d9e44937c443ed9589e47"
+    }
+   ],
+   "ends": [
+    "",
+    "\ud83c\uddf3",
+    "\ud83c\udde8\ud83c\uddf3",
+    "\ud83c\uddf3\ud83c\udde8\ud83c\uddf3",
+    "\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3",
+    "\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3\ud83c\udde8\ud83c\uddf3",
+    {
+     "length": 300,
+     "sha256": "37f595a67ae5920b6e28b29d1d74e0bd13870c54a1ec37b7d79dac7a59de488e"
+    },
+    {
+     "length": 400,
+     "sha256": "3dd9febf88d1431062a1c5462ab46252e5c251488e1d9e44937c443ed9589e47"
+    }
+   ]
+  },
+  {
+   "name": "an accent of its own",
+   "parts": [
+    [
+     "e\u0301",
+     200
+    ]
+   ],
+   "length": 400,
+   "lines": 1,
+   "joined": {
+    "length": 400,
+    "sha256": "f31d119b99866e47f6a252d83d1d44d80da6b2b1fcce9985c6e9b06ef05bccc5"
+   },
+   "strip": {
+    "length": 400,
+    "sha256": "f31d119b99866e47f6a252d83d1d44d80da6b2b1fcce9985c6e9b06ef05bccc5"
+   },
+   "result": null,
+   "one_line": {
+    "length": 400,
+    "sha256": "f31d119b99866e47f6a252d83d1d44d80da6b2b1fcce9985c6e9b06ef05bccc5"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "1c23a6214a05cbf7fcb01b9b57790792e2bb1d664fa4d761ae3b61a50369bf6f"
+   },
+   "clean": {
+    "length": 400,
+    "sha256": "f31d119b99866e47f6a252d83d1d44d80da6b2b1fcce9985c6e9b06ef05bccc5"
+   },
+   "repr": {
+    "length": 402,
+    "sha256": "77efa2c9d4fb0c601f15d5f9091ab5de54a2587a556bd585c0e8ea9c15a74c82"
+   },
+   "starts": [
+    "",
+    "e",
+    "e\u0301",
+    "e\u0301e",
+    "e\u0301e\u0301e\u0301e",
+    "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301",
+    {
+     "length": 300,
+     "sha256": "1c23a6214a05cbf7fcb01b9b57790792e2bb1d664fa4d761ae3b61a50369bf6f"
+    },
+    {
+     "length": 400,
+     "sha256": "f31d119b99866e47f6a252d83d1d44d80da6b2b1fcce9985c6e9b06ef05bccc5"
+    }
+   ],
+   "ends": [
+    "",
+    "\u0301",
+    "e\u0301",
+    "\u0301e\u0301",
+    "\u0301e\u0301e\u0301e\u0301",
+    "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301",
+    {
+     "length": 300,
+     "sha256": "1c23a6214a05cbf7fcb01b9b57790792e2bb1d664fa4d761ae3b61a50369bf6f"
+    },
+    {
+     "length": 400,
+     "sha256": "f31d119b99866e47f6a252d83d1d44d80da6b2b1fcce9985c6e9b06ef05bccc5"
+    }
+   ]
+  },
+  {
+   "name": "chinese",
+   "parts": [
+    [
+     "\u6d3e\u6d3b",
+     200
+    ]
+   ],
+   "length": 400,
+   "lines": 1,
+   "joined": {
+    "length": 400,
+    "sha256": "7cda1f7f24fe4e7e3fa109c3556c9fe73900118293b3e609773c77a83e0952b4"
+   },
+   "strip": {
+    "length": 400,
+    "sha256": "7cda1f7f24fe4e7e3fa109c3556c9fe73900118293b3e609773c77a83e0952b4"
+   },
+   "result": null,
+   "one_line": {
+    "length": 400,
+    "sha256": "7cda1f7f24fe4e7e3fa109c3556c9fe73900118293b3e609773c77a83e0952b4"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "b2822c75f8bc46c8d386e5905564d338aa1bf9ffae7a6535f3becb9dd1b91ef0"
+   },
+   "clean": {
+    "length": 400,
+    "sha256": "7cda1f7f24fe4e7e3fa109c3556c9fe73900118293b3e609773c77a83e0952b4"
+   },
+   "repr": {
+    "length": 402,
+    "sha256": "03eb97ca69d71c9340c6bf9f1c9eeec515a99e07638b5698e201f7ca8294d92f"
+   },
+   "starts": [
+    "",
+    "\u6d3e",
+    "\u6d3e\u6d3b",
+    "\u6d3e\u6d3b\u6d3e",
+    "\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e",
+    "\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b",
+    {
+     "length": 300,
+     "sha256": "b2822c75f8bc46c8d386e5905564d338aa1bf9ffae7a6535f3becb9dd1b91ef0"
+    },
+    {
+     "length": 400,
+     "sha256": "7cda1f7f24fe4e7e3fa109c3556c9fe73900118293b3e609773c77a83e0952b4"
+    }
+   ],
+   "ends": [
+    "",
+    "\u6d3b",
+    "\u6d3e\u6d3b",
+    "\u6d3b\u6d3e\u6d3b",
+    "\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b",
+    "\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b\u6d3e\u6d3b",
+    {
+     "length": 300,
+     "sha256": "b2822c75f8bc46c8d386e5905564d338aa1bf9ffae7a6535f3becb9dd1b91ef0"
+    },
+    {
+     "length": 400,
+     "sha256": "7cda1f7f24fe4e7e3fa109c3556c9fe73900118293b3e609773c77a83e0952b4"
+    }
+   ]
+  },
+  {
+   "name": "half an emoji",
+   "parts": [
+    "\ud83d"
+   ],
+   "length": 1,
+   "lines": 1,
+   "joined": "\ud83d",
+   "strip": "\ud83d",
+   "result": null,
+   "one_line": "\ud83d",
+   "conclusion": "\ud83d",
+   "clean": "\ufffd",
+   "repr": "'\\ud83d'",
+   "starts": [
+    "",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d"
+   ],
+   "ends": [
+    "",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d",
+    "\ud83d"
+   ]
+  },
+  {
+   "name": "the other half",
+   "parts": [
+    "\ude00"
+   ],
+   "length": 1,
+   "lines": 1,
+   "joined": "\ude00",
+   "strip": "\ude00",
+   "result": null,
+   "one_line": "\ude00",
+   "conclusion": "\ude00",
+   "clean": "\ufffd",
+   "repr": "'\\ude00'",
+   "starts": [
+    "",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00"
+   ],
+   "ends": [
+    "",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00",
+    "\ude00"
+   ]
+  },
+  {
+   "name": "halves apart",
+   "parts": [
+    "a\ud83d b\ude00"
+   ],
+   "length": 5,
+   "lines": 1,
+   "joined": "a\ud83d b\ude00",
+   "strip": "a\ud83d b\ude00",
+   "result": null,
+   "one_line": "a\ud83d b\ude00",
+   "conclusion": "a\ud83d b\ude00",
+   "clean": "a\ufffd b\ufffd",
+   "repr": "'a\\ud83d b\\ude00'",
+   "starts": [
+    "",
+    "a",
+    "a\ud83d",
+    "a\ud83d ",
+    "a\ud83d b\ude00",
+    "a\ud83d b\ude00",
+    "a\ud83d b\ude00",
+    "a\ud83d b\ude00"
+   ],
+   "ends": [
+    "",
+    "\ude00",
+    "b\ude00",
+    " b\ude00",
+    "a\ud83d b\ude00",
+    "a\ud83d b\ude00",
+    "a\ud83d b\ude00",
+    "a\ud83d b\ude00"
+   ]
+  },
+  {
+   "name": "halves in the wrong order",
+   "parts": [
+    "\ude00\ud83d"
+   ],
+   "length": 2,
+   "lines": 1,
+   "joined": "\ude00\ud83d",
+   "strip": "\ude00\ud83d",
+   "result": null,
+   "one_line": "\ude00\ud83d",
+   "conclusion": "\ude00\ud83d",
+   "clean": "\ufffd\ufffd",
+   "repr": "'\\ude00\\ud83d'",
+   "starts": [
+    "",
+    "\ude00",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d"
+   ],
+   "ends": [
+    "",
+    "\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d",
+    "\ude00\ud83d"
+   ]
+  },
+  {
+   "name": "half before a whole one",
+   "parts": [
+    "\ud83d\ud83d\ude00"
+   ],
+   "length": 2,
+   "lines": 1,
+   "joined": "\ud83d\ud83d\ude00",
+   "strip": "\ud83d\ud83d\ude00",
+   "result": null,
+   "one_line": "\ud83d\ud83d\ude00",
+   "conclusion": "\ud83d\ud83d\ude00",
+   "clean": "\ufffd\ud83d\ude00",
+   "repr": "'\\ud83d\ud83d\ude00'",
+   "starts": [
+    "",
+    "\ud83d",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00"
+   ],
+   "ends": [
+    "",
+    "\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00",
+    "\ud83d\ud83d\ude00"
+   ]
+  },
+  {
+   "name": "half after a whole one",
+   "parts": [
+    "\ud83d\ude00\ude00\ud83d"
+   ],
+   "length": 3,
+   "lines": 1,
+   "joined": "\ud83d\ude00\ude00\ud83d",
+   "strip": "\ud83d\ude00\ude00\ud83d",
+   "result": null,
+   "one_line": "\ud83d\ude00\ude00\ud83d",
+   "conclusion": "\ud83d\ude00\ude00\ud83d",
+   "clean": "\ud83d\ude00\ufffd\ufffd",
+   "repr": "'\ud83d\ude00\\ude00\\ud83d'",
+   "starts": [
+    "",
+    "\ud83d\ude00",
+    "\ud83d\ude00\ude00",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d"
+   ],
+   "ends": [
+    "",
+    "\ud83d",
+    "\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d",
+    "\ud83d\ude00\ude00\ud83d"
+   ]
+  },
+  {
+   "name": "quotes",
+   "parts": [
+    "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9"
+   ],
+   "length": 27,
+   "lines": 2,
+   "joined": "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+   "strip": "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+   "result": null,
+   "one_line": "it's \"quoted\" \\ \u0001\u007f \u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+   "conclusion": "it's \"quoted\" \\ \u0001\u007f \u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+   "clean": "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+   "repr": "'it\\'s \"quoted\" \\\\ \\x01\\x7f\\t\\n\\u200b\\xad\\u0378\\ue000\\U000e0001 \u00e9'",
+   "starts": [
+    "",
+    "i",
+    "it",
+    "it'",
+    "it's \"q",
+    "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+    "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+    "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9"
+   ],
+   "ends": [
+    "",
+    "\u00e9",
+    " \u00e9",
+    "\udb40\udc01 \u00e9",
+    "\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+    "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+    "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9",
+    "it's \"quoted\" \\ \u0001\u007f\t\n\u200b\u00ad\u0378\ue000\udb40\udc01 \u00e9"
+   ]
+  },
+  {
+   "name": "one quote",
+   "parts": [
+    "it's"
+   ],
+   "length": 4,
+   "lines": 1,
+   "joined": "it's",
+   "strip": "it's",
+   "result": null,
+   "one_line": "it's",
+   "conclusion": "it's",
+   "clean": "it's",
+   "repr": "\"it's\"",
+   "starts": [
+    "",
+    "i",
+    "it",
+    "it'",
+    "it's",
+    "it's",
+    "it's",
+    "it's"
+   ],
+   "ends": [
+    "",
+    "s",
+    "'s",
+    "t's",
+    "it's",
+    "it's",
+    "it's",
+    "it's"
+   ]
+  },
+  {
+   "name": "1 MB of one letter",
+   "parts": [
+    [
+     "x",
+     1000000
+    ]
+   ],
+   "length": 1000000,
+   "lines": 1,
+   "joined": {
+    "length": 1000000,
+    "sha256": "acb2e7567ee40c8c95a019cdccdf381a60d407335593aee9642d1d4cf8ca67eb"
+   },
+   "strip": {
+    "length": 1000000,
+    "sha256": "acb2e7567ee40c8c95a019cdccdf381a60d407335593aee9642d1d4cf8ca67eb"
+   },
+   "result": null,
+   "one_line": {
+    "length": 1000000,
+    "sha256": "acb2e7567ee40c8c95a019cdccdf381a60d407335593aee9642d1d4cf8ca67eb"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "2c19f09126b9b23510251aa9696686d0be38c54b3c990e989150c64efbb3bd16"
+   },
+   "clean": {
+    "length": 1000000,
+    "sha256": "acb2e7567ee40c8c95a019cdccdf381a60d407335593aee9642d1d4cf8ca67eb"
+   },
+   "repr": {
+    "length": 1000002,
+    "sha256": "64d5a1c3171b085b8619680e82f8b332a587653cfd57b34101a1717dede97763"
+   },
+   "starts": [
+    "",
+    "x",
+    "xx",
+    "xxx",
+    "xxxxxxx",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    {
+     "length": 300,
+     "sha256": "2c19f09126b9b23510251aa9696686d0be38c54b3c990e989150c64efbb3bd16"
+    },
+    {
+     "length": 6000,
+     "sha256": "b34fc520091dfe776bec37c2f1590e50aaac8be73be4668d8572f8697e0d4c1d"
+    }
+   ],
+   "ends": [
+    "",
+    "x",
+    "xx",
+    "xxx",
+    "xxxxxxx",
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    {
+     "length": 300,
+     "sha256": "2c19f09126b9b23510251aa9696686d0be38c54b3c990e989150c64efbb3bd16"
+    },
+    {
+     "length": 6000,
+     "sha256": "b34fc520091dfe776bec37c2f1590e50aaac8be73be4668d8572f8697e0d4c1d"
+    }
+   ]
+  },
+  {
+   "name": "1 MB of spaces around a word",
+   "parts": [
+    [
+     " ",
+     500000
+    ],
+    "word",
+    [
+     " ",
+     500000
+    ]
+   ],
+   "length": 1000004,
+   "lines": 1,
+   "joined": {
+    "length": 1000004,
+    "sha256": "07244368ad7096a27b6555bbc68234bc9c75094b2b7be990ce5262aa6d196557"
+   },
+   "strip": "word",
+   "result": null,
+   "one_line": "word",
+   "conclusion": "word",
+   "clean": {
+    "length": 1000004,
+    "sha256": "07244368ad7096a27b6555bbc68234bc9c75094b2b7be990ce5262aa6d196557"
+   },
+   "repr": {
+    "length": 1000006,
+    "sha256": "33ed234dde606f3947955f5831371feb1cc5f5dff427cf54c422042fe743b0b9"
+   },
+   "starts": [
+    "",
+    " ",
+    "  ",
+    "   ",
+    "       ",
+    "                                                                                ",
+    {
+     "length": 300,
+     "sha256": "27250004c193d648db69aa95f14ab45a10f085c88cc692156a6705c907fc3906"
+    },
+    {
+     "length": 6000,
+     "sha256": "f8f7b93819d5a7eddb58bd766109a7e2191480fd718b6f5db7381d80666a63e3"
+    }
+   ],
+   "ends": [
+    "",
+    " ",
+    "  ",
+    "   ",
+    "       ",
+    "                                                                                ",
+    {
+     "length": 300,
+     "sha256": "27250004c193d648db69aa95f14ab45a10f085c88cc692156a6705c907fc3906"
+    },
+    {
+     "length": 6000,
+     "sha256": "f8f7b93819d5a7eddb58bd766109a7e2191480fd718b6f5db7381d80666a63e3"
+    }
+   ]
+  },
+  {
+   "name": "1 MB of spaces in a word",
+   "parts": [
+    "a",
+    [
+     " ",
+     1000000
+    ],
+    "b"
+   ],
+   "length": 1000002,
+   "lines": 1,
+   "joined": {
+    "length": 1000002,
+    "sha256": "b44d9b0948b01ee1371fffe890584037cbd1588b2b79889050c225772184e0a5"
+   },
+   "strip": {
+    "length": 1000002,
+    "sha256": "b44d9b0948b01ee1371fffe890584037cbd1588b2b79889050c225772184e0a5"
+   },
+   "result": null,
+   "one_line": "a b",
+   "conclusion": "a b",
+   "clean": {
+    "length": 1000002,
+    "sha256": "b44d9b0948b01ee1371fffe890584037cbd1588b2b79889050c225772184e0a5"
+   },
+   "repr": {
+    "length": 1000004,
+    "sha256": "7e09a3e1995fdb645e13f363d8027860db610eeada4355ef8e799173537e96d1"
+   },
+   "starts": [
+    "",
+    "a",
+    "a ",
+    "a  ",
+    "a      ",
+    "a                                                                               ",
+    {
+     "length": 300,
+     "sha256": "4e279cecdf02e5769487c82287ec9d3a36d13083c0987139400c1c7142d4fea1"
+    },
+    {
+     "length": 6000,
+     "sha256": "7ddd6bea3470a21c3f9eab4a8407638f0238db4aff0c83b97d34fc6730928718"
+    }
+   ],
+   "ends": [
+    "",
+    "b",
+    " b",
+    "  b",
+    "      b",
+    "                                                                               b",
+    {
+     "length": 300,
+     "sha256": "563b8a1754ae6c18c9685241f7a5d9aa3468970be5b26236619af67a4c44b478"
+    },
+    {
+     "length": 6000,
+     "sha256": "fbb1a19b2a41b3e33bafdbdfede37e869efed2ef7966543d6ff00a796e471771"
+    }
+   ]
+  },
+  {
+   "name": "1 MB of emoji",
+   "parts": [
+    [
+     "\ud83d\ude00",
+     250000
+    ]
+   ],
+   "length": 250000,
+   "lines": 1,
+   "joined": {
+    "length": 250000,
+    "sha256": "ac5026c8410b2e3a600b6de78de2c37abcc843df28bd7141cebf61deed69b34b"
+   },
+   "strip": {
+    "length": 250000,
+    "sha256": "ac5026c8410b2e3a600b6de78de2c37abcc843df28bd7141cebf61deed69b34b"
+   },
+   "result": null,
+   "one_line": {
+    "length": 250000,
+    "sha256": "ac5026c8410b2e3a600b6de78de2c37abcc843df28bd7141cebf61deed69b34b"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "7baa60e5d1d6f1e83ff6ecf970edc8557b0d09a57b3a6eb0334133a72d05392d"
+   },
+   "clean": {
+    "length": 250000,
+    "sha256": "ac5026c8410b2e3a600b6de78de2c37abcc843df28bd7141cebf61deed69b34b"
+   },
+   "repr": {
+    "length": 250002,
+    "sha256": "592327d545b8ca000bea164c704f75a9128bcaa716216da4de05c71afa88c3eb"
+   },
+   "starts": [
+    "",
+    "\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    {
+     "length": 300,
+     "sha256": "7baa60e5d1d6f1e83ff6ecf970edc8557b0d09a57b3a6eb0334133a72d05392d"
+    },
+    {
+     "length": 6000,
+     "sha256": "c074532f655105cfa92a57b2f2b7cbb4044a267032285d32af8e1976e2fadc21"
+    }
+   ],
+   "ends": [
+    "",
+    "\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+    {
+     "length": 300,
+     "sha256": "7baa60e5d1d6f1e83ff6ecf970edc8557b0d09a57b3a6eb0334133a72d05392d"
+    },
+    {
+     "length": 6000,
+     "sha256": "c074532f655105cfa92a57b2f2b7cbb4044a267032285d32af8e1976e2fadc21"
+    }
+   ]
+  },
+  {
+   "name": "1 MB of lines",
+   "parts": [
+    [
+     "line\r\n",
+     166666
+    ],
+    "RESULT: done\n",
+    [
+     "\u2028",
+     1000
+    ]
+   ],
+   "length": 1001009,
+   "lines": 167667,
+   "joined": {
+    "length": 834342,
+    "sha256": "ec09eace8c556ad6d1c960520331636d1e568e437e72d7e1f633f68ac976d9ce"
+   },
+   "strip": {
+    "length": 1000008,
+    "sha256": "13eb20e635f0d1cdd92efad9adb23528683cad97c2fc720d8ee1eaa15b5499d4"
+   },
+   "result": "done",
+   "one_line": {
+    "length": 833342,
+    "sha256": "d91bb972b4331c0c6fb25210bf25997631d6bca79a2f29bddf07c851881dfdc0"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "e9548f3f49d020d1498b3b8836154b3de7e67304bbd9cbbbb1de7d363985a8a0"
+   },
+   "clean": {
+    "length": 1001009,
+    "sha256": "3365e287c497aee5eb294ce40a5c35c030b4a6d6153ac06014da007fc005650b"
+   },
+   "repr": {
+    "length": 1339344,
+    "sha256": "3063e2810be01c74efb378e1ccdef9dcf69dbac4eab0b92d0446425f51929ee1"
+   },
+   "starts": [
+    "",
+    "l",
+    "li",
+    "lin",
+    "line\r\nl",
+    "line\r\nline\r\nline\r\nline\r\nline\r\nline\r\nline\r\nline\r\nline\r\nline\r\nline\r\nline\r\nline\r\nli",
+    {
+     "length": 300,
+     "sha256": "7e464587e449de545653465f9912fa436ea1ba7b9e85621af2202ad0f7aaac42"
+    },
+    {
+     "length": 6000,
+     "sha256": "b52ca3214c6b3c232d5bca1968d0d38f7958c727afbae74d3df1d7c153cadbff"
+    }
+   ],
+   "ends": [
+    "",
+    "\u2028",
+    "\u2028\u2028",
+    "\u2028\u2028\u2028",
+    "\u2028\u2028\u2028\u2028\u2028\u2028\u2028",
+    "\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028\u2028",
+    {
+     "length": 300,
+     "sha256": "59ae575bd4175f0a26c2d1e49c075a051f80ca22708a1f8a2073c98b4e9cb1d7"
+    },
+    {
+     "length": 6000,
+     "sha256": "a2582f677b3af40117dbdb141cf542b075aceb6bce99d578fe28824cb1dea3f3"
+    }
+   ]
+  },
+  {
+   "name": "1 MB of results",
+   "parts": [
+    [
+     "RESULT: one\n",
+     83333
+    ],
+    "RESULT: last"
+   ],
+   "length": 1000008,
+   "lines": 83334,
+   "joined": {
+    "length": 1000008,
+    "sha256": "3fa25d829c2d9a696b3f2b1a5be312c46153619fbb9c0822512b9f0c092f1a78"
+   },
+   "strip": {
+    "length": 1000008,
+    "sha256": "3fa25d829c2d9a696b3f2b1a5be312c46153619fbb9c0822512b9f0c092f1a78"
+   },
+   "result": "last",
+   "one_line": {
+    "length": 1000008,
+    "sha256": "c98152548c22b98c9aee82db1798a15773d51b65d3d53a67bfc67788bc05d2eb"
+   },
+   "conclusion": {
+    "length": 300,
+    "sha256": "f425c5158efc4c6ffe3a2e6d2381216fc842918ec50ec234f87e035bd4e4ee75"
+   },
+   "clean": {
+    "length": 1000008,
+    "sha256": "3fa25d829c2d9a696b3f2b1a5be312c46153619fbb9c0822512b9f0c092f1a78"
+   },
+   "repr": {
+    "length": 1083343,
+    "sha256": "c843875ddbda3c8765e54b41841849835dd389ac29da3eb59275927466836922"
+   },
+   "starts": [
+    "",
+    "R",
+    "RE",
+    "RES",
+    "RESULT:",
+    "RESULT: one\nRESULT: one\nRESULT: one\nRESULT: one\nRESULT: one\nRESULT: one\nRESULT: ",
+    {
+     "length": 300,
+     "sha256": "226fad69bff1ef03ba9999c648e9e16c8d17f1c9045145ee516f3f3b1101ff29"
+    },
+    {
+     "length": 6000,
+     "sha256": "17a854010e9080857cf2bae257edf345592bea0072cd75fadee49068e464f69c"
+    }
+   ],
+   "ends": [
+    "",
+    "t",
+    "st",
+    "ast",
+    "T: last",
+    "LT: one\nRESULT: one\nRESULT: one\nRESULT: one\nRESULT: one\nRESULT: one\nRESULT: last",
+    {
+     "length": 300,
+     "sha256": "881664783d6d833d42c72bd9bff4a71eec91dd10148cfe32fc16b6bcee3cc176"
+    },
+    {
+     "length": 6000,
+     "sha256": "ea882c1c65ff8254ca66f36d134603fdf7b50a076ac24e80c52cc24c9781d673"
+    }
+   ]
+  },
+  {
+   "name": "line end 000a",
+   "parts": [
+    "first",
+    "\n",
+    "RESULT: one",
+    "\n",
+    "RESULT: two",
+    "\n",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\nRESULT: one\nRESULT: two\ntail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\nRESULT: one\nRESULT: two\ntail",
+   "repr": "'first\\nRESULT: one\\nRESULT: two\\ntail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\nR",
+    "first\nRESULT: one\nRESULT: two\ntail",
+    "first\nRESULT: one\nRESULT: two\ntail",
+    "first\nRESULT: one\nRESULT: two\ntail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\ntail",
+    "first\nRESULT: one\nRESULT: two\ntail",
+    "first\nRESULT: one\nRESULT: two\ntail",
+    "first\nRESULT: one\nRESULT: two\ntail"
+   ]
+  },
+  {
+   "name": "line end 000a around",
+   "parts": [
+    "\n",
+    "RESULT:",
+    "\n",
+    "one",
+    "\n"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\none",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\nRESULT:\none\n",
+   "repr": "'\\nRESULT:\\none\\n'",
+   "starts": [
+    "",
+    "\n",
+    "\nR",
+    "\nRE",
+    "\nRESULT",
+    "\nRESULT:\none\n",
+    "\nRESULT:\none\n",
+    "\nRESULT:\none\n"
+   ],
+   "ends": [
+    "",
+    "\n",
+    "e\n",
+    "ne\n",
+    "T:\none\n",
+    "\nRESULT:\none\n",
+    "\nRESULT:\none\n",
+    "\nRESULT:\none\n"
+   ]
+  },
+  {
+   "name": "line end 000d",
+   "parts": [
+    "first",
+    "\r",
+    "RESULT: one",
+    "\r",
+    "RESULT: two",
+    "\r",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\rRESULT: one\rRESULT: two\rtail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\rRESULT: one\rRESULT: two\rtail",
+   "repr": "'first\\rRESULT: one\\rRESULT: two\\rtail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\rR",
+    "first\rRESULT: one\rRESULT: two\rtail",
+    "first\rRESULT: one\rRESULT: two\rtail",
+    "first\rRESULT: one\rRESULT: two\rtail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\rtail",
+    "first\rRESULT: one\rRESULT: two\rtail",
+    "first\rRESULT: one\rRESULT: two\rtail",
+    "first\rRESULT: one\rRESULT: two\rtail"
+   ]
+  },
+  {
+   "name": "line end 000d around",
+   "parts": [
+    "\r",
+    "RESULT:",
+    "\r",
+    "one",
+    "\r"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\rone",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\rRESULT:\rone\r",
+   "repr": "'\\rRESULT:\\rone\\r'",
+   "starts": [
+    "",
+    "\r",
+    "\rR",
+    "\rRE",
+    "\rRESULT",
+    "\rRESULT:\rone\r",
+    "\rRESULT:\rone\r",
+    "\rRESULT:\rone\r"
+   ],
+   "ends": [
+    "",
+    "\r",
+    "e\r",
+    "ne\r",
+    "T:\rone\r",
+    "\rRESULT:\rone\r",
+    "\rRESULT:\rone\r",
+    "\rRESULT:\rone\r"
+   ]
+  },
+  {
+   "name": "line end 000d 000a",
+   "parts": [
+    "first",
+    "\r\n",
+    "RESULT: one",
+    "\r\n",
+    "RESULT: two",
+    "\r\n",
+    "tail"
+   ],
+   "length": 37,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\r\nRESULT: one\r\nRESULT: two\r\ntail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\r\nRESULT: one\r\nRESULT: two\r\ntail",
+   "repr": "'first\\r\\nRESULT: one\\r\\nRESULT: two\\r\\ntail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\r\n",
+    "first\r\nRESULT: one\r\nRESULT: two\r\ntail",
+    "first\r\nRESULT: one\r\nRESULT: two\r\ntail",
+    "first\r\nRESULT: one\r\nRESULT: two\r\ntail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "o\r\ntail",
+    "first\r\nRESULT: one\r\nRESULT: two\r\ntail",
+    "first\r\nRESULT: one\r\nRESULT: two\r\ntail",
+    "first\r\nRESULT: one\r\nRESULT: two\r\ntail"
+   ]
+  },
+  {
+   "name": "line end 000d 000a around",
+   "parts": [
+    "\r\n",
+    "RESULT:",
+    "\r\n",
+    "one",
+    "\r\n"
+   ],
+   "length": 16,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\r\none",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\r\nRESULT:\r\none\r\n",
+   "repr": "'\\r\\nRESULT:\\r\\none\\r\\n'",
+   "starts": [
+    "",
+    "\r",
+    "\r\n",
+    "\r\nR",
+    "\r\nRESUL",
+    "\r\nRESULT:\r\none\r\n",
+    "\r\nRESULT:\r\none\r\n",
+    "\r\nRESULT:\r\none\r\n"
+   ],
+   "ends": [
+    "",
+    "\n",
+    "\r\n",
+    "e\r\n",
+    "\r\none\r\n",
+    "\r\nRESULT:\r\none\r\n",
+    "\r\nRESULT:\r\none\r\n",
+    "\r\nRESULT:\r\none\r\n"
+   ]
+  },
+  {
+   "name": "line end 000b",
+   "parts": [
+    "first",
+    "\u000b",
+    "RESULT: one",
+    "\u000b",
+    "RESULT: two",
+    "\u000b",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\u000bRESULT: one\u000bRESULT: two\u000btail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u000bRESULT: one\u000bRESULT: two\u000btail",
+   "repr": "'first\\x0bRESULT: one\\x0bRESULT: two\\x0btail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u000bR",
+    "first\u000bRESULT: one\u000bRESULT: two\u000btail",
+    "first\u000bRESULT: one\u000bRESULT: two\u000btail",
+    "first\u000bRESULT: one\u000bRESULT: two\u000btail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u000btail",
+    "first\u000bRESULT: one\u000bRESULT: two\u000btail",
+    "first\u000bRESULT: one\u000bRESULT: two\u000btail",
+    "first\u000bRESULT: one\u000bRESULT: two\u000btail"
+   ]
+  },
+  {
+   "name": "line end 000b around",
+   "parts": [
+    "\u000b",
+    "RESULT:",
+    "\u000b",
+    "one",
+    "\u000b"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\u000bone",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u000bRESULT:\u000bone\u000b",
+   "repr": "'\\x0bRESULT:\\x0bone\\x0b'",
+   "starts": [
+    "",
+    "\u000b",
+    "\u000bR",
+    "\u000bRE",
+    "\u000bRESULT",
+    "\u000bRESULT:\u000bone\u000b",
+    "\u000bRESULT:\u000bone\u000b",
+    "\u000bRESULT:\u000bone\u000b"
+   ],
+   "ends": [
+    "",
+    "\u000b",
+    "e\u000b",
+    "ne\u000b",
+    "T:\u000bone\u000b",
+    "\u000bRESULT:\u000bone\u000b",
+    "\u000bRESULT:\u000bone\u000b",
+    "\u000bRESULT:\u000bone\u000b"
+   ]
+  },
+  {
+   "name": "line end 000c",
+   "parts": [
+    "first",
+    "\f",
+    "RESULT: one",
+    "\f",
+    "RESULT: two",
+    "\f",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\fRESULT: one\fRESULT: two\ftail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\fRESULT: one\fRESULT: two\ftail",
+   "repr": "'first\\x0cRESULT: one\\x0cRESULT: two\\x0ctail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\fR",
+    "first\fRESULT: one\fRESULT: two\ftail",
+    "first\fRESULT: one\fRESULT: two\ftail",
+    "first\fRESULT: one\fRESULT: two\ftail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\ftail",
+    "first\fRESULT: one\fRESULT: two\ftail",
+    "first\fRESULT: one\fRESULT: two\ftail",
+    "first\fRESULT: one\fRESULT: two\ftail"
+   ]
+  },
+  {
+   "name": "line end 000c around",
+   "parts": [
+    "\f",
+    "RESULT:",
+    "\f",
+    "one",
+    "\f"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\fone",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\fRESULT:\fone\f",
+   "repr": "'\\x0cRESULT:\\x0cone\\x0c'",
+   "starts": [
+    "",
+    "\f",
+    "\fR",
+    "\fRE",
+    "\fRESULT",
+    "\fRESULT:\fone\f",
+    "\fRESULT:\fone\f",
+    "\fRESULT:\fone\f"
+   ],
+   "ends": [
+    "",
+    "\f",
+    "e\f",
+    "ne\f",
+    "T:\fone\f",
+    "\fRESULT:\fone\f",
+    "\fRESULT:\fone\f",
+    "\fRESULT:\fone\f"
+   ]
+  },
+  {
+   "name": "line end 001c",
+   "parts": [
+    "first",
+    "\u001c",
+    "RESULT: one",
+    "\u001c",
+    "RESULT: two",
+    "\u001c",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\u001cRESULT: one\u001cRESULT: two\u001ctail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u001cRESULT: one\u001cRESULT: two\u001ctail",
+   "repr": "'first\\x1cRESULT: one\\x1cRESULT: two\\x1ctail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u001cR",
+    "first\u001cRESULT: one\u001cRESULT: two\u001ctail",
+    "first\u001cRESULT: one\u001cRESULT: two\u001ctail",
+    "first\u001cRESULT: one\u001cRESULT: two\u001ctail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u001ctail",
+    "first\u001cRESULT: one\u001cRESULT: two\u001ctail",
+    "first\u001cRESULT: one\u001cRESULT: two\u001ctail",
+    "first\u001cRESULT: one\u001cRESULT: two\u001ctail"
+   ]
+  },
+  {
+   "name": "line end 001c around",
+   "parts": [
+    "\u001c",
+    "RESULT:",
+    "\u001c",
+    "one",
+    "\u001c"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\u001cone",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u001cRESULT:\u001cone\u001c",
+   "repr": "'\\x1cRESULT:\\x1cone\\x1c'",
+   "starts": [
+    "",
+    "\u001c",
+    "\u001cR",
+    "\u001cRE",
+    "\u001cRESULT",
+    "\u001cRESULT:\u001cone\u001c",
+    "\u001cRESULT:\u001cone\u001c",
+    "\u001cRESULT:\u001cone\u001c"
+   ],
+   "ends": [
+    "",
+    "\u001c",
+    "e\u001c",
+    "ne\u001c",
+    "T:\u001cone\u001c",
+    "\u001cRESULT:\u001cone\u001c",
+    "\u001cRESULT:\u001cone\u001c",
+    "\u001cRESULT:\u001cone\u001c"
+   ]
+  },
+  {
+   "name": "line end 001d",
+   "parts": [
+    "first",
+    "\u001d",
+    "RESULT: one",
+    "\u001d",
+    "RESULT: two",
+    "\u001d",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\u001dRESULT: one\u001dRESULT: two\u001dtail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u001dRESULT: one\u001dRESULT: two\u001dtail",
+   "repr": "'first\\x1dRESULT: one\\x1dRESULT: two\\x1dtail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u001dR",
+    "first\u001dRESULT: one\u001dRESULT: two\u001dtail",
+    "first\u001dRESULT: one\u001dRESULT: two\u001dtail",
+    "first\u001dRESULT: one\u001dRESULT: two\u001dtail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u001dtail",
+    "first\u001dRESULT: one\u001dRESULT: two\u001dtail",
+    "first\u001dRESULT: one\u001dRESULT: two\u001dtail",
+    "first\u001dRESULT: one\u001dRESULT: two\u001dtail"
+   ]
+  },
+  {
+   "name": "line end 001d around",
+   "parts": [
+    "\u001d",
+    "RESULT:",
+    "\u001d",
+    "one",
+    "\u001d"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\u001done",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u001dRESULT:\u001done\u001d",
+   "repr": "'\\x1dRESULT:\\x1done\\x1d'",
+   "starts": [
+    "",
+    "\u001d",
+    "\u001dR",
+    "\u001dRE",
+    "\u001dRESULT",
+    "\u001dRESULT:\u001done\u001d",
+    "\u001dRESULT:\u001done\u001d",
+    "\u001dRESULT:\u001done\u001d"
+   ],
+   "ends": [
+    "",
+    "\u001d",
+    "e\u001d",
+    "ne\u001d",
+    "T:\u001done\u001d",
+    "\u001dRESULT:\u001done\u001d",
+    "\u001dRESULT:\u001done\u001d",
+    "\u001dRESULT:\u001done\u001d"
+   ]
+  },
+  {
+   "name": "line end 001e",
+   "parts": [
+    "first",
+    "\u001e",
+    "RESULT: one",
+    "\u001e",
+    "RESULT: two",
+    "\u001e",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\u001eRESULT: one\u001eRESULT: two\u001etail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u001eRESULT: one\u001eRESULT: two\u001etail",
+   "repr": "'first\\x1eRESULT: one\\x1eRESULT: two\\x1etail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u001eR",
+    "first\u001eRESULT: one\u001eRESULT: two\u001etail",
+    "first\u001eRESULT: one\u001eRESULT: two\u001etail",
+    "first\u001eRESULT: one\u001eRESULT: two\u001etail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u001etail",
+    "first\u001eRESULT: one\u001eRESULT: two\u001etail",
+    "first\u001eRESULT: one\u001eRESULT: two\u001etail",
+    "first\u001eRESULT: one\u001eRESULT: two\u001etail"
+   ]
+  },
+  {
+   "name": "line end 001e around",
+   "parts": [
+    "\u001e",
+    "RESULT:",
+    "\u001e",
+    "one",
+    "\u001e"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\u001eone",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u001eRESULT:\u001eone\u001e",
+   "repr": "'\\x1eRESULT:\\x1eone\\x1e'",
+   "starts": [
+    "",
+    "\u001e",
+    "\u001eR",
+    "\u001eRE",
+    "\u001eRESULT",
+    "\u001eRESULT:\u001eone\u001e",
+    "\u001eRESULT:\u001eone\u001e",
+    "\u001eRESULT:\u001eone\u001e"
+   ],
+   "ends": [
+    "",
+    "\u001e",
+    "e\u001e",
+    "ne\u001e",
+    "T:\u001eone\u001e",
+    "\u001eRESULT:\u001eone\u001e",
+    "\u001eRESULT:\u001eone\u001e",
+    "\u001eRESULT:\u001eone\u001e"
+   ]
+  },
+  {
+   "name": "line end 0085",
+   "parts": [
+    "first",
+    "\u0085",
+    "RESULT: one",
+    "\u0085",
+    "RESULT: two",
+    "\u0085",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\u0085RESULT: one\u0085RESULT: two\u0085tail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u0085RESULT: one\u0085RESULT: two\u0085tail",
+   "repr": "'first\\x85RESULT: one\\x85RESULT: two\\x85tail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u0085R",
+    "first\u0085RESULT: one\u0085RESULT: two\u0085tail",
+    "first\u0085RESULT: one\u0085RESULT: two\u0085tail",
+    "first\u0085RESULT: one\u0085RESULT: two\u0085tail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u0085tail",
+    "first\u0085RESULT: one\u0085RESULT: two\u0085tail",
+    "first\u0085RESULT: one\u0085RESULT: two\u0085tail",
+    "first\u0085RESULT: one\u0085RESULT: two\u0085tail"
+   ]
+  },
+  {
+   "name": "line end 0085 around",
+   "parts": [
+    "\u0085",
+    "RESULT:",
+    "\u0085",
+    "one",
+    "\u0085"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\u0085one",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u0085RESULT:\u0085one\u0085",
+   "repr": "'\\x85RESULT:\\x85one\\x85'",
+   "starts": [
+    "",
+    "\u0085",
+    "\u0085R",
+    "\u0085RE",
+    "\u0085RESULT",
+    "\u0085RESULT:\u0085one\u0085",
+    "\u0085RESULT:\u0085one\u0085",
+    "\u0085RESULT:\u0085one\u0085"
+   ],
+   "ends": [
+    "",
+    "\u0085",
+    "e\u0085",
+    "ne\u0085",
+    "T:\u0085one\u0085",
+    "\u0085RESULT:\u0085one\u0085",
+    "\u0085RESULT:\u0085one\u0085",
+    "\u0085RESULT:\u0085one\u0085"
+   ]
+  },
+  {
+   "name": "line end 2028",
+   "parts": [
+    "first",
+    "\u2028",
+    "RESULT: one",
+    "\u2028",
+    "RESULT: two",
+    "\u2028",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\u2028RESULT: one\u2028RESULT: two\u2028tail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u2028RESULT: one\u2028RESULT: two\u2028tail",
+   "repr": "'first\\u2028RESULT: one\\u2028RESULT: two\\u2028tail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u2028R",
+    "first\u2028RESULT: one\u2028RESULT: two\u2028tail",
+    "first\u2028RESULT: one\u2028RESULT: two\u2028tail",
+    "first\u2028RESULT: one\u2028RESULT: two\u2028tail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u2028tail",
+    "first\u2028RESULT: one\u2028RESULT: two\u2028tail",
+    "first\u2028RESULT: one\u2028RESULT: two\u2028tail",
+    "first\u2028RESULT: one\u2028RESULT: two\u2028tail"
+   ]
+  },
+  {
+   "name": "line end 2028 around",
+   "parts": [
+    "\u2028",
+    "RESULT:",
+    "\u2028",
+    "one",
+    "\u2028"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\u2028one",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u2028RESULT:\u2028one\u2028",
+   "repr": "'\\u2028RESULT:\\u2028one\\u2028'",
+   "starts": [
+    "",
+    "\u2028",
+    "\u2028R",
+    "\u2028RE",
+    "\u2028RESULT",
+    "\u2028RESULT:\u2028one\u2028",
+    "\u2028RESULT:\u2028one\u2028",
+    "\u2028RESULT:\u2028one\u2028"
+   ],
+   "ends": [
+    "",
+    "\u2028",
+    "e\u2028",
+    "ne\u2028",
+    "T:\u2028one\u2028",
+    "\u2028RESULT:\u2028one\u2028",
+    "\u2028RESULT:\u2028one\u2028",
+    "\u2028RESULT:\u2028one\u2028"
+   ]
+  },
+  {
+   "name": "line end 2029",
+   "parts": [
+    "first",
+    "\u2029",
+    "RESULT: one",
+    "\u2029",
+    "RESULT: two",
+    "\u2029",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 4,
+   "joined": "first\nRESULT: one\nRESULT: two\ntail",
+   "strip": "first\u2029RESULT: one\u2029RESULT: two\u2029tail",
+   "result": "two",
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u2029RESULT: one\u2029RESULT: two\u2029tail",
+   "repr": "'first\\u2029RESULT: one\\u2029RESULT: two\\u2029tail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u2029R",
+    "first\u2029RESULT: one\u2029RESULT: two\u2029tail",
+    "first\u2029RESULT: one\u2029RESULT: two\u2029tail",
+    "first\u2029RESULT: one\u2029RESULT: two\u2029tail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u2029tail",
+    "first\u2029RESULT: one\u2029RESULT: two\u2029tail",
+    "first\u2029RESULT: one\u2029RESULT: two\u2029tail",
+    "first\u2029RESULT: one\u2029RESULT: two\u2029tail"
+   ]
+  },
+  {
+   "name": "line end 2029 around",
+   "parts": [
+    "\u2029",
+    "RESULT:",
+    "\u2029",
+    "one",
+    "\u2029"
+   ],
+   "length": 13,
+   "lines": 3,
+   "joined": "\nRESULT:\none",
+   "strip": "RESULT:\u2029one",
+   "result": "",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u2029RESULT:\u2029one\u2029",
+   "repr": "'\\u2029RESULT:\\u2029one\\u2029'",
+   "starts": [
+    "",
+    "\u2029",
+    "\u2029R",
+    "\u2029RE",
+    "\u2029RESULT",
+    "\u2029RESULT:\u2029one\u2029",
+    "\u2029RESULT:\u2029one\u2029",
+    "\u2029RESULT:\u2029one\u2029"
+   ],
+   "ends": [
+    "",
+    "\u2029",
+    "e\u2029",
+    "ne\u2029",
+    "T:\u2029one\u2029",
+    "\u2029RESULT:\u2029one\u2029",
+    "\u2029RESULT:\u2029one\u2029",
+    "\u2029RESULT:\u2029one\u2029"
+   ]
+  },
+  {
+   "name": "no line end 001f",
+   "parts": [
+    "first",
+    "\u001f",
+    "RESULT: one",
+    "\u001f",
+    "RESULT: two",
+    "\u001f",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\u001fRESULT: one\u001fRESULT: two\u001ftail",
+   "strip": "first\u001fRESULT: one\u001fRESULT: two\u001ftail",
+   "result": null,
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u001fRESULT: one\u001fRESULT: two\u001ftail",
+   "repr": "'first\\x1fRESULT: one\\x1fRESULT: two\\x1ftail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u001fR",
+    "first\u001fRESULT: one\u001fRESULT: two\u001ftail",
+    "first\u001fRESULT: one\u001fRESULT: two\u001ftail",
+    "first\u001fRESULT: one\u001fRESULT: two\u001ftail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u001ftail",
+    "first\u001fRESULT: one\u001fRESULT: two\u001ftail",
+    "first\u001fRESULT: one\u001fRESULT: two\u001ftail",
+    "first\u001fRESULT: one\u001fRESULT: two\u001ftail"
+   ]
+  },
+  {
+   "name": "no line end 001f around",
+   "parts": [
+    "\u001f",
+    "RESULT:",
+    "\u001f",
+    "one",
+    "\u001f"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u001fRESULT:\u001fone\u001f",
+   "strip": "RESULT:\u001fone",
+   "result": "one",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u001fRESULT:\u001fone\u001f",
+   "repr": "'\\x1fRESULT:\\x1fone\\x1f'",
+   "starts": [
+    "",
+    "\u001f",
+    "\u001fR",
+    "\u001fRE",
+    "\u001fRESULT",
+    "\u001fRESULT:\u001fone\u001f",
+    "\u001fRESULT:\u001fone\u001f",
+    "\u001fRESULT:\u001fone\u001f"
+   ],
+   "ends": [
+    "",
+    "\u001f",
+    "e\u001f",
+    "ne\u001f",
+    "T:\u001fone\u001f",
+    "\u001fRESULT:\u001fone\u001f",
+    "\u001fRESULT:\u001fone\u001f",
+    "\u001fRESULT:\u001fone\u001f"
+   ]
+  },
+  {
+   "name": "no line end 0009",
+   "parts": [
+    "first",
+    "\t",
+    "RESULT: one",
+    "\t",
+    "RESULT: two",
+    "\t",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\tRESULT: one\tRESULT: two\ttail",
+   "strip": "first\tRESULT: one\tRESULT: two\ttail",
+   "result": null,
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\tRESULT: one\tRESULT: two\ttail",
+   "repr": "'first\\tRESULT: one\\tRESULT: two\\ttail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\tR",
+    "first\tRESULT: one\tRESULT: two\ttail",
+    "first\tRESULT: one\tRESULT: two\ttail",
+    "first\tRESULT: one\tRESULT: two\ttail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\ttail",
+    "first\tRESULT: one\tRESULT: two\ttail",
+    "first\tRESULT: one\tRESULT: two\ttail",
+    "first\tRESULT: one\tRESULT: two\ttail"
+   ]
+  },
+  {
+   "name": "no line end 0009 around",
+   "parts": [
+    "\t",
+    "RESULT:",
+    "\t",
+    "one",
+    "\t"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\tRESULT:\tone\t",
+   "strip": "RESULT:\tone",
+   "result": "one",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\tRESULT:\tone\t",
+   "repr": "'\\tRESULT:\\tone\\t'",
+   "starts": [
+    "",
+    "\t",
+    "\tR",
+    "\tRE",
+    "\tRESULT",
+    "\tRESULT:\tone\t",
+    "\tRESULT:\tone\t",
+    "\tRESULT:\tone\t"
+   ],
+   "ends": [
+    "",
+    "\t",
+    "e\t",
+    "ne\t",
+    "T:\tone\t",
+    "\tRESULT:\tone\t",
+    "\tRESULT:\tone\t",
+    "\tRESULT:\tone\t"
+   ]
+  },
+  {
+   "name": "no line end 0000",
+   "parts": [
+    "first",
+    "\u0000",
+    "RESULT: one",
+    "\u0000",
+    "RESULT: two",
+    "\u0000",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+   "strip": "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+   "result": null,
+   "one_line": "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+   "conclusion": "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+   "clean": "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+   "repr": "'first\\x00RESULT: one\\x00RESULT: two\\x00tail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u0000R",
+    "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+    "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+    "first\u0000RESULT: one\u0000RESULT: two\u0000tail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u0000tail",
+    "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+    "first\u0000RESULT: one\u0000RESULT: two\u0000tail",
+    "first\u0000RESULT: one\u0000RESULT: two\u0000tail"
+   ]
+  },
+  {
+   "name": "no line end 0000 around",
+   "parts": [
+    "\u0000",
+    "RESULT:",
+    "\u0000",
+    "one",
+    "\u0000"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u0000RESULT:\u0000one\u0000",
+   "strip": "\u0000RESULT:\u0000one\u0000",
+   "result": null,
+   "one_line": "\u0000RESULT:\u0000one\u0000",
+   "conclusion": "\u0000RESULT:\u0000one\u0000",
+   "clean": "\u0000RESULT:\u0000one\u0000",
+   "repr": "'\\x00RESULT:\\x00one\\x00'",
+   "starts": [
+    "",
+    "\u0000",
+    "\u0000R",
+    "\u0000RE",
+    "\u0000RESULT",
+    "\u0000RESULT:\u0000one\u0000",
+    "\u0000RESULT:\u0000one\u0000",
+    "\u0000RESULT:\u0000one\u0000"
+   ],
+   "ends": [
+    "",
+    "\u0000",
+    "e\u0000",
+    "ne\u0000",
+    "T:\u0000one\u0000",
+    "\u0000RESULT:\u0000one\u0000",
+    "\u0000RESULT:\u0000one\u0000",
+    "\u0000RESULT:\u0000one\u0000"
+   ]
+  },
+  {
+   "name": "no line end 007f",
+   "parts": [
+    "first",
+    "\u007f",
+    "RESULT: one",
+    "\u007f",
+    "RESULT: two",
+    "\u007f",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+   "strip": "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+   "result": null,
+   "one_line": "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+   "conclusion": "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+   "clean": "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+   "repr": "'first\\x7fRESULT: one\\x7fRESULT: two\\x7ftail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u007fR",
+    "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+    "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+    "first\u007fRESULT: one\u007fRESULT: two\u007ftail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u007ftail",
+    "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+    "first\u007fRESULT: one\u007fRESULT: two\u007ftail",
+    "first\u007fRESULT: one\u007fRESULT: two\u007ftail"
+   ]
+  },
+  {
+   "name": "no line end 007f around",
+   "parts": [
+    "\u007f",
+    "RESULT:",
+    "\u007f",
+    "one",
+    "\u007f"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u007fRESULT:\u007fone\u007f",
+   "strip": "\u007fRESULT:\u007fone\u007f",
+   "result": null,
+   "one_line": "\u007fRESULT:\u007fone\u007f",
+   "conclusion": "\u007fRESULT:\u007fone\u007f",
+   "clean": "\u007fRESULT:\u007fone\u007f",
+   "repr": "'\\x7fRESULT:\\x7fone\\x7f'",
+   "starts": [
+    "",
+    "\u007f",
+    "\u007fR",
+    "\u007fRE",
+    "\u007fRESULT",
+    "\u007fRESULT:\u007fone\u007f",
+    "\u007fRESULT:\u007fone\u007f",
+    "\u007fRESULT:\u007fone\u007f"
+   ],
+   "ends": [
+    "",
+    "\u007f",
+    "e\u007f",
+    "ne\u007f",
+    "T:\u007fone\u007f",
+    "\u007fRESULT:\u007fone\u007f",
+    "\u007fRESULT:\u007fone\u007f",
+    "\u007fRESULT:\u007fone\u007f"
+   ]
+  },
+  {
+   "name": "no line end 00a0",
+   "parts": [
+    "first",
+    "\u00a0",
+    "RESULT: one",
+    "\u00a0",
+    "RESULT: two",
+    "\u00a0",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail",
+   "strip": "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail",
+   "result": null,
+   "one_line": "first RESULT: one RESULT: two tail",
+   "conclusion": "first RESULT: one RESULT: two tail",
+   "clean": "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail",
+   "repr": "'first\\xa0RESULT: one\\xa0RESULT: two\\xa0tail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u00a0R",
+    "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail",
+    "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail",
+    "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u00a0tail",
+    "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail",
+    "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail",
+    "first\u00a0RESULT: one\u00a0RESULT: two\u00a0tail"
+   ]
+  },
+  {
+   "name": "no line end 00a0 around",
+   "parts": [
+    "\u00a0",
+    "RESULT:",
+    "\u00a0",
+    "one",
+    "\u00a0"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u00a0RESULT:\u00a0one\u00a0",
+   "strip": "RESULT:\u00a0one",
+   "result": "one",
+   "one_line": "RESULT: one",
+   "conclusion": "RESULT: one",
+   "clean": "\u00a0RESULT:\u00a0one\u00a0",
+   "repr": "'\\xa0RESULT:\\xa0one\\xa0'",
+   "starts": [
+    "",
+    "\u00a0",
+    "\u00a0R",
+    "\u00a0RE",
+    "\u00a0RESULT",
+    "\u00a0RESULT:\u00a0one\u00a0",
+    "\u00a0RESULT:\u00a0one\u00a0",
+    "\u00a0RESULT:\u00a0one\u00a0"
+   ],
+   "ends": [
+    "",
+    "\u00a0",
+    "e\u00a0",
+    "ne\u00a0",
+    "T:\u00a0one\u00a0",
+    "\u00a0RESULT:\u00a0one\u00a0",
+    "\u00a0RESULT:\u00a0one\u00a0",
+    "\u00a0RESULT:\u00a0one\u00a0"
+   ]
+  },
+  {
+   "name": "no line end 200b",
+   "parts": [
+    "first",
+    "\u200b",
+    "RESULT: one",
+    "\u200b",
+    "RESULT: two",
+    "\u200b",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+   "strip": "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+   "result": null,
+   "one_line": "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+   "conclusion": "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+   "clean": "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+   "repr": "'first\\u200bRESULT: one\\u200bRESULT: two\\u200btail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u200bR",
+    "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+    "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+    "first\u200bRESULT: one\u200bRESULT: two\u200btail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u200btail",
+    "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+    "first\u200bRESULT: one\u200bRESULT: two\u200btail",
+    "first\u200bRESULT: one\u200bRESULT: two\u200btail"
+   ]
+  },
+  {
+   "name": "no line end 200b around",
+   "parts": [
+    "\u200b",
+    "RESULT:",
+    "\u200b",
+    "one",
+    "\u200b"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u200bRESULT:\u200bone\u200b",
+   "strip": "\u200bRESULT:\u200bone\u200b",
+   "result": null,
+   "one_line": "\u200bRESULT:\u200bone\u200b",
+   "conclusion": "\u200bRESULT:\u200bone\u200b",
+   "clean": "\u200bRESULT:\u200bone\u200b",
+   "repr": "'\\u200bRESULT:\\u200bone\\u200b'",
+   "starts": [
+    "",
+    "\u200b",
+    "\u200bR",
+    "\u200bRE",
+    "\u200bRESULT",
+    "\u200bRESULT:\u200bone\u200b",
+    "\u200bRESULT:\u200bone\u200b",
+    "\u200bRESULT:\u200bone\u200b"
+   ],
+   "ends": [
+    "",
+    "\u200b",
+    "e\u200b",
+    "ne\u200b",
+    "T:\u200bone\u200b",
+    "\u200bRESULT:\u200bone\u200b",
+    "\u200bRESULT:\u200bone\u200b",
+    "\u200bRESULT:\u200bone\u200b"
+   ]
+  },
+  {
+   "name": "no line end 200e",
+   "parts": [
+    "first",
+    "\u200e",
+    "RESULT: one",
+    "\u200e",
+    "RESULT: two",
+    "\u200e",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+   "strip": "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+   "result": null,
+   "one_line": "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+   "conclusion": "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+   "clean": "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+   "repr": "'first\\u200eRESULT: one\\u200eRESULT: two\\u200etail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u200eR",
+    "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+    "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+    "first\u200eRESULT: one\u200eRESULT: two\u200etail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u200etail",
+    "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+    "first\u200eRESULT: one\u200eRESULT: two\u200etail",
+    "first\u200eRESULT: one\u200eRESULT: two\u200etail"
+   ]
+  },
+  {
+   "name": "no line end 200e around",
+   "parts": [
+    "\u200e",
+    "RESULT:",
+    "\u200e",
+    "one",
+    "\u200e"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u200eRESULT:\u200eone\u200e",
+   "strip": "\u200eRESULT:\u200eone\u200e",
+   "result": null,
+   "one_line": "\u200eRESULT:\u200eone\u200e",
+   "conclusion": "\u200eRESULT:\u200eone\u200e",
+   "clean": "\u200eRESULT:\u200eone\u200e",
+   "repr": "'\\u200eRESULT:\\u200eone\\u200e'",
+   "starts": [
+    "",
+    "\u200e",
+    "\u200eR",
+    "\u200eRE",
+    "\u200eRESULT",
+    "\u200eRESULT:\u200eone\u200e",
+    "\u200eRESULT:\u200eone\u200e",
+    "\u200eRESULT:\u200eone\u200e"
+   ],
+   "ends": [
+    "",
+    "\u200e",
+    "e\u200e",
+    "ne\u200e",
+    "T:\u200eone\u200e",
+    "\u200eRESULT:\u200eone\u200e",
+    "\u200eRESULT:\u200eone\u200e",
+    "\u200eRESULT:\u200eone\u200e"
+   ]
+  },
+  {
+   "name": "no line end 200f",
+   "parts": [
+    "first",
+    "\u200f",
+    "RESULT: one",
+    "\u200f",
+    "RESULT: two",
+    "\u200f",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+   "strip": "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+   "result": null,
+   "one_line": "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+   "conclusion": "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+   "clean": "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+   "repr": "'first\\u200fRESULT: one\\u200fRESULT: two\\u200ftail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\u200fR",
+    "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+    "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+    "first\u200fRESULT: one\u200fRESULT: two\u200ftail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\u200ftail",
+    "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+    "first\u200fRESULT: one\u200fRESULT: two\u200ftail",
+    "first\u200fRESULT: one\u200fRESULT: two\u200ftail"
+   ]
+  },
+  {
+   "name": "no line end 200f around",
+   "parts": [
+    "\u200f",
+    "RESULT:",
+    "\u200f",
+    "one",
+    "\u200f"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\u200fRESULT:\u200fone\u200f",
+   "strip": "\u200fRESULT:\u200fone\u200f",
+   "result": null,
+   "one_line": "\u200fRESULT:\u200fone\u200f",
+   "conclusion": "\u200fRESULT:\u200fone\u200f",
+   "clean": "\u200fRESULT:\u200fone\u200f",
+   "repr": "'\\u200fRESULT:\\u200fone\\u200f'",
+   "starts": [
+    "",
+    "\u200f",
+    "\u200fR",
+    "\u200fRE",
+    "\u200fRESULT",
+    "\u200fRESULT:\u200fone\u200f",
+    "\u200fRESULT:\u200fone\u200f",
+    "\u200fRESULT:\u200fone\u200f"
+   ],
+   "ends": [
+    "",
+    "\u200f",
+    "e\u200f",
+    "ne\u200f",
+    "T:\u200fone\u200f",
+    "\u200fRESULT:\u200fone\u200f",
+    "\u200fRESULT:\u200fone\u200f",
+    "\u200fRESULT:\u200fone\u200f"
+   ]
+  },
+  {
+   "name": "no line end feff",
+   "parts": [
+    "first",
+    "\ufeff",
+    "RESULT: one",
+    "\ufeff",
+    "RESULT: two",
+    "\ufeff",
+    "tail"
+   ],
+   "length": 34,
+   "lines": 1,
+   "joined": "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+   "strip": "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+   "result": null,
+   "one_line": "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+   "conclusion": "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+   "clean": "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+   "repr": "'first\\ufeffRESULT: one\\ufeffRESULT: two\\ufefftail'",
+   "starts": [
+    "",
+    "f",
+    "fi",
+    "fir",
+    "first\ufeffR",
+    "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+    "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+    "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail"
+   ],
+   "ends": [
+    "",
+    "l",
+    "il",
+    "ail",
+    "wo\ufefftail",
+    "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+    "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail",
+    "first\ufeffRESULT: one\ufeffRESULT: two\ufefftail"
+   ]
+  },
+  {
+   "name": "no line end feff around",
+   "parts": [
+    "\ufeff",
+    "RESULT:",
+    "\ufeff",
+    "one",
+    "\ufeff"
+   ],
+   "length": 13,
+   "lines": 1,
+   "joined": "\ufeffRESULT:\ufeffone\ufeff",
+   "strip": "\ufeffRESULT:\ufeffone\ufeff",
+   "result": null,
+   "one_line": "\ufeffRESULT:\ufeffone\ufeff",
+   "conclusion": "\ufeffRESULT:\ufeffone\ufeff",
+   "clean": "\ufeffRESULT:\ufeffone\ufeff",
+   "repr": "'\\ufeffRESULT:\\ufeffone\\ufeff'",
+   "starts": [
+    "",
+    "\ufeff",
+    "\ufeffR",
+    "\ufeffRE",
+    "\ufeffRESULT",
+    "\ufeffRESULT:\ufeffone\ufeff",
+    "\ufeffRESULT:\ufeffone\ufeff",
+    "\ufeffRESULT:\ufeffone\ufeff"
+   ],
+   "ends": [
+    "",
+    "\ufeff",
+    "e\ufeff",
+    "ne\ufeff",
+    "T:\ufeffone\ufeff",
+    "\ufeffRESULT:\ufeffone\ufeff",
+    "\ufeffRESULT:\ufeffone\ufeff",
+    "\ufeffRESULT:\ufeffone\ufeff"
+   ]
+  }
+ ],
+ "bytes": [
+  {
+   "name": "empty",
+   "base64": "",
+   "text": ""
+  },
+  {
+   "name": "line ends",
+   "base64": "YQ0KYg1jCmQNDQoKZQsMwoXigKhmDQ==",
+   "text": "a\nb\nc\nd\n\n\ne\u000b\f\u0085\u2028f\n"
+  },
+  {
+   "name": "a byte order mark",
+   "base64": "77u/UkVTVUxUOiBkb25lDQo=",
+   "text": "\ufeffRESULT: done\n"
+  },
+  {
+   "name": "a cut character",
+   "base64": "YWLmtA==",
+   "text": "ab\ufffd"
+  },
+  {
+   "name": "a cut emoji",
+   "base64": "8J+YIHgg8J8geCDw",
+   "text": "\ufffd x \ufffd x \ufffd"
+  },
+  {
+   "name": "stray bytes",
+   "base64": "gL///sCvwb8=",
+   "text": "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "a surrogate",
+   "base64": "7aC97biA",
+   "text": "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "too long a form",
+   "base64": "4ICv8ICAr/SQgIA=",
+   "text": "\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd"
+  },
+  {
+   "name": "every byte",
+   "base64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==",
+   "text": "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\n\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u007f\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd"
+  }
+ ],
+ "logs": [
+  {
+   "pieces": [],
+   "most": 10,
+   "text": ""
+  },
+  {
+   "pieces": [
+    "",
+    "abc",
+    ""
+   ],
+   "most": 10,
+   "text": "abc"
+  },
+  {
+   "pieces": [
+    "12345",
+    "67890"
+   ],
+   "most": 10,
+   "text": "1234567890"
+  },
+  {
+   "pieces": [
+    "12345",
+    "678901",
+    "later"
+   ],
+   "most": 10,
+   "text": "1234567890\n[truncated at 2MB]\n"
+  },
+  {
+   "pieces": [
+    "\u6d3e\u6d3b",
+    "\u6d3e\u6d3b"
+   ],
+   "most": 10,
+   "text": "\u6d3e\u6d3b\u6d3e\n[truncated at 2MB]\n"
+  },
+  {
+   "pieces": [
+    "\ud83d\ude00\ud83d\ude00\ud83d\ude00"
+   ],
+   "most": 10,
+   "text": "\ud83d\ude00\ud83d\ude00\n[truncated at 2MB]\n"
+  },
+  {
+   "pieces": [
+    "a\ud83d",
+    "\ude00b"
+   ],
+   "most": 100,
+   "text": "a\ud83d\ude00b"
+  },
+  {
+   "pieces": [
+    "a\ud83d",
+    "b"
+   ],
+   "most": 100,
+   "text": "a\ufffdb"
+  },
+  {
+   "pieces": [
+    "a\ud83d",
+    "\ud83d",
+    "\ude00"
+   ],
+   "most": 100,
+   "text": "a\ufffd\ud83d\ude00"
+  },
+  {
+   "pieces": [
+    "\ud83d",
+    "\ude00",
+    "\ude00\ud83d"
+   ],
+   "most": 100,
+   "text": "\ud83d\ude00\ufffd\ufffd"
+  },
+  {
+   "pieces": [
+    "\ud83d"
+   ],
+   "most": 100,
+   "text": "\ufffd"
+  },
+  {
+   "pieces": [
+    "xxxxxxxxx",
+    "\ud83d",
+    "\ude00"
+   ],
+   "most": 10,
+   "text": "xxxxxxxxx\n[truncated at 2MB]\n"
+  }
+ ],
+ "json": [
+  {
+   "parts": [
+    ""
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    " "
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "nul"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "True"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "'a'"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\"a"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\"a\nb\""
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\"\\x\""
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\"\\ud83d\""
+   ],
+   "dump": "\"\ufffd\""
+  },
+  {
+   "parts": [
+    "\"\\ud83d\\ude00\""
+   ],
+   "dump": "\"\ud83d\ude00\""
+  },
+  {
+   "parts": [
+    "\"\\ude00\\ud83d\""
+   ],
+   "dump": "\"\ufffd\ufffd\""
+  },
+  {
+   "parts": [
+    "\"\\u0000\\u001f\\u007f\\u2028\\/\""
+   ],
+   "dump": "\"\\u0000\\u001f\u007f\u2028/\""
+  },
+  {
+   "parts": [
+    "\"\\\""
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\"\\\\\""
+   ],
+   "dump": "\"\\\\\""
+  },
+  {
+   "parts": [
+    "\"\\\\\\\"\""
+   ],
+   "dump": "\"\\\\\\\"\""
+  },
+  {
+   "parts": [
+    "0"
+   ],
+   "dump": "0"
+  },
+  {
+   "parts": [
+    "-0"
+   ],
+   "dump": "0"
+  },
+  {
+   "parts": [
+    "1"
+   ],
+   "dump": "1"
+  },
+  {
+   "parts": [
+    "-1"
+   ],
+   "dump": "-1"
+  },
+  {
+   "parts": [
+    "9007199254740991"
+   ],
+   "dump": "9007199254740991"
+  },
+  {
+   "parts": [
+    "9007199254740992"
+   ],
+   "dump": "9007199254740992"
+  },
+  {
+   "parts": [
+    "-9007199254740993"
+   ],
+   "dump": "-9007199254740993"
+  },
+  {
+   "parts": [
+    "0.5"
+   ],
+   "dump": "0.5"
+  },
+  {
+   "parts": [
+    "-1.25"
+   ],
+   "dump": "-1.25"
+  },
+  {
+   "parts": [
+    "60.0"
+   ],
+   "dump": "60.0"
+  },
+  {
+   "parts": [
+    "-3.0"
+   ],
+   "dump": "-3.0"
+  },
+  {
+   "parts": [
+    "0.0"
+   ],
+   "dump": "0.0"
+  },
+  {
+   "parts": [
+    "-0.0"
+   ],
+   "dump": "-0.0"
+  },
+  {
+   "parts": [
+    "0e0"
+   ],
+   "dump": "0.0"
+  },
+  {
+   "parts": [
+    "1e2"
+   ],
+   "dump": "100.0"
+  },
+  {
+   "parts": [
+    "1E2"
+   ],
+   "dump": "100.0"
+  },
+  {
+   "parts": [
+    "1.50"
+   ],
+   "dump": "1.5"
+  },
+  {
+   "parts": [
+    "5e0"
+   ],
+   "dump": "5.0"
+  },
+  {
+   "parts": [
+    "0.1"
+   ],
+   "dump": "0.1"
+  },
+  {
+   "parts": [
+    "100.25"
+   ],
+   "dump": "100.25"
+  },
+  {
+   "parts": [
+    "1e15"
+   ],
+   "dump": "1000000000000000.0"
+  },
+  {
+   "parts": [
+    "1e16"
+   ],
+   "dump": "1e+16"
+  },
+  {
+   "parts": [
+    "-1e16"
+   ],
+   "dump": "-1e+16"
+  },
+  {
+   "parts": [
+    "1e22"
+   ],
+   "dump": "1e+22"
+  },
+  {
+   "parts": [
+    "123456789012345678.0"
+   ],
+   "dump": "1.2345678901234568e+17"
+  },
+  {
+   "parts": [
+    "9385358030964029760.538327"
+   ],
+   "dump": "9.38535803096403e+18"
+  },
+  {
+   "parts": [
+    "9007199254740993.0"
+   ],
+   "dump": "9007199254740992.0"
+  },
+  {
+   "parts": [
+    "0.0001"
+   ],
+   "dump": "0.0001"
+  },
+  {
+   "parts": [
+    "0.00001"
+   ],
+   "dump": "1e-05"
+  },
+  {
+   "parts": [
+    "1e-07"
+   ],
+   "dump": "1e-07"
+  },
+  {
+   "parts": [
+    "1.5e-10"
+   ],
+   "dump": "1.5e-10"
+  },
+  {
+   "parts": [
+    "5e-324"
+   ],
+   "dump": "5e-324"
+  },
+  {
+   "parts": [
+    "1e-400"
+   ],
+   "dump": "0.0"
+  },
+  {
+   "parts": [
+    "1.7976931348623157e308"
+   ],
+   "dump": "1.7976931348623157e+308"
+  },
+  {
+   "parts": [
+    "1.8e308"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "0.30000000000000004"
+   ],
+   "dump": "0.30000000000000004"
+  },
+  {
+   "parts": [
+    "01"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "+1"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "1."
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    ".5"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "1e"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "0x1"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "1_0"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "NaN"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "Infinity"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "-Infinity"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "1e999"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "-"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "--1"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "1 2"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "[1,]"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "[,1]"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "[1 2]"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "["
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "]"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "[1}"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "{\"a\":1,}"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "{\"a\" 1}"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "{a:1}"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "{\"a\":1 \"b\":2}"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "{1:2}"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "{"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\ufeff1"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\u00a01"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "[1]x"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "\u000b1"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "[\f]"
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "[]"
+   ],
+   "dump": "[]"
+  },
+  {
+   "parts": [
+    "{}"
+   ],
+   "dump": "{}"
+  },
+  {
+   "parts": [
+    " [ 1 , true , false , null , \"x\" ] "
+   ],
+   "dump": "[1, true, false, null, \"x\"]"
+  },
+  {
+   "parts": [
+    "[[],{},[[]],{\"a\":{}}]"
+   ],
+   "dump": "[[], {}, [[]], {\"a\": {}}]"
+  },
+  {
+   "parts": [
+    "{\"b\":1,\"2027\":2,\"2026\":3,\"__proto__\":4,\"constructor\":5,\"\":6}"
+   ],
+   "dump": "{\"b\": 1, \"2027\": 2, \"2026\": 3, \"__proto__\": 4, \"constructor\": 5, \"\": 6}"
+  },
+  {
+   "parts": [
+    "{\"a\":1,\"b\":2,\"a\":3}"
+   ],
+   "dump": "{\"a\": 3, \"b\": 2}"
+  },
+  {
+   "parts": [
+    "{\"__proto__\":{\"x\":1}}"
+   ],
+   "dump": "{\"__proto__\": {\"x\": 1}}"
+  },
+  {
+   "parts": [
+    "{\"\\ud83d\":\"\\ud83d\"}"
+   ],
+   "dump": "{\"\ufffd\": \"\ufffd\"}"
+  },
+  {
+   "parts": [
+    "12345678901234567890"
+   ],
+   "dump": "12345678901234567890"
+  },
+  {
+   "parts": [
+    "-9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999"
+   ],
+   "dump": {
+    "length": 401,
+    "sha256": "7cb103b71fe42bcc517850e64ac59a7f8de92e417621765b3d255bb5974ea8d0"
+   }
+  },
+  {
+   "parts": [
+    "{\"id\":12345678901234567890}"
+   ],
+   "dump": "{\"id\": 12345678901234567890}"
+  },
+  {
+   "parts": [
+    [
+     "1",
+     4000
+    ]
+   ],
+   "dump": {
+    "length": 4000,
+    "sha256": "c0072e6ff22acb757c8d7a5d665cab97452eb82dbcb67b1e994a6214082e86a4"
+   }
+  },
+  {
+   "parts": [
+    [
+     "1",
+     4001
+    ]
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    "-",
+    [
+     "1",
+     3999
+    ]
+   ],
+   "dump": {
+    "length": 4000,
+    "sha256": "f4c75721fa80c04a7fd7ea84751c857dd28b97d029a371cb16ac7fe9ada44161"
+   }
+  },
+  {
+   "parts": [
+    "-",
+    [
+     "1",
+     4000
+    ]
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    [
+     "[",
+     90
+    ],
+    [
+     "]",
+     90
+    ]
+   ],
+   "dump": {
+    "length": 180,
+    "sha256": "5ac7dbbe00f1178dd04b5139f250c0cf3147b040db485b955db8ac7beccb569c"
+   }
+  },
+  {
+   "parts": [
+    [
+     "[",
+     100
+    ],
+    [
+     "]",
+     100
+    ]
+   ],
+   "dump": {
+    "length": 200,
+    "sha256": "c9db70b325e38e32ed86d50cfbebff787db500a45607405eab77e0016d80bb8f"
+   }
+  },
+  {
+   "parts": [
+    [
+     "[",
+     101
+    ],
+    [
+     "]",
+     101
+    ]
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    [
+     "[",
+     5000
+    ],
+    [
+     "]",
+     5000
+    ]
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    [
+     "{\"a\":",
+     90
+    ],
+    "1",
+    [
+     "}",
+     90
+    ]
+   ],
+   "dump": {
+    "length": 631,
+    "sha256": "8cd33231721b6a09498500d2b08416210d31eee5ab8383981e7e5a0defaf0e17"
+   }
+  },
+  {
+   "parts": [
+    [
+     "{\"a\":",
+     100
+    ],
+    "1",
+    [
+     "}",
+     100
+    ]
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    [
+     "{\"a\":",
+     101
+    ],
+    "1",
+    [
+     "}",
+     101
+    ]
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    [
+     "{\"a\":",
+     5000
+    ],
+    "1",
+    [
+     "}",
+     5000
+    ]
+   ],
+   "dump": null
+  },
+  {
+   "parts": [
+    [
+     "[",
+     5000
+    ]
+   ],
+   "dump": null
+  }
+ ],
+ "registries": [
+  {
+   "text": "{\"runs\":{},\"sessions\":{}}",
+   "file": "{\n  \"runs\": {},\n  \"sessions\": {}\n}\n"
+  },
+  {
+   "text": "{\"runs\":{\"b\":[\"x\"],\"2026\":[{\"sid\":\"cli-1\",\"at\":\"2026-01-02T03:04:05Z\"}],\"__proto__\":[]},\"sessions\":{\"cli-1\":{\"target\":\"cli:a\",\"later\":{\"x\":[]},\"duration_sec\":1.5,\"n\":null}}}",
+   "file": "{\n  \"runs\": {\n    \"b\": [\n      \"x\"\n    ],\n    \"2026\": [\n      {\n        \"sid\": \"cli-1\",\n        \"at\": \"2026-01-02T03:04:05Z\"\n      }\n    ],\n    \"__proto__\": []\n  },\n  \"sessions\": {\n    \"cli-1\": {\n      \"target\": \"cli:a\",\n      \"later\": {\n        \"x\": []\n      },\n      \"duration_sec\": 1.5,\n      \"n\": null\n    }\n  }\n}\n"
+  },
+  {
+   "text": "{\"runs\":{\"big\":[12345678901234567890]},\"sessions\":{\"a\":{\"duration_sec\":3.0,\"later\":1e-07}}}",
+   "file": "{\n  \"runs\": {\n    \"big\": [\n      12345678901234567890\n    ]\n  },\n  \"sessions\": {\n    \"a\": {\n      \"duration_sec\": 3.0,\n      \"later\": 1e-07\n    }\n  }\n}\n"
+  },
+  {
+   "text": "{\"runs\":{\"big\":[12345678901234567890]},\"sessions\":{\"a\":{\"result\":\"half \\ud83d\",\"preview\":\"\\u6d3e\\u2028\\u0001\\\"\\\\\"}}}",
+   "file": "{\n  \"runs\": {\n    \"big\": [\n      12345678901234567890\n    ]\n  },\n  \"sessions\": {\n    \"a\": {\n      \"result\": \"half \ufffd\",\n      \"preview\": \"\u6d3e\u2028\\u0001\\\"\\\\\"\n    }\n  }\n}\n"
+  }
+ ],
+ "created": [
+  {
+   "value": "2026-01-02T03:04:05Z",
+   "seconds": 1767323045.0
+  },
+  {
+   "value": "2026-01-02 03:04:05",
+   "seconds": 1767323045.0
+  },
+  {
+   "value": "2026-01-02T03:04:05.5Z",
+   "seconds": 1767323045.5
+  },
+  {
+   "value": "2026-01-02T03:04:05.123456789+05:30",
+   "seconds": 1767303245.1234567
+  },
+  {
+   "value": "2026-01-02T03:04:05-0800",
+   "seconds": 1767351845.0
+  },
+  {
+   "value": "2024-02-29T00:00:00Z",
+   "seconds": 1709164800.0
+  },
+  {
+   "value": "2026-02-29T00:00:00Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-13-01T00:00:00Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-32T00:00:00Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-00-01T00:00:00Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02T24:00:00Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02T23:59:60Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02T23:59:59Z",
+   "seconds": 1767398399.0
+  },
+  {
+   "value": "2026-01-02T03:60:00Z",
+   "seconds": null
+  },
+  {
+   "value": "0001-01-01T00:00:00Z",
+   "seconds": -62135596800.0
+  },
+  {
+   "value": "0050-06-01T00:00:00Z",
+   "seconds": -60576249600.0
+  },
+  {
+   "value": "0000-01-01T00:00:00Z",
+   "seconds": null
+  },
+  {
+   "value": "9999-12-31T23:59:59Z",
+   "seconds": 253402300799.0
+  },
+  {
+   "value": "1969-12-31T23:59:59Z",
+   "seconds": -1.0
+  },
+  {
+   "value": "2026-01-02T03:04:05+23:59",
+   "seconds": 1767236705.0
+  },
+  {
+   "value": "2026-01-02T03:04:05+24:00",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02T03:04:05+05:60",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02T03:04:05z",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02t03:04:05Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-1-2T3:4:5Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02T03:04:05Z\n",
+   "seconds": null
+  },
+  {
+   "value": " 2026-01-02T03:04:05Z",
+   "seconds": null
+  },
+  {
+   "value": "2026-01-02",
+   "seconds": null
+  },
+  {
+   "value": "",
+   "seconds": null
+  },
+  {
+   "value": "\ufeff",
+   "seconds": null
+  },
+  {
+   "value": "soon",
+   "seconds": null
+  },
+  {
+   "value": 0,
+   "seconds": 0
+  },
+  {
+   "value": 1,
+   "seconds": 1
+  },
+  {
+   "value": -1,
+   "seconds": -1
+  },
+  {
+   "value": 1.5,
+   "seconds": 1.5
+  },
+  {
+   "value": 1767323045,
+   "seconds": 1767323045
+  },
+  {
+   "value": 1767323045123,
+   "seconds": 1767323045.123
+  },
+  {
+   "value": 99999999999,
+   "seconds": 99999999999
+  },
+  {
+   "value": 100000000000,
+   "seconds": 100000000.0
+  },
+  {
+   "value": -100000000000,
+   "seconds": -100000000.0
+  },
+  {
+   "value": 0.0,
+   "seconds": 0.0
+  },
+  {
+   "value": 1767323045.0,
+   "seconds": 1767323045.0
+  },
+  {
+   "value": 1767323045123.0,
+   "seconds": 1767323045.123
+  },
+  {
+   "value": 100000000000.0,
+   "seconds": 100000000.0
+  },
+  {
+   "value": 1000000000000000.0,
+   "seconds": null
+  },
+  {
+   "value": 1e+300,
+   "seconds": null
+  },
+  {
+   "value": 999999999999999,
+   "seconds": 999999999999.999
+  },
+  {
+   "value": 1000000000000000,
+   "seconds": null
+  },
+  {
+   "value": 12345678901234567890,
+   "seconds": null
+  },
+  {
+   "value": true,
+   "seconds": null
+  },
+  {
+   "value": null,
+   "seconds": null
+  },
+  {
+   "value": [],
+   "seconds": null
+  },
+  {
+   "value": {},
+   "seconds": null
+  }
+ ],
+ "moments": [
+  {
+   "stamp": "1970-01-01T00:00:00Z",
+   "seconds": 0.0
+  },
+  {
+   "stamp": "2026-01-02T03:04:05Z",
+   "seconds": 1767323045.0
+  },
+  {
+   "stamp": "2024-02-29T23:59:59Z",
+   "seconds": 1709251199.0
+  },
+  {
+   "stamp": "2038-01-19T03:14:08Z",
+   "seconds": 2147483648.0
+  }
+ ],
+ "spent": [
+  {
+   "seconds": 0,
+   "said": 0
+  },
+  {
+   "seconds": 0.04,
+   "said": 0.0
+  },
+  {
+   "seconds": 0.05,
+   "said": 0.1
+  },
+  {
+   "seconds": 0.06,
+   "said": 0.1
+  },
+  {
+   "seconds": 0.15,
+   "said": 0.1
+  },
+  {
+   "seconds": 0.25,
+   "said": 0.2
+  },
+  {
+   "seconds": 0.35,
+   "said": 0.3
+  },
+  {
+   "seconds": 0.75,
+   "said": 0.8
+  },
+  {
+   "seconds": 1.25,
+   "said": 1.2
+  },
+  {
+   "seconds": 1.45,
+   "said": 1.4
+  },
+  {
+   "seconds": 2.5,
+   "said": 2.5
+  },
+  {
+   "seconds": 59.95,
+   "said": 60.0
+  },
+  {
+   "seconds": 59.949,
+   "said": 59.9
+  },
+  {
+   "seconds": 600.05,
+   "said": 600.0
+  },
+  {
+   "seconds": 86399.96,
+   "said": 86400.0
+  }
+ ],
+ "sids": [
+  {
+   "sid": "cli-1",
+   "local": true
+  },
+  {
+   "sid": "acp-0b9c1a52-0f3e-4f3b-9d5e-0a1b2c3d4e5f",
+   "local": true
+  },
+  {
+   "sid": "a2a-x",
+   "local": true
+  },
+  {
+   "sid": "grokbot-1",
+   "local": true
+  },
+  {
+   "sid": "gemini-1",
+   "local": true
+  },
+  {
+   "sid": "doubao-1",
+   "local": true
+  },
+  {
+   "sid": "",
+   "local": false
+  },
+  {
+   "sid": "cli-",
+   "local": false
+  },
+  {
+   "sid": "cli",
+   "local": false
+  },
+  {
+   "sid": "CLI-1",
+   "local": false
+  },
+  {
+   "sid": "cli-A",
+   "local": false
+  },
+  {
+   "sid": "xcli-1",
+   "local": false
+  },
+  {
+   "sid": "cli-1\n",
+   "local": false
+  },
+  {
+   "sid": "\ncli-1",
+   "local": false
+  },
+  {
+   "sid": "cli-1/../x",
+   "local": false
+  },
+  {
+   "sid": "cli-..",
+   "local": false
+  },
+  {
+   "sid": "box/cli-1",
+   "local": false
+  },
+  {
+   "sid": "cli-1.md",
+   "local": false
+  },
+  {
+   "sid": "cli-\u0661",
+   "local": false
+  },
+  {
+   "sid": "isl-000001",
+   "local": false
+  },
+  {
+   "sid": " cli-1",
+   "local": false
+  },
+  {
+   "sid": "cli-a_b",
+   "local": false
+  },
+  {
+   "sid": "cli-a.b",
+   "local": false
+  },
+  {
+   "sid": "pull-1",
+   "local": false
+  }
+ ],
+ "signals": {
+  "SIGHUP": -1,
+  "SIGINT": -2,
+  "SIGQUIT": -3,
+  "SIGILL": -4,
+  "SIGTRAP": -5,
+  "SIGABRT": -6,
+  "SIGFPE": -8,
+  "SIGKILL": -9,
+  "SIGSEGV": -11,
+  "SIGPIPE": -13,
+  "SIGALRM": -14,
+  "SIGTERM": -15
+ }
+}

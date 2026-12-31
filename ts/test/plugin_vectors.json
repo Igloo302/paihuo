@@ -1,0 +1,3048 @@
+{
+ "limits": {
+  "ACP_TURN_HARD_SEC": 600,
+  "FILES_CHARS_MAX": 5000,
+  "FILES_MAX": 20,
+  "PLUGIN_API": 1,
+  "TARGET_TIMEOUT_MAX_SEC": 86400
+ },
+ "words": {
+  "PLUGIN_ENV": [
+   "PATH",
+   "HOME",
+   "USER",
+   "LOGNAME",
+   "SHELL",
+   "LANG",
+   "TMPDIR",
+   "TZ",
+   "DISPLAY",
+   "WAYLAND_DISPLAY",
+   "XAUTHORITY",
+   "XDG_RUNTIME_DIR",
+   "DBUS_SESSION_BUS_ADDRESS"
+  ],
+  "PLUGIN_FIELDS": [
+   "api",
+   "name",
+   "version",
+   "about",
+   "cmd",
+   "args",
+   "targets",
+   "accepts",
+   "multi_turn",
+   "concurrent",
+   "env",
+   "files"
+  ],
+  "PLUGIN_OPTIONS": [
+   "folder",
+   "model",
+   "effort"
+  ],
+  "PLUGIN_RESERVED": [
+   "acp",
+   "cli",
+   "a2a",
+   "grokbot",
+   "gemini",
+   "doubao",
+   "island",
+   "paihuo"
+  ]
+ },
+ "manifests": [
+  {
+   "text": "{\"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is missing, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": null, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is missing, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": \"1\", \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is \"1\", but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1.0, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is 1.0, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": true, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is true, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 0, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is 0, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 2, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is 2, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": -1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is -1, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": [1], \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is not a number or a text, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": {\"a\": 1}, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is not a number or a text, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 12345678901234567890, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is 12345678901234567890, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": \"\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\\u6d3e\", \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is \"\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e\u6d3e, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": \"\\ud83d\", \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is \"\ud83d\", but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": false, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "api is false, but this paihuo knows only 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": null, \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": 5, \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"Echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"1echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"e_cho\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "the name is \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\", but its folder is called echo"
+   ],
+   "elsewhere": 0,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"\\u00e9\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\\n\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \" echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"e-1\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "the name is \"e-1\", but its folder is called echo"
+   ],
+   "elsewhere": 0,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": [\"echo\"], \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"acp\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "the name \"acp\" is reserved",
+    "the name is \"acp\", but its folder is called echo"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"island\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "the name \"island\" is reserved",
+    "the name is \"island\", but its folder is called echo"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"paihuo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "the name \"paihuo\" is reserved",
+    "the name is \"paihuo\", but its folder is called echo"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"o\\\"ther\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": null, \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"  \", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": 1, \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"1\\n2\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"1\\u00a02\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"1 2\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"1 2\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"a\\u200bb\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\\u6d3e\\u6d3b\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"\u6d3e\u6d3b\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\\u0378\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\\ue000\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"a\\u007f\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": [], \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "version must be a text of 1 to 40 characters"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": 5}",
+   "problems": [
+    "about must be a text"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": [\"x\"]}",
+   "problems": [
+    "about must be a text"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": {}}",
+   "problems": [
+    "about must be a text"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": null}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": \"\"}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": \"\\u6d3e\\nmore\"}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": false}",
+   "problems": [
+    "about must be a text"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": null, \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \" \", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": 5, \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": [\"python3\"], \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"a\\u0000b\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \" ./run.sh \", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"{folder}/plugins/echo/run.sh\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"~/bin/x\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/nonexistent/home/bin/x\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"@a/b\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"@a/b\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/bin/x\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/bin/x\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"\\u3000\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "cmd must be the program to start"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"run.py\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"{folder}/plugins/echo/run.py\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": \"x\", \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "args must be a list of texts"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": 5, \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "args must be a list of texts"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": null, \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [5], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "args must be a list of texts"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [null], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "args must be a list of texts"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": {\"a\": \"b\"}, \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "args must be a list of texts"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"a\\u0000b\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [
+    "args must be a list of texts"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"run.py\", \"./a\", \"b/c\", \"~/d\", \"/e\", \"-u\", \" word \", \"@x/y\", \"--c=./x.json\", \"\", \"http://x/y\", \".\", \"..\"], \"targets\": [\"plain\", \"loud\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/run.py\", \"{folder}/plugins/echo/a\", \"{folder}/plugins/echo/b/c\", \"/nonexistent/home/d\", \"/e\", \"-u\", \"word\", \"@x/y\", \"{folder}/plugins/echo/--c=./x.json\", \"\", \"{folder}/plugins/echo/http:/x/y\", \"{folder}/plugins/echo\", \"{folder}/plugins\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": null}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": []}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": \"plain\"}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": {\"plain\": 1}}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [5]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"a b\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"a/b\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"a:b\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\".a\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"-a\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"a\\n\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"plain\"]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"A.b_c-9\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"A.b_c-9\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"a\", \"b\", 5]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [[\"a\"], [\"a\"]]}",
+   "problems": [
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": \"model\"}",
+   "problems": [
+    "accepts must be a list of names out of folder, model, effort"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [5]}",
+   "problems": [
+    "accepts must be a list of names out of folder, model, effort"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"run\"]}",
+   "problems": [
+    "accepts must be a list of names out of folder, model, effort"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"model\", \"text\"]}",
+   "problems": [
+    "accepts must be a list of names out of folder, model, effort"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": {\"model\": true}}",
+   "problems": [
+    "accepts must be a list of names out of folder, model, effort"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": null}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": []}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"effort\", \"model\", \"folder\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"effort\", \"model\", \"folder\"], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"model\", \"model\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"model\", \"model\"], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [[\"model\"]]}",
+   "problems": [
+    "accepts must be a list of names out of folder, model, effort"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": 1}",
+   "problems": [
+    "multi_turn must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": 0}",
+   "problems": [
+    "multi_turn must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": \"false\"}",
+   "problems": [
+    "multi_turn must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": []}",
+   "problems": [
+    "multi_turn must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": null}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": true}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": false}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": false, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 0}",
+   "problems": [
+    "concurrent must be a whole number from 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": -1}",
+   "problems": [
+    "concurrent must be a whole number from 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 1.0}",
+   "problems": [
+    "concurrent must be a whole number from 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": true}",
+   "problems": [
+    "concurrent must be a whole number from 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": \"1\"}",
+   "problems": [
+    "concurrent must be a whole number from 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": [1]}",
+   "problems": [
+    "concurrent must be a whole number from 1"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": null}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 1}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": 1, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 99}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": 99, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 12345678901234567890}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": 12345678901234567890, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": \"A\"}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [5]}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"\"]}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"A B\"]}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"A=1\"]}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"1A\"]}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": {\"A\": \"1\"}}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": null}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": []}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"_x1\", \"A\", \"A\"]}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [\"_x1\", \"A\", \"A\"], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"A\\n\"]}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"\\u00c9\"]}",
+   "problems": [
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": 1}",
+   "problems": [
+    "files must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": 0}",
+   "problems": [
+    "files must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": \"true\"}",
+   "problems": [
+    "files must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": \"\"}",
+   "problems": [
+    "files must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": []}",
+   "problems": [
+    "files must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": {}}",
+   "problems": [
+    "files must be true or false"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": null}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": true}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": true, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": false}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"homepage\": \"https://example.com/\"}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"homepage\": {\"a\": [1]}}",
+   "problems": [],
+   "elsewhere": 0,
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+  },
+  {
+   "text": "{}",
+   "problems": [
+    "api is missing, but this paihuo knows only 1",
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first",
+    "version must be a text of 1 to 40 characters",
+    "cmd must be the program to start",
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 5,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 7, \"name\": \"x\", \"cmd\": \"\", \"targets\": [], \"env\": [5]}",
+   "problems": [
+    "api is 7, but this paihuo knows only 1",
+    "the name is \"x\", but its folder is called echo",
+    "version must be a text of 1 to 40 characters",
+    "cmd must be the program to start",
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first",
+    "env must be a list of names of environment variables"
+   ],
+   "elsewhere": 5,
+   "config": null
+  },
+  {
+   "text": "",
+   "problems": [
+    "plugin.json is not valid JSON"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": " ",
+   "problems": [
+    "plugin.json is not valid JSON"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{",
+   "problems": [
+    "plugin.json is not valid JSON"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "[]",
+   "problems": [
+    "plugin.json has to hold a JSON object"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "\"echo\"",
+   "problems": [
+    "plugin.json has to hold a JSON object"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "null",
+   "problems": [
+    "plugin.json has to hold a JSON object"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "5",
+   "problems": [
+    "plugin.json has to hold a JSON object"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{}",
+   "problems": [
+    "api is missing, but this paihuo knows only 1",
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first",
+    "version must be a text of 1 to 40 characters",
+    "cmd must be the program to start",
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 5,
+   "config": null
+  },
+  {
+   "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
+   "problems": [
+    "plugin.json is not valid JSON"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "\ufeff{}",
+   "problems": [
+    "plugin.json is not valid JSON"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111}",
+   "problems": [
+    "plugin.json is not valid JSON"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1,}",
+   "problems": [
+    "plugin.json is not valid JSON"
+   ],
+   "elsewhere": 1,
+   "config": null
+  },
+  {
+   "text": "{\"api\": 1, \"api\": 2}",
+   "problems": [
+    "api is 2, but this paihuo knows only 1",
+    "name must be 1 to 32 of a-z, 0-9 and -, with a letter first",
+    "version must be a text of 1 to 40 characters",
+    "cmd must be the program to start",
+    "targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+   ],
+   "elsewhere": 5,
+   "config": null
+  }
+ ],
+ "installed": {
+  "echo": {
+   "api": 1,
+   "name": "echo",
+   "version": "0.1.0",
+   "cmd": "python3",
+   "args": [
+    "echo.py"
+   ],
+   "targets": [
+    "plain",
+    "loud"
+   ]
+  },
+  "more": {
+   "api": 1,
+   "name": "more",
+   "version": "0.1.0",
+   "cmd": "./run.sh",
+   "args": [
+    "a.py",
+    "-u"
+   ],
+   "targets": [
+    "plain",
+    "loud"
+   ],
+   "accepts": [
+    "model"
+   ],
+   "multi_turn": false,
+   "concurrent": 2,
+   "env": [
+    "A"
+   ],
+   "files": true,
+   "about": "x"
+  },
+  "bad": {
+   "api": 2,
+   "name": "other",
+   "version": "0.1.0",
+   "cmd": "python3",
+   "args": [
+    "echo.py"
+   ],
+   "targets": []
+  }
+ },
+ "lists": [
+  {
+   "text": "",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json is not valid JSON"
+   ]
+  },
+  {
+   "text": "nul",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json is not valid JSON"
+   ]
+  },
+  {
+   "text": "{",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json is not valid JSON"
+   ]
+  },
+  {
+   "text": "{}",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json has to hold a list"
+   ]
+  },
+  {
+   "text": "\"x\"",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json has to hold a list"
+   ]
+  },
+  {
+   "text": "5",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json has to hold a list"
+   ]
+  },
+  {
+   "text": "null",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json has to hold a list"
+   ]
+  },
+  {
+   "text": "[]",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "plugins.json is not valid JSON"
+   ]
+  },
+  {
+   "text": "[5, null, {}, [], \"echo\"]",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "every entry in plugins.json needs a \"name\""
+   ]
+  },
+  {
+   "text": "[{\"name\": 5}, {\"name\": \" \"}]",
+   "states": [],
+   "limits": [],
+   "ids": [],
+   "said": [
+    "every entry in plugins.json needs a \"name\""
+   ]
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\"}]",
+   "states": [
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     600
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \" echo \", \"timeout\": 60, \"note\": \"mine\"}]",
+   "states": [
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     60
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"readonly\", \"name\": \"more\"}, {\"permission\": \"work\", \"name\": \"echo\"}]",
+   "states": [
+    [
+     "more",
+     "ok"
+    ],
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "readonly",
+     600
+    ],
+    [
+     "work",
+     600
+    ]
+   ],
+   "ids": [
+    "more:plain",
+    "more:loud",
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"bad\"}, {\"permission\": \"work\", \"name\": \"gone\"}, {\"permission\": \"work\", \"name\": \"echo\"}]",
+   "states": [
+    [
+     "bad",
+     "api is 2, but this paihuo knows only 1; the name is \"other\", but its folder is called bad; targets must be a list of one or more names, all different, each 1 to 64 of A-Z, a-z, 0-9 and . _ - with a letter or a digit first"
+    ],
+    [
+     "gone",
+     "there is no plugins/gone/plugin.json"
+    ],
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     600
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\"}, {\"permission\": \"work\", \"name\": \"more\"}, {\"permission\": \"readonly\", \"name\": \"echo\"}]",
+   "states": [
+    [
+     "echo",
+     "plugins.json lists it twice"
+    ],
+    [
+     "more",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     600
+    ]
+   ],
+   "ids": [
+    "more:plain",
+    "more:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\"}, {\"permission\": \"work\", \"name\": \"echo\"}, {\"permission\": \"work\", \"name\": \"echo\"}]",
+   "states": [
+    [
+     "echo",
+     "plugins.json lists it twice"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{}, {\"permission\": \"work\", \"name\": \"echo\"}, 5]",
+   "states": [
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     600
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": [
+    "every entry in plugins.json needs a \"name\""
+   ]
+  },
+  {
+   "text": "[{\"name\": \"Echo\"}]",
+   "states": [
+    [
+     "Echo",
+     "permission in plugins.json must be work or readonly; name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"../echo\"}, {\"permission\": \"work\", \"name\": \"/echo\"}, {\"permission\": \"work\", \"name\": \"echo/..\"}, {\"permission\": \"work\", \"name\": \"..\"}, {\"permission\": \"work\", \"name\": \"Echo\"}, {\"permission\": \"work\", \"name\": \"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\"}, {\"permission\": \"work\", \"name\": \"\\u6d3e\"}]",
+   "states": [
+    [
+     "../echo",
+     "name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ],
+    [
+     "/echo",
+     "name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ],
+    [
+     "echo/..",
+     "name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ],
+    [
+     "..",
+     "name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ],
+    [
+     "Echo",
+     "name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ],
+    [
+     "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+     "name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ],
+    [
+     "\u6d3e",
+     "name in plugins.json must be 1 to 32 of a-z, 0-9 and -, with a letter first"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"name\": \"echo\"}]",
+   "states": [
+    [
+     "echo",
+     "permission in plugins.json must be work or readonly"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"name\": \"echo\", \"permission\": null}]",
+   "states": [
+    [
+     "echo",
+     "permission in plugins.json must be work or readonly"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"name\": \"echo\", \"permission\": \"\"}]",
+   "states": [
+    [
+     "echo",
+     "permission in plugins.json must be work or readonly"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"name\": \"echo\", \"permission\": \"all\"}]",
+   "states": [
+    [
+     "echo",
+     "permission in plugins.json must be work or readonly"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"name\": \"echo\", \"permission\": true}]",
+   "states": [
+    [
+     "echo",
+     "permission in plugins.json must be work or readonly"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"name\": \"echo\", \"permission\": \"readonly\"}]",
+   "states": [
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "readonly",
+     600
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"name\": \"echo\", \"permission\": [\"work\"]}]",
+   "states": [
+    [
+     "echo",
+     "permission in plugins.json must be work or readonly"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": null}]",
+   "states": [
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     600
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": 1}]",
+   "states": [
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     1
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": 86400}]",
+   "states": [
+    [
+     "echo",
+     "ok"
+    ]
+   ],
+   "limits": [
+    [
+     "work",
+     86400
+    ]
+   ],
+   "ids": [
+    "echo:plain",
+    "echo:loud"
+   ],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": 0}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": -1}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": 86401}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": 1.5}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": \"60\"}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": true}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": [60]}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  },
+  {
+   "text": "[{\"permission\": \"work\", \"name\": \"echo\", \"timeout\": 12345678901234567890}]",
+   "states": [
+    [
+     "echo",
+     "timeout in plugins.json must be a whole number of seconds from 1 to 86400"
+    ]
+   ],
+   "limits": [],
+   "ids": [],
+   "said": []
+  }
+ ],
+ "files": {
+  "made": [
+   "a b.png",
+   "sub/c.txt",
+   "\u00fc.txt",
+   "\u62a5\u544a\u3000\u7ec8.pdf",
+   "9.41\u202fAM.png",
+   "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66.png",
+   "100%25.png",
+   "a#b?.png",
+   "\ufffd.png",
+   "a\nb.png",
+   "a\u007fb.png",
+   "a\u2028b.png",
+   "../outside.txt",
+   "../near/x"
+  ],
+  "links": {
+   "to-file": "a b.png",
+   "to-folder": "sub",
+   "to-outside": "../outside.txt",
+   "to-bad-name": "a\nb.png",
+   "to-nowhere": "nothing",
+   "to-itself": "to-itself",
+   "to-parent": "..",
+   "bad\nlink": "a b.png",
+   "to-folder-outside": "../near"
+  },
+  "rows": [
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://localhost$F/sub/c.txt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%C3%BC.txt\"}",
+    "path": "$F/\u00fc.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/\\u00fc.txt\"}",
+    "path": "$F/\u00fc.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%c3%bc.txt\"}",
+    "path": "$F/\u00fc.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/sub/../a%20b.png\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F//sub/./c.txt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a b.png\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"FILE://$F/sub/c.txt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://LOCALHOST$F/sub/c.txt\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file:$F/sub/c.txt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file:/$F/sub/c.txt\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file:///$F/sub/c.txt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file:///$F//sub/c.txt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/100%2525.png\"}",
+    "path": "$F/100%25.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/100%25.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%23b%3F.png\"}",
+    "path": "$F/a#b?.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a#b?.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%EF%BF%BD.png\"}",
+    "path": "$F/\ufffd.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%ff.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%ff\\ufffd.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%0ab.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%7fb.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%E2%80%A8b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a\\u2028b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a\\nb.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/su\\tb/c.t\\r\\nxt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%zz\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-file\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-folder/c.txt\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-outside\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-bad-name\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-nowhere\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-itself\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/bad%0alink\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-parent/outside.txt\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-folder-outside/x\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/to-folder-outside/../acp-1/a%20b.png\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/../outside.txt\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/../acp-1/a%20b.png\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/sub\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/sub/\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/sub/c.txt/\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/sub/c.txt/.\"}",
+    "path": "$F/sub/c.txt"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/none.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/fifo\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png/x\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"http://localhost$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://elsewhere$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://localhost:80$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://me@localhost$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://127.0.0.1$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file:a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file:\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://localhost\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file:///\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://[\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://[]$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png?x\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png?\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png#x\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png#\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png?#\"}",
+    "path": "$F/a b.png"
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png;x\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/a%20b.png%00\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/\\udcff.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/\\ud800\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././././a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file://$F/%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE%E6%B4%BE\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": null}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": 7}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": {}}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": []}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": [\"file://$F/a%20b.png\"]}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": true}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"://$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file ://$F/a%20b.png\"}",
+    "path": null
+   },
+   {
+    "content": "{\"type\": \"resource_link\", \"name\": \"x\", \"uri\": \"file%3A//$F/a%20b.png\"}",
+    "path": null
+   }
+  ]
+ },
+ "variables": {
+  "all": [
+   "BOX_KEY",
+   "DBUS_SESSION_BUS_ADDRESS",
+   "DISPLAY",
+   "ECHO_TOKEN",
+   "HERMES_KEY",
+   "HOME",
+   "HTTPS_PROXY",
+   "LANG",
+   "LCX",
+   "LC_",
+   "LC_ALL",
+   "LC_TIME",
+   "LOGNAME",
+   "OTHER_TOKEN",
+   "PAIHUO_FOLDERS",
+   "PAIHUO_PORT",
+   "PATH",
+   "PWD",
+   "SHELL",
+   "SHLVL",
+   "SSH_AUTH_SOCK",
+   "TMPDIR",
+   "TZ",
+   "USER",
+   "WAYLAND_DISPLAY",
+   "XAUTHORITY",
+   "XDG_RUNTIME_DIR",
+   "path"
+  ],
+  "given": [
+   [
+    [],
+    [
+     "DBUS_SESSION_BUS_ADDRESS",
+     "DISPLAY",
+     "HOME",
+     "LANG",
+     "LC_",
+     "LC_ALL",
+     "LC_TIME",
+     "LOGNAME",
+     "PATH",
+     "SHELL",
+     "TMPDIR",
+     "TZ",
+     "USER",
+     "WAYLAND_DISPLAY",
+     "XAUTHORITY",
+     "XDG_RUNTIME_DIR"
+    ]
+   ],
+   [
+    [
+     "ECHO_TOKEN",
+     "NOT_SET",
+     "ECHO_TOKEN"
+    ],
+    [
+     "DBUS_SESSION_BUS_ADDRESS",
+     "DISPLAY",
+     "ECHO_TOKEN",
+     "HOME",
+     "LANG",
+     "LC_",
+     "LC_ALL",
+     "LC_TIME",
+     "LOGNAME",
+     "PATH",
+     "SHELL",
+     "TMPDIR",
+     "TZ",
+     "USER",
+     "WAYLAND_DISPLAY",
+     "XAUTHORITY",
+     "XDG_RUNTIME_DIR"
+    ]
+   ],
+   [
+    [
+     "ECHO_TOKEN",
+     "BOX_KEY",
+     "HERMES_KEY",
+     "PAIHUO_PORT",
+     "PAIHUO_FOLDERS",
+     "HTTPS_PROXY"
+    ],
+    [
+     "DBUS_SESSION_BUS_ADDRESS",
+     "DISPLAY",
+     "ECHO_TOKEN",
+     "HOME",
+     "HTTPS_PROXY",
+     "LANG",
+     "LC_",
+     "LC_ALL",
+     "LC_TIME",
+     "LOGNAME",
+     "PATH",
+     "SHELL",
+     "TMPDIR",
+     "TZ",
+     "USER",
+     "WAYLAND_DISPLAY",
+     "XAUTHORITY",
+     "XDG_RUNTIME_DIR"
+    ]
+   ]
+  ]
+ },
+ "secrets": [
+  {
+   "values": [
+    "s3cret-token"
+   ],
+   "texts": [
+    [
+     "a s3cret-token b s3cret-token",
+     "a [token] b [token]"
+    ],
+    [
+     "s3cret",
+     "s3cret"
+    ],
+    [
+     "{\"x\": \"s3cret-token\"}",
+     "{\"x\": \"[token]\"}"
+    ]
+   ]
+  },
+  {
+   "values": [
+    "abc",
+    ""
+   ],
+   "texts": [
+    [
+     "abc",
+     "abc"
+    ]
+   ]
+  },
+  {
+   "values": [
+    "alice",
+    "alice:s3cret"
+   ],
+   "texts": [
+    [
+     "alice:s3cret and alice",
+     "[token] and [token]"
+    ],
+    [
+     "ALICE",
+     "ALICE"
+    ]
+   ]
+  },
+  {
+   "values": [
+    "--- begin ---\nline-one\r\nabc\nline-two"
+   ],
+   "texts": [
+    [
+     "line-one",
+     "[token]"
+    ],
+    [
+     "line-two\nabc",
+     "[token]\nabc"
+    ],
+    [
+     "--- begin ---\nline-one\r\nabc\nline-two",
+     "[token]"
+    ]
+   ]
+  },
+  {
+   "values": [
+    "p\u00e4\"qu\\ote"
+   ],
+   "texts": [
+    [
+     "p\u00e4\"qu\\ote",
+     "[token]"
+    ],
+    [
+     "\"p\\u00e4\\\"qu\\\\ote\"",
+     "\"[token]\""
+    ],
+    [
+     "\"p\u00e4\\\"qu\\\\ote\"",
+     "\"[token]\""
+    ]
+   ]
+  },
+  {
+   "values": [
+    "\ud83d\ude00\ud83d\ude00"
+   ],
+   "texts": [
+    [
+     "x\ud83d\ude00\ud83d\ude00",
+     "x\ud83d\ude00\ud83d\ude00"
+    ],
+    [
+     "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+     "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00"
+    ]
+   ]
+  },
+  {
+   "values": [
+    "aaaa"
+   ],
+   "texts": [
+    [
+     "aaaaaaaaaaa",
+     "[token][token]aaa"
+    ]
+   ]
+  },
+  {
+   "values": [
+    "tab\there",
+    "\u6d3e\u6d3b\u6d3e\u6d3b"
+   ],
+   "texts": [
+    [
+     "tab\there tab\\there",
+     "[token] [token]"
+    ],
+    [
+     "\u6d3e\u6d3b\u6d3e\u6d3b \\u6d3e\\u6d3b\\u6d3e\\u6d3b",
+     "[token] [token]"
+    ]
+   ]
+  },
+  {
+   "values": [
+    "[token]"
+   ],
+   "texts": [
+    [
+     "a [token]",
+     "a [token]"
+    ]
+   ]
+  }
+ ],
+ "said": [
+  {
+   "mark": "ok",
+   "text": "x",
+   "said": "ok    x\n",
+   "failures": 0
+  },
+  {
+   "mark": "FAIL",
+   "text": "",
+   "said": "FAIL  \n",
+   "failures": 1
+  },
+  {
+   "mark": "note",
+   "text": "one\ntwo\r\nthree\u2028four\n",
+   "said": "note  one\n      two\n      three\n      four\n",
+   "failures": 0
+  },
+  {
+   "mark": "text",
+   "text": "\n",
+   "said": "text  \n",
+   "failures": 0
+  },
+  {
+   "mark": "text",
+   "text": "a\n\nb",
+   "said": "text  a\n      \n      b\n",
+   "failures": 0
+  },
+  {
+   "mark": "text",
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "said": "text  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+   "failures": 0
+  },
+  {
+   "mark": "text",
+   "text": "a\ud83d",
+   "said": "text  a\ufffd\n",
+   "failures": 0
+  }
+ ],
+ "lines": [
+  {
+   "words": [
+    "--check-plugin"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --check-plugin: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x"
+   ],
+   "asked": [
+    "x",
+    null,
+    null
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin=x"
+   ],
+   "asked": [
+    "x",
+    null,
+    null
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin="
+   ],
+   "asked": [
+    "",
+    null,
+    null
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    ""
+   ],
+   "asked": [
+    "",
+    null,
+    null
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "-"
+   ],
+   "asked": [
+    "-",
+    null,
+    null
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--target",
+    "a",
+    "--prompt",
+    "b c"
+   ],
+   "asked": [
+    "x",
+    "a",
+    "b c"
+   ]
+  },
+  {
+   "words": [
+    "--prompt=a=b",
+    "--check-plugin",
+    "x",
+    "--target="
+   ],
+   "asked": [
+    "x",
+    "",
+    "a=b"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --prompt: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--promt",
+    "y"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: --promt y"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--promt=y"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: --promt=y"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "more"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: more"
+  },
+  {
+   "words": [
+    "more",
+    "--check-plugin",
+    "x"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: more"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "y",
+    "z",
+    "--foo"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: y z --foo"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--foo",
+    "y"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: --foo y"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "-x"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: -x"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "-5"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: -5"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "a b"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: a b"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "-5"
+   ],
+   "asked": [
+    "x",
+    null,
+    "-5"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "-.5"
+   ],
+   "asked": [
+    "x",
+    null,
+    "-.5"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "-5.5"
+   ],
+   "asked": [
+    "x",
+    null,
+    "-5.5"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "- a"
+   ],
+   "asked": [
+    "x",
+    null,
+    "- a"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "-a b"
+   ],
+   "asked": [
+    "x",
+    null,
+    "-a b"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "--target b"
+   ],
+   "asked": [
+    "x",
+    null,
+    "--target b"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "--target=b c"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --prompt: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "--promt=b c"
+   ],
+   "asked": [
+    "x",
+    null,
+    "--promt=b c"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "--promt"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --prompt: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    ""
+   ],
+   "asked": [
+    "x",
+    null,
+    ""
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    " -x"
+   ],
+   "asked": [
+    "x",
+    null,
+    " -x"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "a",
+    "--prompt",
+    "b"
+   ],
+   "asked": [
+    "x",
+    null,
+    "b"
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--check-plugin",
+    "y"
+   ],
+   "asked": [
+    "y",
+    null,
+    null
+   ]
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "--",
+    "-x"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --check-plugin: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--",
+    "y"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: -- y"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "--",
+    "y"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --prompt: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: --"
+  },
+  {
+   "words": [
+    "--",
+    "--check-plugin",
+    "x"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nthe following arguments are required: --check-plugin"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--",
+    "--help"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nunrecognized arguments: -- --help"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--help"
+   ],
+   "code": 0,
+   "shown": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\n\nWithout arguments, paihuo starts its server.\n\noptions:\n  -h, --help            show this help message and exit\n  --check-plugin FOLDER\n                        check a plugin instead\n  --target TARGET       the target to try; without it, the first one\n  --prompt PROMPT       also do one turn with this text\n"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "-h",
+    "--foo"
+   ],
+   "code": 0,
+   "shown": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\n\nWithout arguments, paihuo starts its server.\n\noptions:\n  -h, --help            show this help message and exit\n  --check-plugin FOLDER\n                        check a plugin instead\n  --target TARGET       the target to try; without it, the first one\n  --prompt PROMPT       also do one turn with this text\n"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--foo",
+    "--help"
+   ],
+   "code": 0,
+   "shown": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\n\nWithout arguments, paihuo starts its server.\n\noptions:\n  -h, --help            show this help message and exit\n  --check-plugin FOLDER\n                        check a plugin instead\n  --target TARGET       the target to try; without it, the first one\n  --prompt PROMPT       also do one turn with this text\n"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "-h"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --check-plugin: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--help=1"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument -h/--help: ignored explicit argument '1'"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "-h=1"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument -h/--help: ignored explicit argument '1'"
+  },
+  {
+   "words": [
+    "--target",
+    "a",
+    "--prompt",
+    "--check-plugin"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --prompt: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "x",
+    "--prompt",
+    "--help"
+   ],
+   "refusal": "usage: paihuo.py [-h] --check-plugin FOLDER [--target TARGET]\n                 [--prompt PROMPT]\nargument --prompt: expected one argument"
+  },
+  {
+   "words": [
+    "--check-plugin",
+    "\u6d3e",
+    "--prompt",
+    "\ud83d\ude00"
+   ],
+   "asked": [
+    "\u6d3e",
+    null,
+    "\ud83d\ude00"
+   ]
+  }
+ ]
+}

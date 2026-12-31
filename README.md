@@ -19,6 +19,9 @@ paihuo scan
 
 # 3. Print an MCP config snippet for Claude Code / Cursor
 paihuo mcp-config --client claude-code
+
+# 4. Or hand out a task right here, and wait for its conclusion
+paihuo run cli:codex "Run the tests and tell me what fails"
 ```
 
 The core loop takes four calls: `targets` → `start` → `wait` → `show(extract="result")`. The MCP endpoint exposes 17 tools total, matching the HTTP routes 1:1. Every route except `GET /health` and A2A Agent Cards expects `Authorization: Bearer <api-key.txt>`.
@@ -32,6 +35,40 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 ```
 
 **Where it fits:** Delegate test runs, code reviews, or research tasks from your main agent to other CLI, ACP, or A2A agents—or to another machine (e.g. `tokyo/cli:codex`)—and bring back a one-line conclusion. Full details are below in both English and Chinese; for a concise Chinese overview, see [README_zh.md](README_zh.md).
+
+---
+
+## Supported Agents
+
+Run `paihuo scan` to see which of these are ready on this machine. These agents ship with working entries in the example configs; install the CLI and sign in (or set an API key) before dispatching.
+
+| Agent | Target ID | Transport | Notes |
+| --- | --- | --- | --- |
+| Claude Code | `cli:claude` | CLI (`claude -p`) | Read-only by default, can continue a conversation |
+| Claude Code | `acp:claude-acp` | ACP (`@agentclientprotocol/claude-agent-acp`) | Multi-turn ACP session |
+| Codex | `cli:codex` | CLI (`codex exec --json`) | Read-only by default, can continue a conversation |
+| Codex | `acp:codex-acp` | ACP (`@agentclientprotocol/codex-acp`) | Multi-turn ACP session |
+| DeepSeek Harness | `cli:dsh` | CLI (`dsh headless --json`) | Read-only, API key, can continue a conversation |
+| Grok CLI | `cli:grok` | CLI (`grok -p`) | Single turn |
+| OpenCode | `cli:opencode` | CLI (`opencode run`) | Free built-in model, no login required |
+| OpenCode 1.19.6 | `acp:<your-name>` | ACP (`opencode acp`) | Tested for session resume; add an entry to `acp-targets.json` |
+
+**Through optional bridges and open protocols**
+
+- **Vibe Island** (`island` bridge): optional; exposes whatever agents Island has installed on this machine (e.g. `auto-claude`, `auto-codex`, `antigravity-launch`, Hermes). Not required—see "Without Vibe Island".
+- **A2A agents**: any A2A 1.0 / 0.3 endpoint can be added to `a2a-targets.json`; `a2a:hermes` is in the example config. Verified against servers built with the official `a2a-sdk` 1.4.1 and paihuo's own A2A server.
+- **Hermes and Antigravity over ACP**: `acp:hermes` (`hermes acp`) and `acp:antigravity` (`agy acp`, 1.6.1+) are documented but not yet verified; see "Without Vibe Island".
+- **Custom CLIs, plugins, and other machines**: any CLI that runs once and prints its answer to stdout, any plugin in `plugins/<name>/`, and any peer `paihuo` in `nodes.json` can be dispatched as `cli:`, `<plugin>:`, and `<node>/<target>`.
+
+**Experimental CDP bridges** (optional, loopback debug port only, concurrency 1)
+
+| Agent | Target ID | Notes |
+| --- | --- | --- |
+| Grok Bot desktop | `grokbot:desktop` | Multi-turn; starts the app with a debug port if needed |
+| Gemini Web | `gemini:web` | `gemini.google.com`; multi-turn, downloads generated images |
+| Doubao Work / Desktop | `doubao:desktop` | One-shot Q&A, unmaintained |
+
+`acp:mock` is a stdlib ACP test stub for self-checks, not a real agent.
 
 ---
 
@@ -90,9 +127,9 @@ An ACP turn may take 10 minutes, or the `timeout` of its target. It also fails a
 
 ### 一键安装 / Quick Install
 
-一条命令即可安装到 `~/.paihuo`、生成密钥和配置、启动本机服务并验证健康（默认端口 `8977`；重复运行不会覆盖已有密钥和配置）：
+一条命令即可安装到 `~/.paihuo`、生成密钥和配置、启动本机服务并验证健康（默认端口 `8977`；重复运行不会覆盖已有密钥和配置，也保留你加进服务文件的变量）：
 
-One command installs paihuo into `~/.paihuo`, creates the key and configs, starts the local service, and verifies health (default port `8977`; re-running preserves existing keys and configs):
+One command installs paihuo into `~/.paihuo`, creates the key and configs, starts the local service, and verifies health (default port `8977`; re-running preserves existing keys and configs, and the variables that you added to the service file):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Igloo302/paihuo/main/install.sh | bash
@@ -117,9 +154,13 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo status` | 查看运行状态与已就绪目标 / show running status and ready targets |
 | `paihuo doctor` | 逐项检查环境、配置、权限、服务健康并扫描全机目标状态 / check environment, configs, permissions, health, and target readiness |
 | `paihuo scan` | 一键扫描全机可用目标（可用 / 缺登录 / 未安装等）与修复提示，支持 `--tier` / `--status` 筛选 / scan machine targets and readiness with fix hints |
+| `paihuo targets` / `sessions` | 列出能派给谁、所有的活 / list what you can hand tasks to, and all sessions |
+| `paihuo run` | 派活，等它做完，只打印结论，见「从命令行派活」 / hand out a task, wait for it and print only the conclusion, see "Dispatch from the command line" |
+| `paihuo wait` / `show` / `send` / `cancel` | 接着等、看全文、接着说、停下一个活 / wait again, show the full text, go on with a conversation, stop a task |
 | `paihuo mcp-config` | 按宿主（`claude-code` / `cursor` / `generic` / `all`）输出 MCP 配置片段（终端默认带本机 Bearer Token，`--mask` 脱敏；`--json` 默认占位符，`--include-token` 包含真实密钥） / print ready-to-use MCP config snippets |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
+| `paihuo server` | 看用的是哪个服务，或换成试用中的新版，见「试用新版服务」 / show which server is in use, or switch to the new one that is on trial, see "Try the new server" |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） / show recent logs |
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） / show masked key and usage (`--raw` prints full key) |
 | `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
@@ -140,11 +181,48 @@ paihuo scan --json
 paihuo mcp-config --client claude-code --json
 ```
 
-所有 CLI 子命令（含 `check-plugin`、`serve`）均支持 `--json` / `PAIHUO_JSON=1`，输出单行 JSON（含 `ok`、`command`、`exit_code`）。退出码约定：`0` 成功，`1` 运行或检查失败，`2` 参数无效，`130` 用户中断。
+所有 CLI 子命令（含 `check-plugin`、`serve`）均支持 `--json` / `PAIHUO_JSON=1`，输出单行 JSON（含 `ok`、`command`、`exit_code`）。退出码约定：`0` 成功，`1` 运行或检查失败，`2` 参数无效，`130` 用户中断；派活的命令另有 `3`、`4`，见下一节。
 
-All CLI subcommands (including `check-plugin` and `serve`) support `--json` / `PAIHUO_JSON=1` and emit single-line JSON with `ok`, `command`, and `exit_code`. Exit codes: `0` success, `1` operational/check error, `2` invalid arguments, `130` interrupted.
+All CLI subcommands (including `check-plugin` and `serve`) support `--json` / `PAIHUO_JSON=1` and emit single-line JSON with `ok`, `command`, and `exit_code`. Exit codes: `0` success, `1` operational/check error, `2` invalid arguments, `130` interrupted; the dispatch commands also use `3` and `4`, see the next section.
 
-关键字段 / Key fields：`ok`、`exit_code`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`targets_by_tier`（`status` / `doctor`）、`service_mode`、`service_fallback`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
+关键字段 / Key fields：`ok`、`exit_code`、`code`、`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`、`targets_by_tier`（`status` / `doctor`）、`service_mode`、`service_fallback`、`service_note`、`hints`。若 `in_path` 为 `false`，请直接调用 `bin_path`；遇到 `port_in_use_by_other_paihuo` 时，先询问用户是否复用现有服务或改用返回的 `suggested_port`。
+
+### 从命令行派活 / Dispatch from the command line
+
+```bash
+# 能派给谁 / what you can hand tasks to
+paihuo targets
+# 等它做完，只打印结论 / waits, prints only the conclusion
+paihuo run cli:codex "跑一遍测试，告诉我哪些失败"
+# 每个目标一行 / one line for each target
+paihuo run cli:claude cli:codex "Review this repo"
+# 任务从标准输入读 / the task from standard input
+paihuo run cli:codex - < task.md
+# 最多等 60 秒；任务不会停 / wait 60 s at most; the task goes on
+paihuo run cli:codex "..." --timeout 60
+# 接着等 / wait again
+paihuo wait <sid>
+# 看全文 / the full text
+paihuo show <sid>
+# 接着说 / go on with the conversation
+paihuo send <sid> "再检查一遍 README"
+# 所有的活 / all sessions
+paihuo sessions
+# 停下这个活 / stop this task
+paihuo cancel <sid>
+```
+
+- 标准输出上只有结论，进度和说明在标准错误上。`sid` 写前面一段就行，例如 `cli-9e3b330c`。`--no-wait` 不等结果，只打印 `sid`；几个目标时打印一个 `run-…`，`wait` 和 `cancel` 都认它。只有一个目标而它要排队时，轮到它才有 `sid`，所以最多要等 60 秒。
+- 任务默认在你现在所在的目录里做，要换就用 `--folder`。在用户目录或 `/` 里时，用 paihuo 的 `workspace/`。这和 HTTP、MCP 不同：那里不写 `folder` 就是 `workspace/`。目标在别的机器上时，不会带上你的目录。
+- 退出码：`0` 都做完了，`1` 有任务失败，或对方在等你回答，`2` 命令写错了，`3` 服务没运行或连不上，`4` 还没有结论，再 `wait` 一次，不要重新派（时间到了，任务还没做完；或者已经结束，但结论没取到），`130` 按了 Ctrl-C，任务会继续。
+- 一次最多同时做 4 个，其余排队。排在别的命令后面时，最多等 60 秒，还轮不到就算失败。`cancel run-…` 停下一批时，排队的活要等轮到它才能停：可能要等满这 60 秒，很快的那种也可能已经做完。
+- paihuo 重启之后，`wait run-…` 还能用，只是不一定按原来的顺序。那时还没开始的活就没有了：退出码是 `1`，要重新派。
+
+- Only the conclusion goes to standard output; progress and explanations go to standard error. The beginning of a `sid` is enough, such as `cli-9e3b330c`. `--no-wait` prints the `sid` and does not wait; with several targets it prints one `run-…`, which `wait` and `cancel` take as well. A single target that has to wait in line gets its `sid` only when its turn comes, so this may take up to 60 seconds.
+- A task runs in the directory you are in; `--folder` names another one. From your home directory and from `/`, it is the `workspace/` of paihuo. HTTP and MCP differ: there, no `folder` always means `workspace/`. A target on another machine never gets your directory.
+- Exit codes: `0` all done, `1` a task failed or asks you something, `2` wrong command, `3` the service is not running or cannot be reached, `4` no conclusion yet, so `wait` again and do not hand the task out again (the time is up and it is not finished, or it has ended but its conclusion could not be fetched), `130` Ctrl-C, and the tasks go on.
+- At most 4 tasks of one command run at once; the others wait in line. Behind the tasks of other commands, a task waits 60 seconds at most and then fails. `cancel run-…` can stop one that waits only when its turn comes: that may take these 60 seconds, and a quick one may be done by then.
+- After a restart of paihuo, `wait run-…` still works, but maybe not in the same order. Tasks that had not begun are lost: the exit code is `1`, and you have to hand them out again.
 
 ### 手动安装 / Manual Install
 
@@ -168,9 +246,9 @@ Island sessions need the Vibe Island CLI. Without Island, set up just the kind o
 
 ACP targets that use `npx` download on first use, which can exceed the 30-second start limit. Run the command once in a terminal first.
 
-默认端口是 8977，可用环境变量 `PAIHUO_PORT` 改成 1 到 65535 之间的值；值无效时不会启动。监听地址固定为 `127.0.0.1`。用 launchd 时，把它加进 plist 的 `EnvironmentVariables`。
+默认端口是 8977，可用环境变量 `PAIHUO_PORT` 改成 1 到 65535 之间的值；值无效时不会启动。监听地址固定为 `127.0.0.1`。用 `paihuo` 命令时，用 `--port` 换端口，例如 `paihuo restart --port 9000`，它会记住；你直接写进服务文件的 `PAIHUO_PORT` 会被它改回。只有自己用 `launchctl` 或 `systemctl` 管理手写的服务文件时，才在那里加这个变量。
 
-The default port is 8977. Set the environment variable `PAIHUO_PORT` to use another one, from 1 to 65535; paihuo does not start with a bad value. The address is always `127.0.0.1`. With launchd, add the variable to `EnvironmentVariables` in the plist.
+The default port is 8977. Set the environment variable `PAIHUO_PORT` to use another one, from 1 to 65535; paihuo does not start with a bad value. The address is always `127.0.0.1`. With the `paihuo` command, change the port with `--port`, such as `paihuo restart --port 9000`; it remembers the port, and sets back a `PAIHUO_PORT` that you write into the service file. Add the variable there only if you wrote that file yourself and manage it with `launchctl` or `systemctl`.
 
 ```bash
 PAIHUO_PORT=9000 python3 paihuo.py
@@ -182,9 +260,9 @@ Only one paihuo can run in a folder. To run two at once, give the second one its
 
 ### launchd（可选 / optional）
 
-把路径换成你的用户目录和仓库位置。不要把真实密钥写进 plist。
+`install.sh` 和 `paihuo setup` 会写好并加载这个文件。要自己写，就把路径换成你的用户目录和仓库位置。不要把真实密钥写进 plist。
 
-Replace the paths with your home directory and checkout. Do not put the API key in the plist.
+`install.sh` and `paihuo setup` write and load this file for you. To write it yourself, replace the paths with your home directory and checkout. Do not put the API key in the plist.
 
 `~/Library/LaunchAgents/com.igloo.paihuo.plist`:
 
@@ -225,6 +303,24 @@ Replace the paths with your home directory and checkout. Do not put the API key 
 launchctl load ~/Library/LaunchAgents/com.igloo.paihuo.plist
 ```
 
+`paihuo start`、`restart` 和 `setup`（再次运行 `install.sh` 也一样）会更新这个文件，不管它是谁写的：
+
+- **你加的都保留。** `EnvironmentVariables` 里的其他变量，还有其他项目，例如 `ProcessType`、`SoftResourceLimits`，以及你改过的 `KeepAlive` 和 `RunAtLoad`。加好以后运行 `paihuo restart`，它们就生效。
+- **paihuo 自己管的每次重写。** `Label`、`ProgramArguments`、`WorkingDirectory`、两个日志路径，以及变量 `HOME`、`PATH` 和 `PAIHUO_PORT`；`Program` 和 `Disabled` 会去掉。`PATH` 来自运行命令的那个终端，再加上几个常用目录：要让 paihuo 找到别的目录里的命令，就在 `PATH` 里有它的终端运行 `paihuo restart`。
+- **你改过的东西被换掉时会告诉你。** 命令列出它们的名字（不显示变量的值），并把原文件存到安装目录，名字后面加 `.bak`，只有你能读。文件里的注释重写后也没有了，同样会提示。`--json` 时在 `service_note` 里。以前的版本没有记下它写的 `PATH`，所以升级后第一次重写时，只有 `PATH` 少了现在还存在的目录才会提示。
+- **读不懂或不能改写的文件不会动。** 命令报错 `service_file_unreadable` 或 `service_file_unwritable`，正在运行的服务继续运行。
+- **paihuo 写的文件只有你能读。** 以前的版本写的文件别人也能读：往里面加令牌之前，先对它运行 `chmod 600`。
+- `paihuo uninstall` 会删除这个文件，连同你加的变量。它读不懂或不能删除的文件会留下，安装目录里的 `.bak` 副本也会留下，命令会列出来；加 `--purge` 时副本也删除。
+
+`paihuo start`, `restart` and `setup` (so also `install.sh` when you run it again) update this file, whoever wrote it:
+
+- **What you added stays.** The other variables in `EnvironmentVariables`, and other keys, such as `ProcessType` or `SoftResourceLimits`, also a `KeepAlive` or `RunAtLoad` that you changed. Run `paihuo restart` after adding them, and they take effect.
+- **What paihuo controls is written anew each time.** `Label`, `ProgramArguments`, `WorkingDirectory`, the two log paths, and the variables `HOME`, `PATH` and `PAIHUO_PORT`; `Program` and `Disabled` are removed. `PATH` comes from the terminal in which you run the command, plus some usual directories: for commands in another directory, run `paihuo restart` in a terminal that has it in its `PATH`.
+- **It tells you when it replaces something that you changed.** The command names the settings (never the value of a variable) and saves the old file in the install folder, with `.bak` after its name, for you only. Comments in the file are lost too when it is rewritten, and it says so. With `--json` this is in `service_note`. Earlier versions did not record the `PATH` that they wrote, so the first time after an upgrade it mentions `PATH` only if directories that still exist are lost.
+- **A file that it cannot read or replace is left alone.** The command fails with `service_file_unreadable` or `service_file_unwritable`, and a running service goes on.
+- **Only you can read a file that paihuo wrote.** Others can read one from an earlier version: run `chmod 600` on it before you add a token.
+- `paihuo uninstall` deletes the file, together with the variables that you added. A file that it cannot read or delete stays, and so do the `.bak` copies in the install folder; the command names them. With `--purge` the copies are deleted too.
+
 ### systemd（Linux，可选 / optional）
 
 在 Linux 上可以作为用户服务运行，不需要 root。把路径换成你的仓库位置（`%h` 是你的用户目录），`PATH` 里要有各个 agent 命令所在的目录。不要把真实密钥写进这个文件。
@@ -259,9 +355,48 @@ journalctl --user -u paihuo
 loginctl enable-linger
 ```
 
-`KillMode=mixed` 让 paihuo 在停止时自己结束它的任务，并记下结果。下文说「加进 plist 的 `EnvironmentVariables`」的变量，在这里各写一行，例如 `Environment=PAIHUO_KEEP_DAYS=30`，再执行 `systemctl --user daemon-reload` 和 `systemctl --user restart paihuo`。
+`KillMode=mixed` 让 paihuo 在停止时自己结束它的任务，并记下结果。下文说「加进 plist 的 `EnvironmentVariables`」的变量，在这里各写一行，例如 `Environment=PAIHUO_KEEP_DAYS=30`，再执行 `paihuo restart`；不用 `paihuo` 命令时，执行 `systemctl --user daemon-reload` 和 `systemctl --user restart paihuo`。
 
-`KillMode=mixed` lets paihuo end its own tasks when it stops, and record how they ended. Where the text below says to add a variable to `EnvironmentVariables` in the plist, add a line here instead, such as `Environment=PAIHUO_KEEP_DAYS=30`. Then run `systemctl --user daemon-reload` and `systemctl --user restart paihuo`.
+`paihuo start`、`restart` 和 `setup` 对这个文件的规则和上面的 plist 一样：你加的行（例如 `Environment=`、`EnvironmentFile=`、`MemoryMax=`）、改过的 `Restart` 和注释都保留；`ExecStart`、`WorkingDirectory` 以及变量 `PATH` 和 `PAIHUO_PORT` 每次重写。
+
+`KillMode=mixed` lets paihuo end its own tasks when it stops, and record how they ended. Where the text below says to add a variable to `EnvironmentVariables` in the plist, add a line here instead, such as `Environment=PAIHUO_KEEP_DAYS=30`. Then run `paihuo restart` or, without the `paihuo` command, `systemctl --user daemon-reload` and `systemctl --user restart paihuo`.
+
+`paihuo start`, `restart` and `setup` treat this file like the plist above: the lines that you added (such as `Environment=`, `EnvironmentFile=` or `MemoryMax=`), a `Restart` that you changed, and comments stay; `ExecStart`, `WorkingDirectory` and the variables `PATH` and `PAIHUO_PORT` are written anew each time.
+
+### 试用新版服务 / Try the new server
+
+**这是试用，还没写完。不运行下面的命令，什么都不会变。** paihuo 的服务正在用 TypeScript 重写，代码在 [`ts/`](ts/README.md)。`paihuo` 命令还是原来的 Python 版，两种服务它都能管。
+
+- **新在哪里：** 服务自带 Node，不用另外安装；派活的方式不变，别的机器和 Vibe Island 也照样能派。多了一件事：把一段对话的原文写成文件（`POST /transcript`，见 [ts/README.md](ts/README.md)），只是别的机器上和 Vibe Island 里的对话还不行。
+- **对你有什么不同：** 还不能派给 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop`，它们会改成插件。换的时候如果 paihuo 在运行，会列出你少了哪些目标。它只在启动时读一次 `registry.json`，所以运行时不要手工改这个文件。它占大约 120 MB 磁盘。macOS 可能会再问一次能不能访问某些目录，因为运行的是另一个程序。其余的小差别也在 [ts/README.md](ts/README.md) 里。
+- **从哪里来：** 现在还没有可以下载的压缩包，要自己做，见 [ts/README.md](ts/README.md) 的「打包」。
+
+**This is a trial, and it is not finished. As long as you do not run the commands below, nothing changes.** The server of paihuo is being written anew in TypeScript, in [`ts/`](ts/README.md). The command `paihuo` is still the Python one, and it works with both servers.
+
+- **What is new:** the server brings its own Node, so there is nothing else to install, and you hand out tasks as before, also to other machines and to Vibe Island. It can do one thing more: write the original text of a conversation into a file (`POST /transcript`, see [ts/README.md](ts/README.md)), but not yet of one on another machine or in Vibe Island.
+- **What differs for you:** it cannot yet hand out tasks to `grokbot:desktop`, `gemini:web` and `doubao:desktop`, which are to become plugins; if paihuo runs when you switch, the command names the targets that you lose. It reads `registry.json` only when it starts, so do not edit that file while it runs. It needs about 120 MB on the disk. macOS may ask once more whether it may open some folders, because this is another program. The smaller differences are in [ts/README.md](ts/README.md) too.
+- **Where to get it:** there is no archive to download yet. You make it yourself, see "Make the packages" in [ts/README.md](ts/README.md).
+
+```bash
+# 换成新版 / switch to the new server
+paihuo server ts ts/dist/paihuo-darwin-arm64.tar.xz
+# 看用的是哪个 / see which one is in use
+paihuo server
+# 换回来 / go back
+paihuo server python
+# 再换过去，不用再写压缩包 / once more, now without the archive
+paihuo server ts
+```
+
+- **换的时候：** 先检查压缩包：是不是给这台电脑的，完不完整，能不能启动；旁边的 `SHA256SUMS` 里有它，就核对。然后服务重启，正在做的任务会停下，命令会说有几个。端口、服务名、你加进服务文件的变量、密钥、配置和会话都不变。另一个服务没有起来，或者你按了 Ctrl-C，会自动恢复原样；没有起来时会说明原因。在终端里用 `paihuo serve` 或 `python3 paihuo.py` 启动的服务，这个命令停不了，请先在那个终端里结束它。
+- **换了以后：** `paihuo start`、`restart` 和再次运行 `install.sh` 都沿用你的选择。新版在安装目录的 `app/` 里，Python 版的文件一个也没有动。`install.sh` 不更新 `app/`：要更新，就用新的压缩包再运行一次 `paihuo server ts`。如果 `app/` 坏了、被删了，或者新版起不来，这些命令会改为启动 Python 版，并告诉你。登录时是系统自己启动服务，没有这一步：如果登录后 paihuo 没有运行，执行 `paihuo start`。
+- **会话记录：** 两个版本读写同一个 `registry.json`，所以换来换去，会话都在。第一次换之前，它会另存为 `registry.json.before-ts`，只有你能读；用不着了可以删掉。
+- **发现问题：** 先换回来，再到 [Issues](https://github.com/Igloo302/paihuo/issues) 告诉我们，附上 `paihuo server --json` 的输出和 `paihuo logs` 里相关的几行。发之前看一眼，里面可能有你的目录名。
+
+- **During the switch:** first it checks the archive: whether it is for this computer, complete, and starts; if a `SHA256SUMS` next to it lists the archive, the sum has to be right. Then the service restarts. Tasks that are at work end, and the command says how many. The port, the name of the service, the variables that you added to the service file, the key, the configs and the sessions stay. If the other server does not start, or if you press Ctrl-C, everything is put back as it was; if it did not start, you are told why. The command cannot stop a server that you have started in a terminal with `paihuo serve` or `python3 paihuo.py`: end that one there first.
+- **After it:** `paihuo start`, `restart` and `install.sh` when you run it again keep your choice. The new server is in `app/` in the install folder, and no file of the Python version was touched. `install.sh` does not update `app/`: for that, run `paihuo server ts` again with a new archive. If `app/` is broken or gone, or if the new server does not start, these commands start the Python version and tell you. When you log in, the system starts the service by itself, without that: if paihuo is not running then, run `paihuo start`.
+- **Sessions:** both versions read and write the same `registry.json`, so your sessions are there whichever way you switch. Before the first switch, it is copied to `registry.json.before-ts`, for you only; delete the copy when you do not need it any more.
+- **If something is wrong:** go back first, then tell us in the [issues](https://github.com/Igloo302/paihuo/issues), with the output of `paihuo server --json` and the lines of `paihuo logs` that belong to it. Look at them before you send them: the names of your folders may be in there.
 
 ### Tailscale Serve（可选 / optional）
 
@@ -300,9 +435,9 @@ With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to s
 
 ### 允许的工作目录（可选 / optional）
 
-`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行，用得上 `folder` 的插件也一样。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。
+`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行，用得上 `folder` 的插件也一样。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。paihuo 自己的 `workspace/` 和它下面的目录总是可以用，所以在那里干活的 agent 也能用 `paihuo run` 再派活。
 
-The `folder` of `/start` is the directory an ACP or CLI task runs in, or one with a plugin that uses `folder`. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials.
+The `folder` of `/start` is the directory an ACP or CLI task runs in, or one with a plugin that uses `folder`. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials. The `workspace/` of paihuo and what is below it can always be used, so an agent that works there can give tasks to others with `paihuo run`.
 
 要用别的目录，设置环境变量 `PAIHUO_FOLDERS`，多个目录用 `:` 隔开，每个写绝对路径或以 `~` 开头。列出的目录和它下面的所有目录都可以用，包括隐藏目录。设置后默认范围不再生效，用户目录里要用的也得列出来。
 
@@ -337,11 +472,11 @@ All routes except `/health` and the A2A Agent Cards need the Bearer key. POST bo
 | GET | `/earlier?limit=` | 默认 20，最大 50 / default 20, max 50 |
 | GET | `/find?q=&timeout=` | 搜索，`q` 必填；默认 30s，最大 600s / search, `q` required; default 30s, max 600s |
 | GET | `/wait?sid=` 或 `sids=` 或 `run=` `&timeout=&summary=` | 等到 `waiting_for_input` / `done` / `failed`；默认 120s，最大 600s。支持 `?sids=a,b` 或重复 `?sid=a&sid=b` 并行等齐多路（故障与超时自动隔离，返回 `counts` 与 `summary`）。传统 `?run=` 默认保持原格式不变，传 `summary=true` 或批派 `run` 返回多路收敛摘要；未知的 `run` 返回 404；同一次请求里连续 15s 在 Island 找不到的会话记为 `missing`。`run` / `sids` 可以同时包含本机和各节点的会话。每个会话都带耗时和退出码，见下文 / default 120s, max 600s. Supports `?sids=a,b` or repeated `?sid=a&sid=b` for parallel fan-in with failure/timeout isolation, `counts`, and `summary`. Legacy `?run=` keeps its existing format unless `summary=true` or created by batch `start`. An unknown `run` is 404; a session Island has not listed for 15s within one request is `missing`. A `run` or `sids` call may mix local and peer-node sessions. Every session comes with its duration and exit code, see below |
-| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `<plugin>:<target>`（见「插件」），之后是实验性目标 `grokbot:desktop` / `gemini:web` / `doubao:desktop`（只在本机能用且未禁用时列出，见「实验性桥接目标」），最后是各节点的 `<node>/<target>`；每行带 `"tier": "standard" \| "experimental"`，实验性适配器异常时附带 `experimental` 字段 / standard local targets first (`island`, `acp`, `cli`, `a2a`, plugins), then available experimental bridges, then `<node>/<target>` of each node; each row includes `"tier": "standard" \| "experimental"`, and experimental adapter faults appear under `experimental` |
+| GET | `/targets` | Island 目标 + `acp:<name>` + `cli:<name>` + `a2a:<name>` + `<plugin>:<target>`（见「插件」），之后是实验性目标 `grokbot:desktop` / `gemini:web` / `doubao:desktop`（只在本机找得到对应的应用或浏览器、且未禁用时列出，见「实验性桥接目标」），最后是各节点的 `<node>/<target>`；每行带 `"tier": "standard" \| "experimental"`，实验性适配器异常时附带 `experimental` 字段 / standard local targets first (`island`, `acp`, `cli`, `a2a`, plugins), then the experimental bridges whose app or browser is found on this computer and that are not switched off, then `<node>/<target>` of each node; each row includes `"tier": "standard" \| "experimental"`, and experimental adapter faults appear under `experimental` |
 | GET | `/show?sid=&limit=&offset=&extract=result` | 会话内容；`extract=result` 取最后一行 `RESULT:`。ACP、CLI 和 A2A 会话只含最近一轮。CLI 会话运行中返回已写出的输出，`extract=result` 要等命令结束；能接着说、又输出 JSON 的 CLI 目标只给其中的文字，见「CLI 配置」；A2A 会话运行中返回对方到目前为止给出的文字。ACP / CLI / A2A 的 `limit` 按行计，`0` 不返回条目。响应带耗时和退出码，见下文 / session content; `extract=result` returns the last `RESULT:` line. ACP, CLI and A2A sessions hold only the latest turn. A running CLI session returns what it has written so far; `extract=result` has to wait for its end. For a CLI target that can go on and writes JSON, only the words in it are shown, see "CLI config". A running A2A session returns the text that the remote agent has given so far. For ACP / CLI / A2A, `limit` counts lines; `0` returns none. The response has the duration and the exit code, see below |
 | GET | `/tasks?pending=` | Island `tasks` |
 | GET | `/inbox?limit=` | Island `inbox` |
-| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。也支持批派 `tasks`（与 `target` 互斥，最多 32 路），可选 `max_concurrent`（默认 4，最大 16）、`task_timeout`、`wait`、`timeout`，内置并发上限、429 排队背压与单路失败/超时隔离。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 和 `doubao:desktop` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径、目录不存在返回 400，不允许的目录返回 403。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / Also accepts batch `tasks` (mutually exclusive with `target`, up to 32 items) with optional `max_concurrent` (default 4, max 16), `task_timeout`, `wait`, and `timeout`, adding concurrency capping, 429 backpressure queuing, and per-branch failure/timeout isolation. ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` and `doubao:desktop` ignore `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path or a missing directory is 400, a directory that is not allowed is 403. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
+| POST | `/start` | `target`, `text`；可选 `folder` `model` `effort` `run` `report`。也支持批派 `tasks`（与 `target` 互斥，最多 32 路），可选 `max_concurrent`（默认 4，最大 16）、`task_timeout`、`wait`、`timeout`，内置并发上限、429 排队背压与单路失败/超时隔离。`acp:<name>` 走 ACP，`cli:<name>` 走 headless CLI，`a2a:<name>` 走 A2A；这三类不支持 `model` `effort`，A2A 也不支持 `folder`，用了会列在响应的 `ignored` 里。`grokbot:desktop` 用 `model` 指定 bot 名称或 ID，不支持 `folder` `effort`；`gemini:web` 和 `doubao:desktop` 不支持 `folder` `model` `effort`（均列在 `ignored` 里）。`<plugin>:<target>` 支持哪些由插件声明，其余列在 `ignored` 里。ACP / CLI 和用得上它的插件，`folder` 是运行目录，写绝对路径或以 `~` 开头；相对路径返回 400；不允许的目录返回 403，不管它存不存在；允许但不存在的返回 400。Island 的 `folder` 原样传给 Island CLI。`<node>/<target>` 在那台机器上运行，除 `run` 外的字段原样发过去，由它检查 / Also accepts batch `tasks` (mutually exclusive with `target`, up to 32 items) with optional `max_concurrent` (default 4, max 16), `task_timeout`, `wait`, and `timeout`, adding concurrency capping, 429 backpressure queuing, and per-branch failure/timeout isolation. ACP, CLI and A2A targets do not support `model` and `effort`, and A2A targets do not support `folder`; the response lists them in `ignored`. `grokbot:desktop` uses `model` to select a bot by name or id and ignores `folder`/`effort`; `gemini:web` and `doubao:desktop` ignore `folder`/`model`/`effort`. A plugin declares which of them its targets use; the rest is in `ignored`. For ACP, CLI and plugins that use it, `folder` is the directory to run in: an absolute path, or one that begins with `~`. A relative path is 400. A directory that is not allowed is 403, whether it exists or not; an allowed one that is missing is 400. For Island, `folder` goes to the Island CLI unchanged. `<node>/<target>` runs on that machine: all fields but `run` go there unchanged and are checked there |
 | POST | `/send` | `sid`, `text`；Island 可选 `steer`。没有写 `resume` 的 CLI 目标（见「CLI 配置」）和 `doubao:desktop` 的会话返回 400（仅一问一答），声明了只做一轮的插件也是，其他都支持。已结束的 ACP 会话会重新打开，agent 不支持时返回 410，见「ACP 配置」。已归档的 ACP / CLI / `grokbot:desktop` / `gemini:web` 会话返回 410。A2A 会话继续同一段对话，对方有提问时就是回答 / Island also takes `steer`. Sessions of a CLI target without `resume` (see "CLI config") and of `doubao:desktop` return 400 (one-shot Q&A only), and so does one with a plugin that takes a single turn; all others work. An ACP session that has ended is opened again; it is 410 if the agent cannot do that, see "ACP config". An archived ACP, CLI, `grokbot:desktop` or `gemini:web` session is 410. For A2A it continues the conversation, or answers the question of the remote agent |
 | POST | `/archive` | `sid`；本地会话（ACP / CLI / A2A / `grokbot:desktop` / `gemini:web` / `doubao:desktop`）会像 `/stop` 一样结束任务，再从列表隐藏，日志保留 / local sessions: end the task as `/stop` does, hide the session, keep its log |
 | POST | `/stop` | `sid`；ACP / CLI 会结束进程组，`grokbot:desktop` / `gemini:web` / `doubao:desktop` 会请求停止当前轮；A2A 会请对方取消任务，之后不能再 `/send`。ACP、CLI 或插件会话的对话保留时，回答里有 `note`，之后可以接着 `/send`；CLI 命令或 ACP agent 是 paihuo 重启前启动的、停不了时，返回 409。状态记为 `done`，已失败的保持 `failed` / ACP and CLI end the process group; `grokbot:desktop`, `gemini:web` and `doubao:desktop` interrupt the active turn; for A2A, the remote agent is asked to cancel its task, and `/send` no longer works. If the conversation of an ACP, CLI or plugin session stays, the answer has a `note`, and `/send` goes on with it; it is 409 if a CLI command or an ACP agent was started before paihuo restarted and cannot be stopped. The session becomes `done`, a failed one stays `failed` |
@@ -371,9 +506,9 @@ The answer from Island is kept for 30 seconds. The next request after that asks 
 
 When `report` is true, the task text gets a suffix asking the agent to end with `RESULT: <one-line conclusion>` or `RESULT: FAIL <reason>`.
 
-ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`；但 4 个名额用满时，新任务会先结束一个空闲的会话：先是能重新打开的，它不会丢掉什么；没有时，是失败的，或由 A2A 启动的。几个里面选闲置最久的。
+ACP 一轮出错，或因拒绝、超出长度提前结束又没有 `RESULT:` 行时，`extract=result` 返回 `FAIL <原因>`。agent 自己返回的错误（例如限流）不会结束会话，可以再 `/send`；但 4 个名额用满时，新任务会先结束一个空闲的会话：先是能重新打开的，它不会丢掉什么；没有时，是失败的，或由 A2A 或批派启动的。几个里面选闲置最久的。
 
-If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again. When all 4 slots are taken, a new task ends an idle session: first one that can be opened again, because it loses nothing, else a failed one or one started through A2A. Of several, it is the one that has been idle for longest.
+If an ACP turn fails, or ends early without a `RESULT:` line (refusal, length limit), `extract=result` returns `FAIL <reason>`. An error reported by the agent itself, such as a rate limit, does not end the session: `/send` again. When all 4 slots are taken, a new task ends an idle session: first one that can be opened again, because it loses nothing, else a failed one or one started through A2A or in a batch. Of several, it is the one that has been idle for longest.
 
 `/wait` 的响应（用 `run=` 时是其中每一行）和 `/show` 的响应带有两个字段：
 
@@ -420,7 +555,7 @@ ACP / CLI / A2A 会话的结论在这一轮或这个任务结束时定下，之�
 
 The result of an ACP, CLI or A2A session is settled when its turn or job ends. Text written to the log later does not change it.
 
-`/sessions`、`/pending`、`/targets` 的 `stdout` 不截断。其他响应最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
+`/sessions`、`/pending`、`/targets` 的 `stdout` 不截断。其他响应的 `stdout` 最多 6000 字符。`/show` 超出时先清空 `markdown`（`markdown_truncated`），再丢弃最早的条目（`truncated`），JSON 始终可解析，用 `limit` / `offset` 翻页。其他 Island 输出超出时直接截断，并在响应里带 `"truncated": true`。
 
 The `stdout` of `/sessions`, `/pending` and `/targets` is never cut. Elsewhere it holds at most 6000 characters. `/show` first empties `markdown` (`markdown_truncated`), then drops the oldest items (`truncated`), so the JSON always parses; page with `limit` / `offset`. Other Island output is cut off and the response has `"truncated": true`.
 
@@ -514,12 +649,12 @@ headers = { "Authorization" = "Bearer <PAIHUO_API_KEY>" }
 Muse 运行在独立云端 VM 中，无法直接访问本机 `127.0.0.1`，需先通过 Tailscale Serve 或受控 HTTPS 隧道准备私有 HTTPS 入口（`https://<your-host>/mcp`）：
 
 - **方式一（优先：MCP Streamable HTTP）**：在 Muse 的外部 MCP / 连接器设置中添加 Streamable HTTP 服务，URL 填 `https://<your-host>/mcp`，Header 填 `Authorization: Bearer <api-key>`（将密钥保存在 Muse 的密钥/环境变量设置中，勿发在普通对话里）。
-- **方式二（其次：Skill / HTTP 回退）**：如果当前环境不便直配 Streamable HTTP MCP，可将 [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 作为 Skill 或指令交给 Muse，将其中的 `PAIHUO_URL` 改为 `https://<your-host>`，并把密钥配置到 Muse 的密钥/环境变量中，按 HTTP 接口调用 `/targets`、`/start`、`/wait`、`/show?extract=result`。
+- **方式二（其次：Skill / HTTP 回退）**：如果当前环境不便直配 Streamable HTTP MCP，可将 [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) 作为 Skill 或指令交给 Muse，将最后一节里的地址改为 `https://<your-host>`，并把密钥配置到 Muse 的密钥/环境变量中，按 HTTP 接口调用 `/targets`、`/start`、`/wait`、`/show?extract=result`。
 
 Muse runs inside its own cloud VM and cannot reach `127.0.0.1` directly. Set up a private HTTPS endpoint first via Tailscale Serve or a controlled HTTPS tunnel (`https://<your-host>/mcp`):
 
 - **Option 1 (Preferred: MCP Streamable HTTP)**: Add a Streamable HTTP MCP server in Muse's connector / tool settings with URL `https://<your-host>/mcp` and header `Authorization: Bearer <api-key>` (store the key in Muse's secrets/env settings rather than plain chat).
-- **Option 2 (Fallback: Skill / HTTP)**: If Streamable HTTP MCP is not available in your Muse environment, give Muse [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) as a skill or custom instruction, point `PAIHUO_URL` to `https://<your-host>`, and store the Bearer key in Muse's secret/env settings to call `/targets`, `/start`, `/wait`, and `/show?extract=result` over HTTP.
+- **Option 2 (Fallback: Skill / HTTP)**: If Streamable HTTP MCP is not available in your Muse environment, give Muse [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md) as a skill or custom instruction, put `https://<your-host>` in place of the address in its last section, and store the Bearer key in Muse's secret/env settings to call `/targets`, `/start`, `/wait`, and `/show?extract=result` over HTTP.
 
 #### 快速连通性检查 / Quick connectivity check
 
@@ -587,7 +722,7 @@ For all of these targets: at the time limit, or after an error once the task was
 **Prefer the MCP (Streamable HTTP) setup above first.** If a caller does not support MCP, or you also want to guide an MCP caller (such as Claude Code, Grok Bot, or Muse) to stick to the conclusion-only `RESULT:` workflow, use [`skills/paihuo/SKILL.md`](skills/paihuo/SKILL.md). It explains how to dispatch, wait, inspect status, handle errors, and respect guardrails. Any personal agent that can run commands or send HTTP requests can use it. Three steps:
 
 1. 把 `skills/paihuo` 文件夹复制到 agent 放 Skill 的地方，例如 Claude Code 是 `~/.claude/skills/`、Grok CLI 是 `~/.grok/skills/`。没有 Skill 目录功能的 agent（如 Grok Bot / Muse 对话指令），把 `SKILL.md` 的内容贴进它的自定义指令 / Copy the folder `skills/paihuo` to where the agent keeps its skills, for example `~/.claude/skills/` for Claude Code or `~/.grok/skills/` for Grok CLI. If the agent has no skills directory (such as Grok Bot or Muse custom instructions), paste the content of `SKILL.md` into its custom instructions
-2. 本机调用方把里面的 `PAIHUO_DIR` 改成你的 `paihuo.py` 所在目录（一键安装默认 `~/.paihuo`），换过端口的把 `8977` 也改掉；云端 / VM 调用方把 `PAIHUO_URL` 改为你的 Tailscale Serve 或受控 HTTPS 隧道地址 / For local callers, set `PAIHUO_DIR` to the directory that holds your `paihuo.py` (`~/.paihuo` for quick install) and update `8977` if needed; for cloud/VM callers, point `PAIHUO_URL` to your Tailscale Serve or controlled HTTPS tunnel URL
+2. 本机的 agent 能跑 `paihuo` 命令就不用再配置，它自己会找到服务和密钥；云端 / VM 上的 agent 只能发 HTTP，把 `SKILL.md` 最后一节里的地址换成你的 Tailscale Serve 或受控 HTTPS 隧道地址 / An agent on this computer that can run the `paihuo` command needs no settings: the command finds the service and the key. One in the cloud or on a VM can only send HTTP: in the last section of `SKILL.md`, put your Tailscale Serve or controlled HTTPS tunnel URL in place of the address
 3. 只能发 HTTP 的 agent，把 `api-key.txt` 里的密钥填进它的密钥设置，不要发在聊天里 / For an agent that can only send HTTP, enter the key from `api-key.txt` in its settings for secrets, not in the chat
 
 默认 `127.0.0.1` 仅限本机运行的 agent 直连；运行在云端或独立 VM 的 agent（如 Muse、Grok Bot）需先通过 Tailscale Serve 或受控 HTTPS 隧道转发，绝不要把 `paihuo` 绑定到 `0.0.0.0`。能读 `api-key.txt` 或持有 Bearer 密钥的 agent 可以使用 paihuo 的全部功能，只给信任的 agent 接入。
@@ -701,8 +836,8 @@ Messages with the same `contextId` belong to one conversation, and each message 
 - What is written after the end of a task, for example by a background process that a command leaves behind, is not part of the task.
 - 用 `/start` 派的任务在 A2A 里看不到。反过来，A2A 派的任务在 `/sessions` 里能看到。
 - Tasks started with `/start` cannot be seen through A2A. Tasks started through A2A do appear in `/sessions`.
-- 4 个 ACP 名额都在忙，或被 `/start` 的、不能重新打开的会话占着时，新任务返回错误 `-32603`，内容是 `acp concurrency limit`；CLI 任务同样最多 4 个。
-- If all 4 ACP slots are busy, or held by sessions from `/start` that cannot be opened again, a new task gets error `-32603` with `acp concurrency limit`. CLI tasks have a limit of 4 as well.
+- 4 个 ACP 名额都在忙，或被 `/start` 单独派的、不能重新打开的会话占着时，新任务返回错误 `-32603`，内容是 `acp concurrency limit`；CLI 任务同样最多 4 个。
+- If all 4 ACP slots are busy, or held by sessions that `/start` has started one by one and that cannot be opened again, a new task gets error `-32603` with `acp concurrency limit`. CLI tasks have a limit of 4 as well.
 - paihuo 不识别重复的消息：同一条消息发两次，就是两条消息，可能运行两次。
 - paihuo does not recognize repeated messages: one that is sent twice counts as two messages and may run twice.
 - 被 `PAIHUO_KEEP_DAYS` 清理掉的任务，查询时返回 `-32001`（没有这个任务）。
@@ -1102,6 +1237,10 @@ When paihuo asks for a task and the connection breaks, or the answer is 429 or 5
 
 A plugin adds new targets to paihuo without a change to `paihuo.py`. It is a folder with a small program and a description, `plugin.json`. Its targets are named `<plugin>:<target>`, such as `echo:plain`, and work with `/start`, `/wait`, `/show`, `/send`, `/stop`, `/archive`, MCP and several machines. To write one, read [`docs/plugins.md`](docs/plugins.md).
 
+仓库里带了一个 [`examples/webhook`](examples/webhook/README.md)：把任务发给只有一个网址的服务，例如飞书 Aily、Dify、Coze、n8n、Make，或公司自己写的机器人，再把回答拿回来。
+
+One comes with this repo: [`examples/webhook`](examples/webhook/README.md) sends a task to a service that has only a web address, such as Feishu Aily, Dify, Coze, n8n, Make or a robot of your company, and brings back the answer.
+
 **插件不是在沙箱里运行。** 它以你的用户身份运行，能读写你的文件，包括 `api-key.txt`。只安装你信任的，启用之前先看看它的代码。
 
 **A plugin does not run in a sandbox.** It runs as your user and can read and change your files, `api-key.txt` included. Install only what you trust, and look at its code before you enable it.
@@ -1147,7 +1286,7 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/start \
 要知道的：
 
 - **会话。** 插件的会话就是 ACP 会话：`sid` 以 `acp-` 开头，占 ACP 的 4 个名额，空闲 15 分钟后结束，120 秒没有输出算失败。结束后能不能接着 `/send`，看插件支不支持，见「ACP 配置」。
-- **插件自己的规则。** 有的插件只做一轮，之后 `/send` 返回 400。有的限制同时几个会话，多出来的返回 429 `<插件名> concurrency limit`；空闲的会话也算，能重新打开的除外，所以用完就 `/stop`。
+- **插件自己的规则。** 有的插件只做一轮，之后 `/send` 返回 400。有的限制同时几个会话，多出来的返回 429 `<插件名> concurrency limit`；空闲的会话也算，能重新打开的和批派的除外，所以用完就 `/stop`。
 - **它能得到什么。** 只有任务、目标名，和它声明过的 `folder`、`model`、`effort`；会返回文件的插件，还有这个会话的文件夹的路径。环境变量只有 `PATH`、`HOME` 这类基本的，加上它在 `plugin.json` 的 `env` 里写明的；`a2a-targets.json` 和 `nodes.json` 用的 token 变量不会给它。paihuo 不会把自己的密钥和端口告诉它，但它能自己去读文件。
 - **插件要的环境变量**，要设在启动 paihuo 的环境里，然后重启 paihuo：在终端里写在命令前面，用 launchd 时加进 plist 的 `EnvironmentVariables`，用 systemd 时加一行 `Environment=`。
 - **文件。** 有的插件会返回文件。它们在 `logs/files/<sid>/` 里，`/show` 的 `files` 是它们的绝对路径，和会话的日志一起清理。paihuo 在插件返回文件时检查路径，不是在你打开时；之后插件还能改动或换掉它。
@@ -1157,7 +1296,7 @@ curl -s -H "Authorization: Bearer $KEY" http://127.0.0.1:8977/start \
 Good to know:
 
 - **Sessions.** A session with a plugin is an ACP session: its `sid` begins with `acp-`, it takes one of the 4 ACP slots, it ends after 15 idle minutes, and 120 seconds without output are a failure. Whether `/send` can go on after the end depends on the plugin, see "ACP config".
-- **Rules of its own.** Some plugins take a single turn; after that `/send` returns 400. Some limit how many sessions there may be at a time; one more is a 429 `<plugin> concurrency limit`. Idle sessions count too, unless they can be opened again, so `/stop` a session when you are done.
+- **Rules of its own.** Some plugins take a single turn; after that `/send` returns 400. Some limit how many sessions there may be at a time; one more is a 429 `<plugin> concurrency limit`. Idle sessions count too, unless they can be opened again or come from a batch, so `/stop` a session when you are done.
 - **What it gets.** Only the task, the name of the target, and those of `folder`, `model` and `effort` that it declares; a plugin that hands back files also gets the path of the folder of its session. Of the environment it gets basic variables such as `PATH` and `HOME`, and those that its `plugin.json` names in `env`; never the token variables of `a2a-targets.json` and `nodes.json`. paihuo does not tell it its own key or port, but the plugin can read files by itself.
 - **Variables that a plugin needs** have to be set in the environment that paihuo is started with; then restart paihuo. In a terminal, write them in front of the command; with launchd, add them to `EnvironmentVariables` in the plist; with systemd, add a line `Environment=`.
 - **Files.** Some plugins hand back files. They are in `logs/files/<sid>/`, `files` of `/show` has their absolute paths, and they are cleaned up with the logs of the session. paihuo checks the path when the plugin hands a file back, not when you open it; the plugin can still change or replace it later.
@@ -1373,9 +1512,9 @@ Standard library only. The tests need no Island CLI and start no real agent.
 python3 -m unittest discover -t . -s tests
 ```
 
-测试分成几组同时跑，最多 5 组；要改组数，设环境变量 `TEST_JOBS`，`1` 是一组一组地跑。
+测试分成几组同时跑，最多 6 组；要改组数，设环境变量 `TEST_JOBS`，`1` 是一组一组地跑。
 
-The test classes run side by side, at most 5 at a time. Set the environment variable `TEST_JOBS` for another number; with `1` they run one after another.
+The test classes run side by side, at most 6 at a time. Set the environment variable `TEST_JOBS` for another number; with `1` they run one after another.
 
 冒烟测试会真正启动两份 `paihuo.py`，派四个任务给 `examples/mock_acp.py`：通过 `/start`，通过 A2A 入口，通过指向它自己的 `a2a:` 目标，以及通过第一份派给第二份，像派给另一台机器那样；几秒内完成。它在临时目录里用空闲端口运行，不影响正在用的 paihuo。
 
@@ -1383,6 +1522,31 @@ The smoke test starts two real copies of `paihuo.py` and sends four tasks to `ex
 
 ```bash
 python3 tests/smoke.py
+```
+
+想用真实的 agent 试一遍，就手动运行 `tests/live_matrix.py`。它给正在运行的 paihuo 里每个可用的目标派一个很短的任务，要对方原样说回一个词，再让其中几个 agent 经过 paihuo 派给别的 agent。每个任务都会消耗额度，所以它先说最多派几个（agent 自己多派的不算），同时最多做两个，到时间就停；加上 `--dry-run` 只列出会派给谁，什么都不派。没装、没登录的目标会跳过并写明原因；`grokbot:desktop` 这类实验性目标和别的机器上的目标，要用 `--targets` 写出来才试。`--from` 写由谁来转派，它要在这台机器上，还要能运行命令；不写时是 `permission` 为 `work` 的 `acp:` 目标。`--by mcp` 让它用 MCP 工具转派，`--json` 只输出一行 JSON。报告里的原因是 agent 的原话，看着像密钥的会换成 `[key]`，但发给别人之前还是先看一遍。
+
+To try real agents, run `tests/live_matrix.py` by hand. It sends a very short task to each target of your running paihuo that is ready, which has to say a word back, and then asks some of these agents to give such a task to another one through paihuo. Every task costs tokens. So it says first how many it will send at most (without those that an agent starts on its own), runs no more than two at once, and stops those that take too long; with `--dry-run` it only lists who would get one, and sends nothing. Targets that are not installed or not logged in are skipped, with the reason. Experimental ones such as `grokbot:desktop`, and those on other machines, are tried only if you name them with `--targets`. `--from` names who gives a task to another; it has to be on this computer and able to run commands. Without it, those are the `acp:` targets with the `permission` `work`. `--by mcp` lets them use the MCP tools for it, and `--json` prints one line of JSON. The reasons in the report are the agents' own words. What looks like a key is replaced with `[key]`, but read them before you pass the report on.
+
+```bash
+python3 tests/live_matrix.py --dry-run
+python3 tests/live_matrix.py --targets cli:claude,cli:codex
+```
+
+检查一份正在运行的 paihuo 是否符合 [SPEC.md](SPEC.md)，用别的语言写的实现也行：只要地址和密钥文件。它默认不派任何任务；加上 `--target <目标>`，那个目标会收到最多六条短消息（服务没守规则时可能更多），要选一个不会造成影响的；再加上 `--queue`，会同时多发五条，看名额不够时排不排队。每行写明对应的章节、应该怎样、实际怎样；`--json` 只输出一行 JSON。
+
+Check a running paihuo against [SPEC.md](SPEC.md), or an implementation in another language: this needs only its address and a key file. By default it starts no task. With `--target <target>`, that target gets up to six short messages (more only if the server breaks a rule), so name one that can do no harm; `--queue` sends it five more at the same time, to see whether they wait for a free slot. Each line names the section, what was expected and what came; `--json` prints one line of JSON instead.
+
+```bash
+python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
+```
+
+第二部分检查从外面看不出来的事：重启或被 `SIGKILL` 后会话和结论还在、对话能接着说，同一目录只能跑一份，密钥和日志只有自己能读，任务的整个进程组会结束，`timeout` 和 `readonly` 有效，agent 拿不到 token 变量。它按你给的命令自己启动、停止服务，只用临时目录、空闲端口和自带的假 agent，不影响正在用的 paihuo，约半分钟。命令在临时目录里运行，`--copy` 先把文件复制进去。像 `paihuo.py` 这样把数据放在程序旁边的服务，要用 `--copy`，命令里只写文件名，不写路径；写成正在用的那份 paihuo 的路径会被拒绝。命令必须就是服务本身，不能是启动它的 shell。
+
+The second part checks what does not show from outside: sessions, conclusions and conversations are still there after a restart or a `SIGKILL`, only one paihuo runs in a folder, only you can read the key and the logs, the whole process group of a task ends, `timeout` and `readonly` work, and agents do not get the variables with tokens. It starts and stops the server itself with the command that you give it, only in temporary folders, on free ports and with stand-in agents, so your own paihuo is left alone. It takes about half a minute. The command runs in the temporary folder, and `--copy` puts a file there first. A server that keeps its data next to its program, as `paihuo.py` does, needs `--copy`, and in the command only the file name, no path; the path of the paihuo that you use is refused. The command has to be the server itself, not a shell that starts it.
+
+```bash
+python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
 ```
 
 ---
@@ -1393,14 +1557,14 @@ python3 tests/smoke.py
 
 - **并发批派（`start`）**：传 `tasks`（最多 32 项，与顶层 `target` 互斥），可配置顶层默认 `text`/`folder`/`model`/`effort`/`report`/`task_timeout` 与并发上限 `max_concurrent`（1..16，默认 4）。遇到目标槽位 `429` 时自动排队背压（批派 ACP 会话完成后会自动让出槽位）；传 `wait: true` 可一步等待收敛（默认超时 HTTP 120s / MCP 45s）。
 - **多路等齐（`wait`）**：HTTP 支持 `?sids=a,b,c` 或重复 `?sid=a&sid=b`，MCP 支持 `sids: [...]`。传统 `?run=` 默认维持原格式不变，传 `summary=true` 或批派 `run` 返回统一的多路摘要。
-- **故障与超时隔离**：启动失败、非零退出、`RESULT: FAIL`、单任务超时（自动停止该路并标为 `timed_out`）、未知/歧义 `sid`、远端节点异常及 Island 未打开仅隔离对应分支，其余分支照常完成并即时带回结论。
+- **故障与超时隔离**：启动失败、非零退出、`RESULT: FAIL`、单任务超时（自动停止该路并标为 `timed_out`）、未知/歧义 `sid`、远端节点异常及 Island 未打开仅隔离对应分支，其余分支照常完成并带回结论。节点或 Island 暂时没有正常回答时会再问：批派里连续 30 秒都这样，这一路才算失败；用 `sids` 时一直问到 `timeout`，这时 `timed_out` 是 `true`。节点或 Island 上的一轮已经结束、但结论没取到时，这一路不会是 `ok`：`error` 写明原因和取结论的办法，再 `wait` 一次也会重新去取。如果结论还没取到，又有消息从这里发进那个会话，它就不会把后面一轮的结论当成这一轮的：批派里的这一路一直是 `failed`，`error` 会说明；最近一轮的结论用 `sids` 等。在 Island 的一轮运行中用 `steer` 插话不算：这一轮接着做，结论还是这个任务的。有人直接在那台机器上或 Vibe Island 里发了消息，或者 `steer` 插话时那一轮其实刚刚结束，paihuo 不一定知道，这时取到的可能是后面一轮的。
 - **确定性摘要**：内核零隐式 LLM 调用，返回 `counts`（`total`、`ok`、`failed`、`timed_out`、`running`、`queued`）及上限 4000 字符的逐行 `summary`。
 
 Without adding new MCP tools or HTTP routes, the core `start` and `wait` primitives support concurrent fan-out and multi-branch convergence:
 
 - **Batch fan-out (`start`)**: Pass `tasks` (up to 32 items, mutually exclusive with top-level `target`), optional top-level defaults (`text`/`folder`/`model`/`effort`/`report`/`task_timeout`), and `max_concurrent` (`1..16`, default `4`). Target `429` slot exhaustion queues with backpressure (finished batch ACP sessions yield idle slots automatically). Pass `wait: true` to block until convergence (default timeout: `120s` HTTP / `45s` MCP).
 - **Multi-sid fan-in (`wait`)**: HTTP accepts `?sids=a,b,c` or repeated `?sid=a&sid=b`; MCP accepts `sids: [...]`. Legacy `?run=` keeps its exact existing response unless `summary=true` or created via batch `start`.
-- **Failure & timeout isolation**: Start failures, non-zero exits, `RESULT: FAIL`, per-task timeouts (stops only the timed-out branch as `timed_out`), unknown/ambiguous `sid`s, peer errors, and closed Vibe Island isolate only the affected branch while healthy siblings return conclusions.
+- **Failure & timeout isolation**: Start failures, non-zero exits, `RESULT: FAIL`, per-task timeouts (stops only the timed-out branch as `timed_out`), unknown/ambiguous `sid`s, peer errors, and closed Vibe Island isolate only the affected branch while healthy siblings return conclusions. A node or Vibe Island that gives no good answer for a moment is asked again: in a batch, the branch fails only after 30 seconds of that; with `sids`, the wait goes on until `timeout`, and `timed_out` is `true` then. If a turn on a node or in Vibe Island is over but its conclusion could not be fetched, the branch is never `ok`: `error` says why and how to get the conclusion, and another `wait` asks for it again. If another message goes into that session from here before the conclusion has arrived, the branch does not get the conclusion of the later turn for its own: in a batch it stays `failed`, and `error` says so; wait with `sids` for that of the latest turn. A message with `steer` into a running Island turn does not count: the turn goes on, and its conclusion is still that of the task. If somebody sends a message on that machine itself or in Vibe Island, or if the turn had just ended when the message with `steer` came, paihuo may not know, and then the conclusion may be that of the later turn.
 - **Deterministic summary**: Zero implicit LLM calls; returns `counts` (`total`, `ok`, `failed`, `timed_out`, `running`, `queued`) and a rule-based multi-line `summary` capped at `4000` characters.
 
 ---

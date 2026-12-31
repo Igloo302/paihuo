@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "name": "webhook",
+  "version": "0.1.0",
+  "about": "Posts a task to a service that has only a web address, and brings back its answer.",
+  "cmd": "python3",
+  "args": ["webhook.py"],
+  "targets": ["run-apply-first"],
+  "multi_turn": false,
+  "env": ["WEBHOOK_TARGETS"],
+  "files": true
+}

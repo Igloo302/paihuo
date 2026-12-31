@@ -4,7 +4,7 @@ Thank you for contributing to `paihuo`. The project stays intentionally small, d
 
 ## Core Principles
 
-1. **Pure stdlib, headless core:** `paihuo.py` and `paihuo_cli.py` use Python 3.9+ standard library only. Do not add third-party runtime dependencies, built-in GUIs, or implicit LLM calls inside the kernel.
+1. **Pure stdlib, headless core:** `paihuo.py`, `paihuo_cli.py`, `paihuo_tasks.py` and `paihuo_switch.py` use Python 3.9+ standard library only. Do not add third-party runtime dependencies, built-in GUIs, or implicit LLM calls inside the kernel.
 2. **Conclusion-only by default:** New adapters and routes should preserve full logs on disk (`logs/<sid>.md`) while keeping default responses focused on the `RESULT:` conclusion line.
 3. **Loopback-first security:** Services listen on `127.0.0.1` only. Never read browser/app credential vaults, never store raw tokens inline in config files, and never log secrets.
 4. **Docs match code:** Any change to routes, CLI flags, config fields, or MCP tools should update the relevant docs (`README.md`, `README_zh.md`, `SPEC.md`, `docs/plugins.md`, `skills/paihuo/SKILL.md`).
@@ -30,6 +30,27 @@ python3 -m unittest discover -t . -s tests
 
 # Smoke test (two local paihuo instances + examples/mock_acp.py)
 python3 tests/smoke.py
+```
+
+`tests/test_dispatch_matrix.py` tries every way in (HTTP, MCP, A2A) with every kind of target, and every kind of agent as the one that gives a task to another. Its tests come from two lists: a new kind of target is one line in `KINDS`. `tests/stub_worker.py` plays the agents and does what its task says.
+
+What only real agents can show is in `tests/live_matrix.py`. Run it by hand on a computer where paihuo and some agents are set up; it is not part of the unit test suite, because every task costs tokens. It sends a very short task to each target that `paihuo scan` calls ready, then lets some agents give one to another, and says before it starts how many tasks that will be:
+
+```bash
+python3 tests/live_matrix.py --dry-run
+python3 tests/live_matrix.py --targets cli:claude,cli:codex --json
+```
+
+`tests/conformance` checks a running paihuo against [SPEC.md](SPEC.md) from outside, and `tests/test_conformance.py` runs it in the unit test suite. A change to a rule in SPEC.md needs a change to its check, and to the broken rule in the test that proves that the check notices it:
+
+```bash
+python3 tests/conformance http://127.0.0.1:8977 --key-file ~/.paihuo/api-key.txt
+```
+
+What no answer shows (rights of files, the end of processes, restarts; SPEC.md, section 6.2) is in its second part, `tests/conformance/lifecycle`. It starts and stops the server itself, in throwaway folders and with stand-in agents, and the same rule holds: a check there needs a line in `WITHOUT` in `tests/test_conformance.py`, which takes the matching part out of `paihuo.py`.
+
+```bash
+python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
 ```
 
 ## Pull Requests

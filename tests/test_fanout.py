@@ -10,11 +10,11 @@ from urllib.parse import urlencode
 
 from tests.harness import ServerCase
 from tests.test_mcp import McpCalls
-from tests.test_nodes import NodeCase
+from tests.test_nodes import NodeCase, until
 
 
 class FanoutTest(McpCalls, ServerCase):
-    def add_cli(self, name, code, extract="last-line", timeout=None):
+    def add_cli(self, name, code, extract="last-line", timeout=None, **more):
         path = os.path.join(self.dir, "cli-targets.json")
         with open(path, encoding="utf-8") as fh:
             entries = json.load(fh)
@@ -27,7 +27,7 @@ class FanoutTest(McpCalls, ServerCase):
         }
         if timeout is not None:
             entry["timeout"] = timeout
-        entries.append(entry)
+        entries.append(dict(entry, **more))
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(entries, fh)
 
@@ -118,10 +118,10 @@ class FanoutTest(McpCalls, ServerCase):
         self.fake_island("sys.exit('island closed')\n")
         s_ok = self.start("cli:echo", text="local-still-works")
         status, payload = self.call(
-            "GET", "/wait?sids=isl-000001,%s&timeout=10" % s_ok
+            "GET", "/wait?sids=isl-000001,%s&timeout=2" % s_ok
         )
         self.assertEqual(status, 200, payload)
-        self.assertFalse(payload["timed_out"])
+        self.assertTrue(payload["timed_out"])  # The session may go on.
         by_sid = {r["sid"]: r for r in payload["sessions"]}
         self.assertEqual(by_sid["isl-000001"]["status"], "failed")
         self.assertTrue(by_sid["isl-000001"].get("error"))
@@ -137,6 +137,7 @@ class FanoutTest(McpCalls, ServerCase):
             return 0, json.dumps({"sessions": [row]}), "", False
 
         self.mod.island_sessions = fake_island_sessions
+        self.mod.run_island = lambda *_args, **_options: (0, '{"items": []}', "", False)
         self.mod.WAIT_POLL_SEC = 0.2
         s_slow = self.start("cli:sleep", text="slow")
         status, payload = self.call(
@@ -598,6 +599,62 @@ class FanoutTest(McpCalls, ServerCase):
         finally:
             self.mod.FANOUT_MAX_ACTIVE_BATCHES = orig_limit
 
+    def test_a_running_island_task_says_that_it_needs_the_user(self):
+        self.fake_island("print(json.dumps({'sid': 'isl-000001'}))\n")
+        row = {"sid": "isl-000001", "activity": "processing", "attention": "permission"}
+        self.mod.island_sessions = lambda _since: (0, json.dumps([row]), "", False)
+        body = {"tasks": [{"target": "auto-claude", "text": "x"}]}
+        run = self.call("POST", "/start", body)[1]["run"]
+
+        def attention():
+            payload = self.call("GET", "/wait?run=%s&timeout=1" % run)[1]
+            [found] = payload["sessions"]
+            self.assertEqual((found["status"], payload["timed_out"]), ("running", True))
+            return found.get("attention")
+
+        self.assertEqual(attention(), "permission")
+        row["attention"] = ""  # The user has answered.
+        self.assertIsNone(attention())
+        row["activity"] = "done"
+        payload = self.call("GET", "/wait?run=%s&timeout=5" % run)[1]
+        self.assertFalse(payload["timed_out"], payload)
+
+    def test_a_row_is_about_the_first_turn_even_if_the_next_one_was_faster(self):
+        """The thread of a batch may be slow: it looks for the first time when somebody has sent a message."""
+        gate = os.path.join(self.dir, "gate")
+        code = "import os, sys, time\ntext = sys.argv[-1]\n"
+        code += "while os.path.isabs(text) and not os.path.exists(text): time.sleep(0.02)\nprint(text)"
+        more = {"new": ["--new", "{id}"], "resume": ["--resume", "{id}"]}
+        self.add_cli("goes-on", code, args=["-c", code, "{session}", "{prompt}"], **more)
+        look, real = threading.Event(), self.mod.BatchRun._wait_local
+        self.addCleanup(look.set)
+
+        def late(*args):
+            look.wait(60)
+            real(*args)
+
+        self.mod.BatchRun._wait_local = late
+        body = {"text": "RESULT: first", "tasks": [{"target": "acp:echo"}, {"target": "cli:goes-on"}]}
+        run = self.call("POST", "/start", body)[1]["run"]
+        tasks = self.mod.get_batch_run(run).tasks
+        until(lambda: all(task["sid"] for task in tasks))
+        acp, cli = [task["sid"] for task in tasks]
+        for sid, text in ((acp, "RESULT: second"), (acp, "RESULT: third"), (cli, gate)):
+            self.wait(sid)
+            self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": text})[0], 200)
+        self.wait(acp)
+        look.set()
+        payload = self.call("GET", "/wait?timeout=20&run=" + run)[1]
+        self.assertFalse(payload["timed_out"], payload)
+        rows = payload["sessions"]
+        self.assertEqual([row["result"] for row in rows], ["first"] * 2)
+        self.assertEqual([row["activity"] for row in rows], ["waiting_for_input", "done"])
+        self.assertEqual(rows[1]["process_exit_code"], 0)
+        self.assertEqual(self.result(acp)["result"], "third")
+        self.assertEqual(self.mod.exec_wait_sid(cli, 0)[1]["activity"], "processing")
+        with open(gate, "w"):
+            pass
+
     def test_stop_all_cancels_queued_batch_and_wakes_wait(self):
         status, started = self.call(
             "POST",
@@ -676,6 +733,19 @@ class FanoutNodeTest(NodeCase):
         )
         self.assertEqual(status, 400)
         self.assertIn(b"no second hop", raw)
+
+    def test_a_running_task_on_a_node_says_that_it_needs_the_user(self):
+        stub = self.box()
+        waits = {"activity": "processing", "attention": "permission", "timed_out": True}
+        stub.script["/wait"] = [waits]
+        body = {"tasks": [{"target": "box/cli:stub", "text": "x"}], "wait": True, "timeout": 2}
+        status, payload = self.mac.call("POST", "/start", body)
+        self.assertEqual((status, payload["timed_out"]), (200, True), payload)
+        [row] = payload["sessions"]
+        self.assertEqual((row["status"], row.get("attention")), ("running", "permission"))
+        stub.script["/wait"] = [None]
+        payload = self.mac.call("GET", "/wait?run=%s&timeout=30" % payload["run"])[1]
+        self.assertEqual((payload["timed_out"], payload["counts"]["ok"]), (False, 1), payload)
 
 
 if __name__ == "__main__":

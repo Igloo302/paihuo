@@ -15,14 +15,14 @@ Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977
    If `in_path` is `false`, invoke `bin_path` directly (usually `~/.local/bin/paihuo`).
 3. **Verify health & scan targets**:
    `<bin_path> doctor --json` (or `<bin_path> scan --json` for readiness: `ready` / `needs_login` / `not_installed` + fix hints)
-   Key JSON fields: `ok`, `exit_code`, `code`, `http_url`, `mcp_url`, `key_path`, `bin_path`, `in_path`, `target_ids`, `targets_by_tier` (`status`/`doctor`), `island`, `hints`. Exit codes: `0` OK, `1` operational/check error, `2` invalid args, `130` cancelled.
+   Key JSON fields: `ok`, `exit_code`, `code`, `http_url`, `mcp_url`, `key_path`, `bin_path`, `in_path`, `target_ids`, `targets_by_tier` (`status`/`doctor`), `island`, `service_note` (if not null, tell the user: what was replaced in the service file, or which files `uninstall` left), `hints`. Exit codes: `0` OK, `1` operational/check error, `2` invalid args, `130` cancelled; dispatch commands also `3` service out of reach, `4` no conclusion yet.
    Note: `island: "missing"` or `"not_running"` does not block other targets (if `not_running`, ask the user to open Vibe Island). If `target_ids` is empty while `targets` has counts, wait briefly and re-check; do not reinstall.
 4. **Connect an MCP client** (Streamable HTTP, JSON-RPC 2.0):
    - Generate snippet: `<bin_path> mcp-config --client claude-code --json` (safe template by default; `--client cursor` / `generic` / `all`)
    - URL: `<mcp_url>` (default `http://127.0.0.1:8977/mcp`)
    - Header: `Authorization: Bearer <contents of key_path>` (never put key in URL query)
    - Core dispatch tools: `targets` -> `start(target, text, folder?, report=true)` -> `wait(sid|run)` -> `show(sid, extract="result")` (17 tools total for 1:1 HTTP parity).
-   - No MCP? Follow `skills/paihuo/SKILL.md` with HTTP/curl using the same routes.
+   - No MCP? `<bin_path> run <target> "<task>" --timeout 100 --json` (exit code `4`: no conclusion yet, so `<bin_path> wait <run> --timeout 100 --json` with the `run` of the answer). `skills/paihuo/SKILL.md` has the whole workflow.
    - To add CLIs later: `<bin_path> init --refresh`.
 
 ## Common Error Codes
@@ -31,12 +31,14 @@ Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977
 - `port_in_use`: Retry with `--port <suggested_port>` or after freeing the port.
 - `python_missing` / `python_too_old`: Requires Python 3.9+; forward `hints` verbatim to the user.
 - `service_conflict`: Existing launchd/systemd service points elsewhere; ask user or pass `--label <name>`.
+- `service_file_unreadable`: The launchd/systemd file at `service_path` cannot be parsed and was left alone; forward `detail` and `hints`. Do not delete it: it may hold variables that the user added.
+- `service_file_unwritable`: The file at `service_path` or its folder cannot be written, and it was left alone; forward `detail` and `hints`. Do not change permissions yourself.
 - Other failures: Run `<bin_path> doctor --json` and `<bin_path> logs --json`.
 
 ## Hard Security Rules
 
 - Loopback only (`127.0.0.1` or user-provided Tailnet HTTPS). Never bind `0.0.0.0`.
-- Never read, print, or paste raw secrets (`api-key.txt`, `paihuo key --raw`). `paihuo key --json` returns masked status and `key_path`.
+- Never read, print, or paste raw secrets (`api-key.txt`, `paihuo key --raw`, `paihuo mcp-config` without `--json`). `paihuo key --json` returns masked status and `key_path`.
 - Never run `uninstall --purge` or delete the data directory of an active service without explicit user confirmation.
 
 ## Docs
@@ -44,6 +46,6 @@ Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977
 - `AGENTS.md`: Full non-interactive install/upgrade contract and JSON error handling.
 - `SPEC.md`: Language-agnostic wire protocol (`targets` / `start` / `wait` / `show`, `RESULT:` rules, errors).
 - `README.md` / `README_zh.md`: Overview, Non-Goals, target tiers, HTTP/MCP/A2A/nodes reference.
-- `skills/paihuo/SKILL.md`: Dispatch workflow for shell/HTTP agents without MCP.
+- `skills/paihuo/SKILL.md`: Dispatch workflow with the `paihuo` command (or plain HTTP) for agents without MCP.
 - `docs/plugins.md`: Out-of-process adapter/plugin spec (ACP v1 subset).
 - `CLAUDE.md` / `CONTRIBUTING.md`: Repo conventions and test commands.
