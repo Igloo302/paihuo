@@ -15,14 +15,14 @@ MUST, SHOULD, and MAY are used only where a client or the conformance check (Sec
 - **Auth:** `Authorization: Bearer <api-key>` on every route. Without the right key the answer to `GET`, `POST` and `DELETE` MUST be `401` with `WWW-Authenticate: Bearer`. The only exceptions:
   - `/health`
   - A2A Agent Cards: `GET /a2a/<target>/.well-known/agent-card.json` (also `.well-known/agent.json` and `/a2a/<target>/` itself), where `<target>` is an `acp:` or `cli:` target of this machine. Any other `GET` below `/a2a/` or `/.well-known/` is `404`, with or without a key.
-- **Content type:** Every answer to `GET`, `POST` and `DELETE` that has a body MUST be `application/json` (UTF-8).
+- **Content type:** Every answer to `GET`, `POST` and `DELETE` that has a body MUST be `application/json` (UTF-8). The only exception is `GET /events` (Section 2.6), which returns `text/event-stream; charset=utf-8`.
 - **Request body:** One JSON object, else `400`. `/mcp` also takes a JSON array of messages and answers with an array; an empty one is `400`. The `Content-Type` of a request is checked only below `/a2a/`. A body of 1,000,000 bytes and chunked transfer MUST be accepted. A larger body is `413` on `/mcp` and `/a2a/`, and `400` on all other routes.
 - **Errors:** A refused request has a status of `400` or more and MUST carry `{"error": "<text>"}`, sometimes with details next to it (`stderr`, `node`). For `400`, `403` and `413`, `/mcp` gives a JSON-RPC error with `id: null` instead, and so does `/a2a/` for `413`.
 - **MCP endpoint:** `POST /mcp` (also `/mcp/`) speaking Streamable HTTP JSON-RPC 2.0.
   - It is stateless: there is no session id, and `initialize` MAY be left out. The answer is always one JSON body, never SSE. A notification gets `202` without a body.
   - Supported `MCP-Protocol-Version` values: `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`. An omitted header is accepted, any other value is `400`. `initialize` ignores the header; it answers with the `protocolVersion` that the client asked for if it is one of the four, else with `2025-11-25`.
   - `GET /mcp` returns `405` (`Allow: POST, DELETE`); `DELETE /mcp` returns `204`.
-  - When an `Origin` header is present, only `http(s)://localhost|127.0.0.1|[::1]` (any port) or `https://<Host>` (as in the `Host` header of the request) is accepted; all others return `403`. Other routes do not look at `Origin`; the key protects them.
+  - When an `Origin` header is present, only `http(s)://localhost|127.0.0.1|[::1]` (any port) or `https://<Host>` (as in the `Host` header of the request) is accepted; all others return `403`. `GET /events` (Section 2.6) enforces the same `Origin` check; other routes do not look at `Origin`; the key protects them.
 - **Determinism:** The kernel performs only deterministic routing, process/protocol supervision, and rule-based result extraction. It has no built-in UI and makes no implicit LLM calls.
 
 ---
@@ -249,13 +249,17 @@ Rules:
 
 ---
 
-### 2.5 Control-Plane Gate & Event Stream (`pause`, `unpause`, `events`)
+### 2.6 Control-Plane Gate & Event Stream (`pause`, `unpause`, `events`)
 
 For lightweight local control planes (menu-bar apps, status widgets) without polling:
 
-- `POST /pause` (Bearer): Sets the in-memory dispatch gate. Body may be empty or `{}` (defaults to `paused: true`), or `{"paused": true|false}`. Invalid non-boolean `paused` returns `400`. Returns `200 {"paused": <bool>}`.
+- `POST /pause` (Bearer): Sets the **in-memory** dispatch gate. Body may be empty or `{}` (defaults to `paused: true`), or `{"paused": true|false}`. Invalid non-boolean `paused` returns `400`. Returns `200 {"paused": <bool>}`. Because the gate lives in memory only, restarting `paihuo` clears it (`paused: false`).
 - `POST /unpause` (Bearer): Clears the dispatch gate (`200 {"paused": false}`). Note: distinct from `POST /resume`, which reopens an individual session.
-- While paused, `POST /start` (single task and batch fan-out) returns `503 {"error": "dispatch paused", "code": "dispatch_paused"}`. Running turns, `POST /stop`, `POST /send`, `POST /archive`, and all read routes remain available.
+- While paused:
+  - New `POST /start` requests (single task and batch fan-out, over HTTP or MCP) return `503 {"error": "dispatch paused", "code": "dispatch_paused"}`.
+  - New A2A sessions via `POST /a2a/<target>/` (`SendMessage` / `message/send`) are rejected with JSON-RPC error `-32603` (`dispatch paused`), while follow-up messages on existing continuable A2A conversations remain allowed.
+  - Queued tasks in an already-accepted batch wait while paused without consuming their slot-wait time budget (`FANOUT_SLOT_WAIT_SEC` or task timeout), and resume automatically after `/unpause` (or fail if the batch is cancelled or `paihuo` is stopping).
+  - Running turns, `POST /stop`, `POST /send`, `POST /archive`, and all read routes remain available.
 - `GET /events` (Bearer; enforces the same local-loopback / same-origin HTTPS `Origin` check as `/mcp`, returning `403` on disallowed origins): Returns `text/event-stream; charset=utf-8` emitting `event: status` frames carrying only lightweight counts and gate state:
   `{"seq", "reason", "paused", "running", "attention", "failed", "ts"}`.
   It never streams raw logs, prompts, or secrets. Idle connections send `: keepalive` comments (default every 20s). Pass `?once=1` to receive only the initial `snapshot` frame and close.
@@ -368,7 +372,7 @@ What does not show in an answer, but has to be so before another implementation 
 | --- | --- |
 | `400` | Unknown target (see Section 2.2), invalid parameters, relative/missing `folder`, unsupported `/send`, or `no second hop` |
 | `401` | Missing or invalid Bearer key |
-| `403` | Disallowed `folder`, or rejected `Origin` header on `/mcp` |
+| `403` | Disallowed `folder`, or rejected `Origin` header on `/mcp` or `/events` |
 | `404` | Unknown path, `run`, or `sid`, or the wrong method (`GET /start`). Only a `sid` that begins like one of the router's own (`acp-`, `cli-`, `a2a-`, or as in Section 6.1) is surely `404`; any other is looked up in Vibe Island |
 | `405` | `GET /mcp`, `DELETE` on any other path, and `PUT` and `PATCH` on all |
 | `409` | Turn already in progress, a command or agent from before a restart still running, a session stopped while it was being reopened, a shortened `sid` that fits more than one session, or a new batch with a `run` that was used before |
@@ -377,7 +381,7 @@ What does not show in an answer, but has to be so before another implementation 
 | `429` | Concurrency limit reached. `error` MUST contain `concurrency limit`: over MCP, nothing else tells. By default `4` live ACP and plugin sessions together, `4` CLI turns, `4` A2A turns, `1` for each bridge of Section 6.1, and `16` batches that are not over. An idle ACP session counts until `/stop` or its idle limit (Section 6), unless its last turn failed, it can be reopened, or it was started in a batch or over A2A |
 | `500` | Unexpected error in the router |
 | `502` | Start or reopening failed, Vibe Island failed during a wait (Section 2.3), peer unreachable/invalid response, or a conversation that cannot be read (Section 2.5) |
-| `503` | The router is stopping, or a bridge has a fault (Section 6.1) |
+| `503` | The router is stopping, dispatch is paused (`code: "dispatch_paused"`, Section 2.6), or a bridge has a fault (Section 6.1) |
 | `504` | Upstream timeout (Island 60s or peer node 90s; `/wait` on a peer, shortly after its own timeout) |
 
 ---

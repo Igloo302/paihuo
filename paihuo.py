@@ -148,6 +148,7 @@ ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
 STOPPING = threading.Event()
 DISPATCH_PAUSED = threading.Event()
+DISPATCH_GATE_COND = threading.Condition()
 EVENTS_COND = threading.Condition()
 EVENTS_SEQ = 0
 EVENTS_LAST_REASON = "snapshot"
@@ -165,10 +166,12 @@ def notify_events(reason="state"):
 
 
 def set_dispatch_paused(paused):
-    if paused:
-        DISPATCH_PAUSED.set()
-    else:
-        DISPATCH_PAUSED.clear()
+    with DISPATCH_GATE_COND:
+        if paused:
+            DISPATCH_PAUSED.set()
+        else:
+            DISPATCH_PAUSED.clear()
+        DISPATCH_GATE_COND.notify_all()
     notify_events("pause")
     return {"paused": DISPATCH_PAUSED.is_set()}
 
@@ -2747,6 +2750,8 @@ def stop_all(reason):
     has a message on its way to a remote agent.
     """
     STOPPING.set()
+    with DISPATCH_GATE_COND:
+        DISPATCH_GATE_COND.notify_all()
     notify_events("stopping")
     cancel_all_batches(reason)
     with ACP_LIVE_LOCK:
@@ -5981,6 +5986,18 @@ class BatchRun(object):
             if not self.cancel_reason:
                 self.cancel_reason = reason
         self.cancelled.set()
+        with DISPATCH_GATE_COND:
+            DISPATCH_GATE_COND.notify_all()
+
+    def _wait_while_paused(self):
+        """Hold queued batch tasks while local dispatch is paused."""
+        with DISPATCH_GATE_COND:
+            while (
+                DISPATCH_PAUSED.is_set()
+                and not self.cancelled.is_set()
+                and not STOPPING.is_set()
+            ):
+                DISPATCH_GATE_COND.wait()
 
     def keep_end(self, sid, state):
         """A session of ours begins its next turn, and this is how the last one has ended."""
@@ -6065,13 +6082,16 @@ class BatchRun(object):
                 self._finish_task(idx)
 
     def _start_with_backpressure(self, idx, body, timeout_cap):
-        admit_cap = timeout_cap if timeout_cap is not None else FANOUT_SLOT_WAIT_SEC
-        admit_deadline = time.monotonic() + admit_cap
+        admit_remaining = float(
+            timeout_cap if timeout_cap is not None else FANOUT_SLOT_WAIT_SEC
+        )
         while True:
+            self._wait_while_paused()
             if self.cancelled.is_set() or STOPPING.is_set():
                 reason = self.cancel_reason or "paihuo is stopping"
                 self._mark_failed(idx, reason)
                 return None
+            attempt_start = time.monotonic()
             try:
                 status, payload = exec_start(body, hop=self.hop, batch_yield=True)
             except NodeError as exc:
@@ -6092,11 +6112,28 @@ class BatchRun(object):
                     stderr=payload.get("stderr") or "",
                 )
                 return None
+            if (
+                status == 503
+                and payload.get("code") == "dispatch_paused"
+                and not payload.get("node")
+                and not self.cancelled.is_set()
+                and not STOPPING.is_set()
+            ):
+                continue
             if status == 429 and not self.cancelled.is_set() and not STOPPING.is_set():
-                left = admit_deadline - time.monotonic()
-                if left > 0:
+                admit_remaining -= max(0.0, time.monotonic() - attempt_start)
+                if admit_remaining > 0:
                     delay = NODE_RETRY_SEC if payload.get("node") else FANOUT_POLL_SEC
-                    self.cancelled.wait(min(delay, left))
+                    wait_for = min(delay, admit_remaining)
+                    wait_start = time.monotonic()
+                    with DISPATCH_GATE_COND:
+                        if (
+                            not DISPATCH_PAUSED.is_set()
+                            and not self.cancelled.is_set()
+                            and not STOPPING.is_set()
+                        ):
+                            DISPATCH_GATE_COND.wait(wait_for)
+                    admit_remaining -= max(0.0, time.monotonic() - wait_start)
                     continue
                 err = one_line(payload.get("error") or "concurrency limit")
                 reason = "concurrency limit timeout: %s" % err
@@ -7874,6 +7911,8 @@ def a2a_continue(sid, entry, text):
 
 
 def a2a_start(target, inbound, text, run, folder):
+    if DISPATCH_PAUSED.is_set():
+        raise a2a_failure({"error": "dispatch paused"})
     start = start_acp_session if target.startswith("acp:") else start_cli_session
     status, payload = start(target[4:], text, run, folder, dict(inbound, turns=[]))
     if status == 200:
@@ -10827,6 +10866,8 @@ class Server(ThreadingHTTPServer):
     def end(self, _signum, _frame):
         self.ending = True
         STOPPING.set()
+        with DISPATCH_GATE_COND:
+            DISPATCH_GATE_COND.notify_all()
         notify_events("stopping")
 
 

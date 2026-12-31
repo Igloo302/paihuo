@@ -15,7 +15,7 @@ test("without the key there is /health, and nothing else", async (t) => {
   const none = { grokbot: 0, gemini: 0, doubao: 0, plugins: 0, nodes: 0 };
   const targets = { island: null, acp: 1, cli: 3, a2a: 0, ...none };
   assert.equal(status, 200);
-  assert.equal(text, writeJson({ status: "ok", version: httpVectors.version, targets, island: "missing" }));
+  assert.equal(text, writeJson({ status: "ok", version: httpVectors.version, targets, island: "missing", paused: false }));
   const gets = "targets wait show sessions pending usage earlier find tasks inbox mcp mcp/ none".split(" ");
   const posts = "start send stop archive resume restart transcript mcp mcp/ none a2a/acp:mock/ a2a/none health".split(" ");
   const others = [["DELETE", "mcp"], ["DELETE", "x"], ["PUT", "x"], ["PATCH", "mcp"]];

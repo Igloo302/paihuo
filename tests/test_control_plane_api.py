@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import sys
 import threading
 import time
 import unittest
@@ -33,6 +34,54 @@ class ControlPlaneApiTest(ServerCase):
         os.environ["PAIHUO_SSE_KEEPALIVE_SEC"] = "0.2"
         self.addCleanup(os.environ.pop, "PAIHUO_SSE_KEEPALIVE_SEC", None)
         super().setUp()
+        self.addCleanup(self.mod.DISPATCH_PAUSED.clear)
+
+    def _add_cli(self, name: str, code: str) -> None:
+        path = os.path.join(self.dir, "cli-targets.json")
+        with open(path, encoding="utf-8") as fh:
+            entries = json.load(fh)
+        entries = [e for e in entries if e["name"] != name]
+        entries.append(
+            {
+                "name": name,
+                "cmd": sys.executable,
+                "args": ["-c", code, "{prompt}"],
+                "extract": "last-line",
+            }
+        )
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(entries, fh)
+
+    def _a2a_post(self, path: str, payload: dict) -> tuple[int, dict]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        try:
+            conn.request(
+                "POST",
+                path,
+                body=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Authorization": "Bearer " + self.mod.API_KEY,
+                    "Content-Type": "application/json",
+                },
+            )
+            resp = conn.getresponse()
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+        finally:
+            conn.close()
+
+    def _mcp_tool(self, name: str, arguments: dict) -> tuple[int, dict]:
+        return http_json(
+            self.port,
+            "POST",
+            "/mcp",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            key=self.mod.API_KEY,
+        )
 
     def test_auth_and_origin_checks(self) -> None:
         status, _ = http_json(self.port, "POST", "/pause", {}, key="wrong-key")
@@ -172,8 +221,10 @@ class ControlPlaneApiTest(ServerCase):
             assert data is not None
             self.assertEqual(data["reason"], "snapshot")
             self.assertIs(data["paused"], False)
-            for key in ("seq", "paused", "running", "attention", "failed", "ts"):
-                self.assertIn(key, data)
+            self.assertEqual(
+                set(data.keys()),
+                {"seq", "reason", "paused", "running", "attention", "failed", "ts"},
+            )
         finally:
             conn.close()
 
@@ -247,6 +298,287 @@ class ControlPlaneApiTest(ServerCase):
         self.assertEqual(received[0]["reason"], "snapshot")
         self.assertTrue(any(e.get("paused") is True and e.get("reason") == "pause" for e in received))
         self.assertTrue(any(e.get("reason") == "state" for e in received))
+
+    def test_accepted_batch_waits_while_paused_without_burning_slot_budget(self) -> None:
+        orig_slot_wait = self.mod.FANOUT_SLOT_WAIT_SEC
+        self.mod.FANOUT_SLOT_WAIT_SEC = 0.4
+        self.addCleanup(setattr, self.mod, "FANOUT_SLOT_WAIT_SEC", orig_slot_wait)
+        self._add_cli("pause-hold", "import time; time.sleep(0.25); print('RESULT: held')")
+
+        status, started = http_json(
+            self.port,
+            "POST",
+            "/start",
+            {
+                "max_concurrent": 1,
+                "wait": False,
+                "tasks": [
+                    {"id": "t1", "target": "cli:pause-hold", "text": "first"},
+                    {"id": "t2", "target": "cli:echo", "text": "second"},
+                    {"id": "t3", "target": "cli:echo", "text": "third"},
+                ],
+            },
+            key=self.mod.API_KEY,
+        )
+        self.assertEqual(status, 200, started)
+        run = started["run"]
+        batch = self.mod.get_batch_run(run)
+        self.assertIsNotNone(batch)
+
+        status, paused = http_json(self.port, "POST", "/pause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+        self.assertEqual(paused, {"paused": True})
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            rows = batch.snapshot(summary=False)["sessions"]
+            if rows[0]["activity"] == "done":
+                break
+            time.sleep(0.05)
+
+        rows = batch.snapshot(summary=False)["sessions"]
+        self.assertEqual(rows[0]["status"], "ok", rows)
+        self.assertEqual(rows[1]["status"], "queued", rows)
+        self.assertEqual(rows[2]["status"], "queued", rows)
+
+        # Stay paused longer than FANOUT_SLOT_WAIT_SEC (0.4s); queued tasks must keep waiting.
+        time.sleep(0.6)
+        rows = batch.snapshot(summary=False)["sessions"]
+        self.assertEqual(rows[1]["status"], "queued", rows)
+        self.assertEqual(rows[2]["status"], "queued", rows)
+
+        status, _ = http_json(self.port, "POST", "/unpause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+
+        status, waited = http_json(
+            self.port, "GET", f"/wait?run={run}&timeout=10", key=self.mod.API_KEY
+        )
+        self.assertEqual(status, 200, waited)
+        self.assertIs(waited["timed_out"], False, waited)
+        self.assertEqual(
+            [row["status"] for row in waited["sessions"]],
+            ["ok", "ok", "ok"],
+            waited,
+        )
+
+        # Cancelling a paused batch wakes _wait_while_paused immediately.
+        status, started2 = http_json(
+            self.port,
+            "POST",
+            "/start",
+            {
+                "max_concurrent": 1,
+                "wait": False,
+                "tasks": [
+                    {"id": "c1", "target": "cli:sleep", "text": "hold"},
+                    {"id": "c2", "target": "cli:echo", "text": "queued-cancel"},
+                ],
+            },
+            key=self.mod.API_KEY,
+        )
+        self.assertEqual(status, 200, started2)
+        batch2 = self.mod.get_batch_run(started2["run"])
+        self.assertIsNotNone(batch2)
+
+        sid_deadline = time.monotonic() + 5.0
+        c1_sid = None
+        while time.monotonic() < sid_deadline:
+            c1_sid = batch2.snapshot(summary=False)["sessions"][0]["sid"]
+            if c1_sid:
+                break
+            time.sleep(0.05)
+        self.assertIsNotNone(c1_sid)
+
+        status, _ = http_json(self.port, "POST", "/pause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+        status, _ = http_json(self.port, "POST", "/stop", {"sid": c1_sid}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+
+        done_deadline = time.monotonic() + 5.0
+        while time.monotonic() < done_deadline:
+            if batch2.snapshot(summary=False)["sessions"][0]["activity"] == "done":
+                break
+            time.sleep(0.05)
+        self.assertEqual(batch2.snapshot(summary=False)["sessions"][1]["status"], "queued")
+
+        batch2.cancel("test cancel")
+        self.assertTrue(batch2.done.wait(2.0), "paused batch did not wake on cancel")
+        rows2 = batch2.snapshot(summary=False)["sessions"]
+        self.assertEqual(rows2[1]["status"], "failed", rows2)
+        self.assertIn("test cancel", rows2[1]["error"])
+
+    def test_a2a_blocks_new_tasks_when_paused_but_allows_existing_context(self) -> None:
+        status, first = self._a2a_post(
+            "/a2a/acp:ok/",
+            {
+                "jsonrpc": "2.0",
+                "id": "init-1",
+                "method": "SendMessage",
+                "params": {
+                    "message": {
+                        "messageId": "msg-init-1",
+                        "contextId": "ctx-paused-continue",
+                        "role": "ROLE_USER",
+                        "parts": [{"text": "turn one"}],
+                    },
+                    "configuration": {"returnImmediately": False},
+                },
+            },
+        )
+        self.assertEqual(status, 200, first)
+        self.assertNotIn("error", first, first)
+        self.assertEqual(
+            first["result"]["task"]["status"]["state"],
+            "TASK_STATE_COMPLETED",
+            first,
+        )
+
+        status, _ = http_json(self.port, "POST", "/pause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+
+        # A2A 0.3 message/send creating a new CLI session is blocked.
+        status, blocked_cli = self._a2a_post(
+            "/a2a/cli:echo/",
+            {
+                "jsonrpc": "2.0",
+                "id": "cli-1",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "kind": "message",
+                        "messageId": "msg-cli-1",
+                        "role": "user",
+                        "parts": [{"kind": "text", "text": "blocked"}],
+                    },
+                    "configuration": {"blocking": True},
+                },
+            },
+        )
+        self.assertEqual(status, 200, blocked_cli)
+        self.assertEqual(blocked_cli["error"]["code"], -32603, blocked_cli)
+        self.assertIn("dispatch paused", blocked_cli["error"]["message"])
+
+        # A2A 1.0 SendMessage with a brand-new context is blocked.
+        status, blocked_acp = self._a2a_post(
+            "/a2a/acp:ok/",
+            {
+                "jsonrpc": "2.0",
+                "id": "new-ctx-1",
+                "method": "SendMessage",
+                "params": {
+                    "message": {
+                        "messageId": "msg-new-ctx-1",
+                        "contextId": "ctx-paused-new",
+                        "role": "ROLE_USER",
+                        "parts": [{"text": "blocked"}],
+                    },
+                    "configuration": {"returnImmediately": False},
+                },
+            },
+        )
+        self.assertEqual(status, 200, blocked_acp)
+        self.assertEqual(blocked_acp["error"]["code"], -32603, blocked_acp)
+        self.assertIn("dispatch paused", blocked_acp["error"]["message"])
+
+        # Confirm neither blocked A2A request created a session.
+        status, sessions = http_json(self.port, "GET", "/sessions", key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+        session_rows = json.loads(sessions["stdout"])["sessions"]
+        self.assertEqual(len(session_rows), 1, session_rows)
+        self.assertEqual(session_rows[0]["target"], "acp:ok")
+
+        # Follow-up message on the existing continuable context still succeeds while paused.
+        status, continued = self._a2a_post(
+            "/a2a/acp:ok/",
+            {
+                "jsonrpc": "2.0",
+                "id": "cont-2",
+                "method": "SendMessage",
+                "params": {
+                    "message": {
+                        "messageId": "msg-cont-2",
+                        "contextId": "ctx-paused-continue",
+                        "role": "ROLE_USER",
+                        "parts": [{"text": "turn two"}],
+                    },
+                    "configuration": {"returnImmediately": False},
+                },
+            },
+        )
+        self.assertEqual(status, 200, continued)
+        self.assertNotIn("error", continued, continued)
+        self.assertTrue(continued["result"]["task"]["id"].endswith(".2"), continued)
+        self.assertEqual(
+            continued["result"]["task"]["status"]["state"],
+            "TASK_STATE_COMPLETED",
+            continued,
+        )
+
+        # Unpausing allows new A2A sessions again.
+        status, _ = http_json(self.port, "POST", "/unpause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+        status, ok_cli = self._a2a_post(
+            "/a2a/cli:echo/",
+            {
+                "jsonrpc": "2.0",
+                "id": "cli-2",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "kind": "message",
+                        "messageId": "msg-cli-2",
+                        "role": "user",
+                        "parts": [{"kind": "text", "text": "allowed"}],
+                    },
+                    "configuration": {"blocking": True},
+                },
+            },
+        )
+        self.assertEqual(status, 200, ok_cli)
+        self.assertNotIn("error", ok_cli, ok_cli)
+
+    def test_mcp_start_blocked_and_send_allowed_while_paused(self) -> None:
+        status, started = http_json(
+            self.port,
+            "POST",
+            "/start",
+            {"target": "acp:ok", "text": "turn one"},
+            key=self.mod.API_KEY,
+        )
+        self.assertEqual(status, 200, started)
+        sid = started["sid"]
+        status, waited = http_json(
+            self.port, "GET", f"/wait?sid={sid}&timeout=10", key=self.mod.API_KEY
+        )
+        self.assertEqual(status, 200, waited)
+        self.assertIs(waited["timed_out"], False, waited)
+
+        status, _ = http_json(self.port, "POST", "/pause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+
+        status, mcp_resp = self._mcp_tool(
+            "start", {"target": "cli:echo", "text": "blocked-mcp"}
+        )
+        self.assertEqual(status, 200, mcp_resp)
+        self.assertIs(mcp_resp["result"]["isError"], True, mcp_resp)
+        self.assertIn("dispatch paused", mcp_resp["result"]["content"][0]["text"])
+
+        status, sent = http_json(
+            self.port,
+            "POST",
+            "/send",
+            {"sid": sid, "text": "turn two while paused"},
+            key=self.mod.API_KEY,
+        )
+        self.assertEqual(status, 200, sent)
+        status, waited2 = http_json(
+            self.port, "GET", f"/wait?sid={sid}&timeout=10", key=self.mod.API_KEY
+        )
+        self.assertEqual(status, 200, waited2)
+        self.assertIs(waited2["timed_out"], False, waited2)
+
+        status, _ = http_json(self.port, "POST", "/unpause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
 
 
 if __name__ == "__main__":
