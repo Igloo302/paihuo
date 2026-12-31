@@ -530,28 +530,6 @@ class TokenTest(RemoteCase):
         # The target itself still has it.
         self.assertEqual(self.wait(self.start("a2a:far")), "waiting_for_input")
 
-    def test_grok_bot_does_not_get_the_tokens(self):
-        self.token(TOKEN)
-        self.token("plain", "PAIHUO_TEST_PLAIN")
-        self.agent(token_env="PAIHUO_TEST_TOKEN")
-        bridge = self.mod.grokbot_desktop
-        with mock.patch.object(bridge.subprocess, "Popen") as started:
-            bridge._start_app()
-        given = started.call_args[1]["env"]
-        mine = [name for name in given if name.startswith("PAIHUO_TEST_")]
-        self.assertEqual(mine, ["PAIHUO_TEST_PLAIN"])
-
-    def test_doubao_does_not_get_the_tokens(self):
-        self.token(TOKEN)
-        self.token("plain", "PAIHUO_TEST_PLAIN")
-        self.agent(token_env="PAIHUO_TEST_TOKEN")
-        bridge = self.mod.doubao_desktop
-        with mock.patch.object(bridge.subprocess, "Popen") as started:
-            bridge._start_app(profile_dir=os.path.join(self.dir, "doubao-profile"))
-        given = started.call_args[1]["env"]
-        mine = [name for name in given if name.startswith("PAIHUO_TEST_")]
-        self.assertEqual(mine, ["PAIHUO_TEST_PLAIN"])
-
     def test_a_broken_config_does_not_give_the_tokens_away(self):
         self.token(TOKEN)
         self.agent(token_env="PAIHUO_TEST_TOKEN")

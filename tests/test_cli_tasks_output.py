@@ -111,33 +111,32 @@ class ReasonTest(TasksCase):
 
 
 class WindowTest(TasksCase):
-    """grokbot:desktop, with a stand-in for its window."""
+    """gemini:web, with a stand-in for its page."""
 
     def setUp(self):
         super().setUp()
-        self.mod.grokbot_desktop.APP_PATH = self.dir  # Something that exists.
-        self.turn = {"status": "done", "bot": "B", "bot_id": "1", "text": "x", "result": "fine"}
-        self.mod.grokbot_desktop.run_turn = lambda *_args, **_options: self.turn
+        self.turn = {"status": "done", "text": "x", "result": "fine"}
+        self.mod.gemini_web.run_turn = lambda *_args, **_options: self.turn
 
     def test_a_conclusion_of_a_task_that_failed(self):
         """It has no FAIL in it, so the command has to say it."""
         self.turn.update(status="timeout", result="partial answer")
-        words = "[失败] grokbot:desktop：没有做完，上面是它最后的结论\n"
-        out, err = self.paihuo("run", "grokbot:desktop", "x", code=1)
+        words = "[失败] gemini:web：没有做完，上面是它最后的结论\n"
+        out, err = self.paihuo("run", "gemini:web", "x", code=1)
         self.assertEqual(out, "partial answer\n")
         self.assertIn(words, err)
         self.turn.update(result="FAIL no answer")
-        out, err = self.paihuo("run", "grokbot:desktop", "x", code=1)
+        out, err = self.paihuo("run", "gemini:web", "x", code=1)
         self.assertEqual(out, "FAIL no answer\n")
         self.assertNotIn("[失败]", err)
 
     def test_a_module_that_is_not_there_any_more(self):
         """paihuo runs, so nobody has to start it."""
-        [row] = self.json("run", "grokbot:desktop", "x")["sessions"]
-        self.mod.grokbot_desktop = None
+        [row] = self.json("run", "gemini:web", "x")["sessions"]
+        self.mod.gemini_web = None
         out, err = self.paihuo("send", row["sid"], "again", code=1)
         self.assertEqual(out, "")
-        self.assertIn("paihuo 没有照做：grokbot bridge unavailable", err)
+        self.assertIn("paihuo 没有照做：gemini bridge unavailable", err)
         self.assertIn("原因见 paihuo scan", err)
         self.assertNotIn("停止", err)
         said = self.json("send", row["sid"], "again", code=1)
@@ -145,19 +144,19 @@ class WindowTest(TasksCase):
         self.assertEqual(self.paihuo("wait", row["sid"])[0], "fine\n")
 
     def test_a_session_that_was_archived(self):
-        [row] = self.json("run", "grokbot:desktop", "x")["sessions"]
+        [row] = self.json("run", "gemini:web", "x")["sessions"]
         self.assertEqual(self.call("POST", "/archive", {"sid": row["sid"]})[0], 200)
         err = self.paihuo("send", row["sid"], "again", code=1)[1]
         self.assertIn("会话已经结束，不能接着说，要重新派", err)
 
     def test_why_a_target_is_missing_in_the_list(self):
-        self.mod.grokbot_desktop = None
-        self.mod.EXPERIMENTAL_LOAD_ERRORS["grokbot"] = "load failed: broken import"
+        self.mod.gemini_web = None
+        self.mod.EXPERIMENTAL_LOAD_ERRORS["gemini"] = "load failed: broken import"
         out, err = self.paihuo("targets")
-        self.assertNotIn("grokbot", out)
-        self.assertIn("[注意] grokbot：load failed: broken import\n", err)
+        self.assertNotIn("gemini", out)
+        self.assertIn("[注意] gemini：load failed: broken import\n", err)
         said = self.json("targets")
-        self.assertEqual(said["experimental"]["grokbot"], "load failed: broken import")
+        self.assertEqual(said["experimental"]["gemini"], "load failed: broken import")
 
 
 if __name__ == "__main__":

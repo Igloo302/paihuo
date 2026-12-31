@@ -280,6 +280,18 @@ copy_dist_files() {
     fi
   done
 
+  # 这两个目标现在是插件：旧版本装下的模块不再使用。登录信息的目录不动。
+  local moved=0
+  for f in grokbot_desktop.py doubao_desktop.py; do
+    if [ -f "$dst_dir/$f" ] && [ ! -f "$src_dir/$f" ]; then
+      rm -f "$dst_dir/$f"
+      moved=1
+    fi
+  done
+  if [ "$moved" -eq 1 ]; then
+    say "grokbot:desktop、doubao:desktop 现在是插件，不再随 paihuo 安装。要继续用，请看 https://github.com/Igloo302/paihuo/tree/main/experimental"
+  fi
+
   chmod +x "$dst_dir/paihuo.py" "$dst_dir/paihuo_cli.py"
   if [ -f "$dst_dir/install.sh" ]; then
     chmod +x "$dst_dir/install.sh"

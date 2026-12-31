@@ -15,7 +15,9 @@ export function listTargets({ targets, plugins, island, far }: Parts, caller: Ca
   return withNodes(far, caller, "targets", async (others) => {
     const listed = await plugins.prepare();
     const { status, body } = await island.list(TARGETS, async (rows) => {
-      return { targets: [...rows, ...(await targets.rows()), ...rowsOfPlugins(listed), ...(await others)] };
+      const own = [...(await targets.rows()), ...rowsOfPlugins(listed)];
+      const sorted = [...own.filter((row) => row["tier"] === "standard"), ...own.filter((row) => row["tier"] !== "standard")];
+      return { targets: [...rows, ...sorted, ...(await others)] };
     });
     return { status, body: listed.length === 0 || status !== 200 ? body : { ...body, plugins: statesOf(listed) } };
   });

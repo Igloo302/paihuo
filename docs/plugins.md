@@ -40,14 +40,15 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
   "multi_turn": true,
   "concurrent": 1,
   "env": ["ECHO_TOKEN"],
-  "files": true
+  "files": true,
+  "tier": "standard"
 }
 ```
 
 | 字段 | 必填 | 写什么 |
 | --- | --- | --- |
 | `api` | 是 | 数字 `1`，这份文档的版本。以后不兼容时会加一；对不上的插件不会加载 |
-| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`grokbot`、`gemini`、`doubao`、`island`、`paihuo` |
+| `name` | 是 | 1 到 32 个小写字母、数字或 `-`，以字母开头。装好后文件夹必须同名。不能用 `acp`、`cli`、`a2a`、`gemini`、`island`、`paihuo` |
 | `version` | 是 | 你的版本号，最多 40 个字符。会记在用这个插件的会话里 |
 | `about` | 否 | 一句话说明，给人看。只有 `--check-plugin` 会显示它 |
 | `cmd` | 是 | 要启动的程序。直接启动，不经过 shell |
@@ -58,6 +59,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 | `concurrent` | 否 | 这个插件最多同时有几个会话，从 1 起。多出来的 `/start` 返回 429。等着 `/send` 的空闲会话也算，能重新打开的除外：它会让出名额。不写就只受总数限制：ACP 和插件的会话加起来最多 4 个 |
 | `env` | 否 | 你需要的环境变量的名字，见下文「环境」 |
 | `files` | 否 | 写 `true` 时，你可以返回文件，见下文「返回文件」 |
+| `tier` | 否 | `standard`（默认）或 `experimental`。靠别人的界面工作、随时可能失效的，写 `experimental`：`/targets` 里会标出来、排在后面，用户还可以用环境变量 `PAIHUO_EXPERIMENTAL` 关掉它 |
 
 - `cmd` 和 `args` 里，含 `/`、以 `.` 或 `~` 开头，或以 `.py` `.js` `.mjs` `.cjs` `.sh` 结尾的值算路径，相对于插件的文件夹；`~` 是用户目录。以 `@` 开头的值不算路径，例如 `@scope/pkg`。`--config=./x.json` 含 `/`，会被当成一个路径，请拆成两个参数。网址也一样，所以请写在程序里。其他值原样传给程序，例如 `python3`、`-u`，只去掉前后的空格。
 - 可选字段写 `null` 等于没写。不认识的字段会被忽略。
@@ -78,7 +80,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 ```text
 → {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}, "clientInfo": {"name": "paihuo", "version": "0.1.0"}}}
 ← {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}
-→ {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "model": "big"}}}}
+→ {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "permission": "work", "model": "big"}}}}
 ← {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "echo-1"}}
 → {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "echo-1", "prompt": [{"type": "text", "text": "Hello"}]}}
 ← {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "echo-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "echo "}}}}
@@ -93,7 +95,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 一步一步看：
 
 1. `initialize`：回答 `protocolVersion` 是 `1`。
-2. `session/new`：`_meta.paihuo.target` 是用户选的目标。`model` 和 `effort` 只在你声明了 `accepts`、用户又给了的时候才有。`cwd` 是工作目录，进程也在那里启动：你声明了 `folder`、用户又选了目录时，就是那个目录，否则是 paihuo 的 `workspace/`。`mcpServers` 总是空的。回答一个 `sessionId`，内容随意，之后的消息都会带着它。
+2. `session/new`：`_meta.paihuo.target` 是用户选的目标，`permission` 是用户给这个插件的权限，见下文「权限」。`model` 和 `effort` 只在你声明了 `accepts`、用户又给了的时候才有。`cwd` 是工作目录，进程也在那里启动：你声明了 `folder`、用户又选了目录时，就是那个目录，否则是 paihuo 的 `workspace/`。`mcpServers` 总是空的。回答一个 `sessionId`，内容随意，之后的消息都会带着它。
 3. `session/prompt`：一轮任务。文字在 `prompt` 里，总是一段 `text`。
 4. `session/update`：把回答一段一段发出去，每段一条 `agent_message_chunk`。paihuo 把各段原样接起来，运行中 `/show` 就能看到，所以有一点发一点。换行要自己写；只有在工具调用（见下文）之后，下一段会自动另起一行。一轮只保留前 2 MB，后面的会丢失，包括 `RESULT:` 行。
 5. 最后回答 `session/prompt`，这一轮就结束了。之后再发的文字不会影响结论。
@@ -162,7 +164,7 @@ python3 paihuo.py --check-plugin ~/my-plugin --prompt "hello"
 
 ### 权限
 
-用户在 `plugins.json` 里决定 `permission`：`work` 或 `readonly`。插件不会被告知是哪一个，要通过请求来问。动手改东西（写文件、发消息、花钱）之前，发这样的请求，等到回答再继续：
+用户在 `plugins.json` 里决定 `permission`：`work` 或 `readonly`。动手改东西（写文件、发消息、花钱）之前，发这样的请求，等到回答再继续：
 
 ```json
 {"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": {"sessionId": "echo-1", "toolCall": {"toolCallId": "write-1", "title": "Write notes.txt"}, "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}}
@@ -175,6 +177,8 @@ paihuo 马上回答，不会去问用户。`work` 选 `allow_once` 或 `allow_al
 ```
 
 没有合适的选项，或这一轮正在取消时，回答是 `{"outcome": {"outcome": "cancelled"}}`，等于不允许。你发的其他请求（例如 `fs/read_text_file`）得到错误 `-32601`：paihuo 不提供，请自己读写文件。
+
+`session/new` 和 `session/resume` 的 `_meta.paihuo.permission` 也说是哪一个。没法一步一步请求时用它，例如你操作的应用会自己动手：`readonly` 时，它一开始做不该做的事就让它停下，并用错误说清楚怎样允许。以前的 paihuo 没有这个字段，那时当作 `readonly`。
 
 ### 环境
 
@@ -205,7 +209,7 @@ python3 paihuo.py --check-plugin <文件夹> --target <目标> --prompt "一句�
 不用启用，不用启动 paihuo，也不会留下记录。它检查清单，把问题一次列全，然后在临时文件夹里启动插件，做 `initialize` 和 `session/new`，打印收到的回答。带 `--prompt` 时再做一轮：打印文字、`RESULT:` 行、怎么结束的。返回的文件会列成 `ok    file: …`，不收的是 `FAIL`。最后告诉插件停下，看进程有没有退出。`--target` 只写目标名，例如 `plain`，不是 `echo:plain`；不写就用第一个目标。
 
 - `ok` 正常，`note` 供参考，`FAIL` 要改。有 `FAIL` 时退出码是 1，否则是 0。
-- 用的是 paihuo 自己的代码，超时和沉默的规则也一样。权限请求按 `readonly` 回答。
+- 用的是 paihuo 自己的代码，超时和沉默的规则也一样。`permission` 是 `readonly`，权限请求也这样回答。
 - `env` 里没设置的变量会列出名字；输出里出现已声明变量的值时，会换成 `[token]`；短于 4 个字符的值除外。
 - 检查不会试这些：得到允许之后的动作、`folder` / `model` / `effort`、第二轮、取消。请启用后用 `work` 试一遍，包括 `/send` 和 `/stop`。
 
@@ -215,12 +219,12 @@ python3 paihuo.py --check-plugin <文件夹> --target <目标> --prompt "一句�
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}}
-{"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "model": "big"}}, "sessionId": "echo-1"}}
+{"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "permission": "work", "model": "big"}}, "sessionId": "echo-1"}}
 ```
 
 - `"sessionCapabilities": {"resume": {}}` 对应 `session/resume`，`"loadSession": true` 对应 `session/load`。做一个就行；两个都报时，paihuo 用 `session/resume`，它回答 `-32601` 才换 `session/load`。
 - 按 ACP 的规定，`session/load` 要先把整段对话用 `session/update` 重发一遍再回答，`session/resume` 不发。paihuo 在发出下一条 `session/prompt` 之前，不记录你发的任何 `session/update`，这时的权限请求一律回答 `cancelled`。你回答之后，要等你 0.3 秒没有输出，它才发。
-- `sessionId` 是你在 `session/new` 里给的那个，所以每段对话要用不同的编号；示例里固定的 `echo-1` 不行。`cwd` 和 `_meta` 也和开始时一样，除非你的清单已经不再接受 `model` 或 `effort`。
+- `sessionId` 是你在 `session/new` 里给的那个，所以每段对话要用不同的编号；示例里固定的 `echo-1` 不行。`cwd` 和 `_meta` 也和开始时一样，除非你的清单已经不再接受 `model` 或 `effort`；`permission` 是用户现在给的。
 - 没有这段对话了，用 `-32002` 的错误回答，用户得到 410；`-32601` 和 `-32602` 也一样。其他错误是 502，你的话在 `stderr` 里，用户可以再试。打开要在 45 秒内完成。
 - 被中断的那一轮不会重来。下一条消息来的时候，对话要停在一个能接着说的地方。
 - 每次收到消息就存盘，不要等到退出时：进程可能被直接结束。
@@ -280,14 +284,15 @@ This one shows every field; the example uses only some of them:
   "multi_turn": true,
   "concurrent": 1,
   "env": ["ECHO_TOKEN"],
-  "files": true
+  "files": true,
+  "tier": "standard"
 }
 ```
 
 | Field | Required | What to write |
 | --- | --- | --- |
 | `api` | yes | The number `1`, the version of this page. It goes up when something incompatible changes; a plugin with another number is not loaded |
-| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `grokbot`, `gemini`, `doubao`, `island`, `paihuo` |
+| `name` | yes | 1 to 32 lower-case letters, digits or `-`, with a letter first. The installed folder must have the same name. Not allowed: `acp`, `cli`, `a2a`, `gemini`, `island`, `paihuo` |
 | `version` | yes | Your version, at most 40 characters. It is noted in every session with the plugin |
 | `about` | no | One line for people. Only `--check-plugin` shows it |
 | `cmd` | yes | The program to start. It is started directly, without a shell |
@@ -298,6 +303,7 @@ This one shows every field; the example uses only some of them:
 | `concurrent` | no | How many sessions of this plugin there may be at a time, from 1. One more `/start` is a 429. An idle session that waits for `/send` counts too, unless it can be opened again: then it gives way. Without it only the general limit holds: 4 sessions of ACP targets and plugins together |
 | `env` | no | The names of the environment variables you need, see "Environment" below |
 | `files` | no | With `true` you can hand back files, see "Handing back files" below |
+| `tier` | no | `standard` (the default) or `experimental`. Write `experimental` if you depend on somebody else's window or page and may break at any time: `/targets` says so and lists you later, and the user can switch you off with the environment variable `PAIHUO_EXPERIMENTAL` |
 
 - In `cmd` and `args`, a value that contains `/`, begins with `.` or `~`, or ends in `.py` `.js` `.mjs` `.cjs` `.sh` is a path, relative to the folder of the plugin. `~` is the home directory. A value that begins with `@`, such as `@scope/pkg`, is no path. `--config=./x.json` contains `/` and would be taken for one path, so write two arguments. The same goes for a URL, so keep it in your program. Anything else is passed on as it is, such as `python3` or `-u`, but without spaces around it.
 - An optional field that is `null` counts as left out. Unknown fields are ignored.
@@ -318,7 +324,7 @@ Here is a complete session with the example, for the task `{"target": "echo:plai
 ```text
 → {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}, "clientInfo": {"name": "paihuo", "version": "0.1.0"}}}
 ← {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}
-→ {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "model": "big"}}}}
+→ {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "permission": "work", "model": "big"}}}}
 ← {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "echo-1"}}
 → {"jsonrpc": "2.0", "id": 3, "method": "session/prompt", "params": {"sessionId": "echo-1", "prompt": [{"type": "text", "text": "Hello"}]}}
 ← {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "echo-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "echo "}}}}
@@ -333,7 +339,7 @@ Here is a complete session with the example, for the task `{"target": "echo:plai
 Step by step:
 
 1. `initialize`: answer that `protocolVersion` is `1`.
-2. `session/new`: `_meta.paihuo.target` is the target that the user chose. `model` and `effort` are there only if you list them in `accepts` and the task has them. `cwd` is the working directory, and the process is started in it: the directory that the user chose, if you accept `folder` and there is one, else the `workspace/` of paihuo. `mcpServers` is always empty. Answer with a `sessionId` of your choice; all later messages carry it.
+2. `session/new`: `_meta.paihuo.target` is the target that the user chose, and `permission` is what the user allows your plugin, see "Permissions" below. `model` and `effort` are there only if you list them in `accepts` and the task has them. `cwd` is the working directory, and the process is started in it: the directory that the user chose, if you accept `folder` and there is one, else the `workspace/` of paihuo. `mcpServers` is always empty. Answer with a `sessionId` of your choice; all later messages carry it.
 3. `session/prompt`: one turn. The task is in `prompt`, always as one piece of `text`.
 4. `session/update`: send the answer piece by piece, each in an `agent_message_chunk`. paihuo joins the pieces as they are, and `/show` has them while the turn runs, so send what you have. Write the line breaks yourself; only after a tool call (see below) does the next piece begin on a new line by itself. Only the first 2 MB of one turn are kept; the rest is lost, a `RESULT:` line included.
 5. Answer `session/prompt` at the end, and the turn is over. Text that comes later does not change its result.
@@ -402,7 +408,7 @@ The user finds the absolute paths of all files of the turn in `files` of `/show`
 
 ### Permissions
 
-The user decides about `permission` in `plugins.json`: `work` or `readonly`. The plugin is not told which. It has to ask. Before you change anything (write a file, send a message, spend money), send this request and wait for the answer:
+The user decides about `permission` in `plugins.json`: `work` or `readonly`. Before you change anything (write a file, send a message, spend money), send this request and wait for the answer:
 
 ```json
 {"jsonrpc": "2.0", "id": "ask-1", "method": "session/request_permission", "params": {"sessionId": "echo-1", "toolCall": {"toolCallId": "write-1", "title": "Write notes.txt"}, "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"}, {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}}
@@ -415,6 +421,8 @@ paihuo answers at once, without asking the user. With `work` it picks the option
 ```
 
 If there is no such option, or the turn is being cancelled, the answer is `{"outcome": {"outcome": "cancelled"}}`, which means no. Any other request of yours, such as `fs/read_text_file`, gets the error `-32601`: paihuo does not offer it, so read and write files yourself.
+
+`_meta.paihuo.permission` in `session/new` and `session/resume` says which of the two it is, too. Use it if you cannot ask before every step, for example because you drive an app that acts by itself: with `readonly`, stop the app as soon as it does what it should not, and say in the error how to allow it. An older paihuo does not send this field; then take it for `readonly`.
 
 ### Environment
 
@@ -445,7 +453,7 @@ python3 paihuo.py --check-plugin <folder> --target <target> --prompt "a sentence
 The plugin does not have to be enabled, paihuo does not have to run, and nothing is left behind. The command checks the manifest and lists all problems at once. Then it starts the plugin in a temporary folder, does `initialize` and `session/new` and prints the answers. With `--prompt` it also does one turn and prints the text, the `RESULT:` line and how the turn ended. Files that you hand back are listed as `ok    file: …`; one that is not taken is a `FAIL`. Finally it tells the plugin to stop and looks whether the process is gone. `--target` takes the bare name, such as `plain`, not `echo:plain`; without it, the first target is used.
 
 - `ok` is fine, `note` is for your information, `FAIL` has to be fixed. The exit code is 1 with a `FAIL`, else 0.
-- It runs the code of paihuo itself, with the same rules for time limits and silence. Requests for a permission are answered as for `readonly`.
+- It runs the code of paihuo itself, with the same rules for time limits and silence. `permission` is `readonly`, and requests for one are answered like that.
 - It names the variables in `env` that are not set. If the value of a declared variable shows up in the output, it is replaced with `[token]`, unless it is shorter than 4 characters.
 - It does not try what you do after a permission is given, `folder` / `model` / `effort`, a second turn, or cancelling. Enable the plugin with `work` and try them, `/send` and `/stop` included.
 
@@ -455,12 +463,12 @@ After a session has ended because of idle time, `/stop`, a timeout, a crash or a
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}}
-{"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "model": "big"}}, "sessionId": "echo-1"}}
+{"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": {"cwd": "/Users/me/paihuo/workspace", "mcpServers": [], "_meta": {"paihuo": {"target": "plain", "permission": "work", "model": "big"}}, "sessionId": "echo-1"}}
 ```
 
 - `"sessionCapabilities": {"resume": {}}` stands for `session/resume`, `"loadSession": true` for `session/load`. One of them is enough. If you name both, paihuo uses `session/resume`, and `session/load` only after the answer `-32601`.
 - ACP says that `session/load` first sends the whole conversation again in `session/update` messages and then answers; `session/resume` does not send it. Until paihuo sends the next `session/prompt`, it records no `session/update` from you, and it answers every permission request with `cancelled`. It sends the prompt only when you have written nothing for 0.3 seconds after your answer.
-- `sessionId` is the one that you gave in `session/new`, so every conversation needs an id of its own; the fixed `echo-1` of the example will not do. `cwd` and `_meta` are as at the start too, unless your manifest no longer accepts `model` or `effort`.
+- `sessionId` is the one that you gave in `session/new`, so every conversation needs an id of its own; the fixed `echo-1` of the example will not do. `cwd` and `_meta` are as at the start too, unless your manifest no longer accepts `model` or `effort`; `permission` is what the user allows now.
 - If you no longer have the conversation, answer with the error `-32002`; the user gets a 410, as with `-32601` and `-32602`. Any other error is a 502 with your words in `stderr`, and the user can try again. Opening has to be done within 45 seconds.
 - A turn that was cut off is not repeated. When the next message comes, the conversation has to be in a state in which it can go on.
 - Save each message when it comes, not when your program exits: the process may be ended at once.

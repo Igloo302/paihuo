@@ -27,8 +27,13 @@ BAD_FIELDS = (
     ("concurrent", (0, -1, 1.0, True, "1", [1]), "concurrent"),
     ("env", ("A", [5], [""], ["A B"], ["A=1"], ["1A"], {"A": "1"}), "env"),
     ("files", (1, 0, "true", "", [], {}), "files must be true or false"),
+    (
+        "tier",
+        ("beta", "", 1, True, [], {}, ["experimental"], "Experimental"),
+        "tier must be standard or experimental",
+    ),
 )
-RESERVED = ("acp", "cli", "a2a", "grokbot", "gemini", "doubao", "island", "paihuo")
+RESERVED = ("acp", "cli", "a2a", "gemini", "island", "paihuo")
 
 
 class ManifestTest(PluginCase):
@@ -52,6 +57,7 @@ class ManifestTest(PluginCase):
             concurrent=2,
             env=["ECHO_TOKEN", "_x1"],
             files=True,
+            tier="experimental",
         )
         self.assertEqual(self.states(), {"echo": "ok"})
         self.assertIn("echo:plain", self.ids())
@@ -65,7 +71,7 @@ class ManifestTest(PluginCase):
                     self.assertIn(word, self.reason())
 
     def test_optional_fields_may_be_left_out(self):
-        optional = ("about", "args", "accepts", "multi_turn", "concurrent", "env", "files")
+        optional = ("about", "args", "accepts", "multi_turn", "concurrent", "env", "files", "tier")
         for value in (MISSING, None):
             self.add(**dict.fromkeys(optional, value))
             self.assertEqual(self.states(), {"echo": "ok"})
@@ -73,6 +79,7 @@ class ManifestTest(PluginCase):
             self.assertEqual((plugin["args"], plugin["env"]), ([], []))
             self.assertIs(plugin["multi_turn"], True)
             self.assertIs(plugin["files"], False)
+            self.assertEqual(plugin["tier"], "standard")
 
     def test_another_api_is_refused_with_both_numbers(self):
         self.add(api=2)
@@ -83,6 +90,12 @@ class ManifestTest(PluginCase):
             self.add(name)
             self.assertIn("reserved", self.states()[name], name)
             self.assertNotIn(name + ":plain", self.ids())
+
+    def test_the_names_of_targets_that_have_moved_are_free(self):
+        for name in ("grokbot", "doubao"):
+            self.add(name)
+            self.assertEqual(self.states(), {name: "ok"})
+            self.assertIn(name + ":plain", self.ids())
 
     def test_a_plugin_cannot_take_the_place_of_another_kind(self):
         self.add("acp", targets=["ok"])

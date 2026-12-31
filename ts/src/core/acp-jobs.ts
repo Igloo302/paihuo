@@ -87,10 +87,13 @@ async function targetOf({ targets, plugins }: JobParts, kind: string, name: stri
   return plugin.targets.includes(name) ? targetOfPlugin(plugin, name, options) : undefined;
 }
 
-/** `options` is what a task has asked for. The plugin is told what it accepts. */
+/** `options` is what a task has asked for. The plugin is told what it accepts and its permission. */
 export function targetOfPlugin(plugin: Plugin, name: string, options: Options): PluginTarget {
   const accepted = TOLD.filter((option) => plugin.accepts.includes(option) && isTruthy(options[option]));
-  return { ...plugin, told: { target: name, ...Object.fromEntries(accepted.map((option) => [option, options[option]])) } };
+  return {
+    ...plugin,
+    told: { target: name, permission: plugin.permission, ...Object.fromEntries(accepted.map((option) => [option, options[option]])) },
+  };
 }
 
 /** The fields of a task that this target does not use. */
@@ -102,7 +105,7 @@ export function unusedBy(target: SessionTarget): readonly Option[] {
 export function entryFor(target: SessionTarget): Fields {
   const { permission } = target;
   if (!isOfPlugin(target)) return { permission };
-  const { target: _, ...options } = target.told;
+  const { target: _, permission: __, ...options } = target.told;
   return { permission, ...options, plugin: labelOf(target), ...(target.isOnce ? { multi_turn: false } : {}) };
 }
 

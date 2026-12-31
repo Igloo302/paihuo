@@ -1,0 +1,21 @@
+{
+  "api": 1,
+  "name": "doubao",
+  "version": "1.0.0",
+  "about": "Experimental and not maintained: gives a task to the Doubao Work desktop app",
+  "cmd": "python3",
+  "args": [
+    "plugin.py"
+  ],
+  "targets": [
+    "desktop"
+  ],
+  "multi_turn": false,
+  "concurrent": 1,
+  "env": [
+    "DOUBAO_APP",
+    "DOUBAO_CDP_PORT",
+    "DOUBAO_PROFILE"
+  ],
+  "tier": "experimental"
+}

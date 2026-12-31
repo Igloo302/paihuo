@@ -1,7 +1,8 @@
-"""A DevTools port for the tests. It plays Grok Bot, or a Chrome with Gemini in it.
+"""A DevTools port for the tests. It plays Grok Bot, Doubao Work or a Chrome with Gemini.
 
-No script is run here. The stub knows each script of the two bridges by a piece
-of its text and answers as the page would; an unknown script is an error.
+No script is run here. The stub knows each script of gemini_web.py and of the
+plugins in experimental/ by a piece of its text and answers as the page would; an
+unknown script is an error.
 """
 
 import base64
@@ -26,6 +27,26 @@ class PageError(Exception):
     """The script throws."""
 
 
+class FakeSocket(object):
+    """The end of a connection on which nothing ever comes."""
+
+    def __init__(self):
+        self.sent = bytearray()
+        self.closed = False
+
+    def settimeout(self, _timeout):
+        pass
+
+    def sendall(self, data):
+        self.sent.extend(data)
+
+    def recv(self, _size):
+        return b""
+
+    def close(self):
+        self.closed = True
+
+
 class StubDevTools(object):
     """The browser. Set the times and faults of its pages before they are used."""
 
@@ -42,8 +63,11 @@ class StubDevTools(object):
         self.answer_sec = 0  # None: it answers until it is stopped
         self.busy_after_sec = 0  # until an answer shows that it can be stopped
         self.reply = "answer %d\nRESULT: ok %d"
+        self.half = "half of it"  # what an answer shows until it is complete
+        self.stops = True  # False: there is no way to stop an answer
         self.sends = True  # False: a prompt gets lost
         self.types = True  # False: the editor takes no text
+        self.asks = False  # True: Grok Bot waits for an answer of the user
         # One for each of the next polls, and for each prompt that Grok Bot has
         # just sent: an exception or None.
         self.faults = []
@@ -62,10 +86,12 @@ class StubDevTools(object):
         self.next_stream = 0
         self.doubao_signed_in = True
         self.doubao_cloud_ok = True
-        self.doubao_acts = []
+        # Blocks of Doubao Work before its answer. Every poll sees one more of them.
+        self.doubao_work = []
         self.doubao_runtime = "cloud"
         self.doubao_mode = "云端运行"
         self.doubao_quota_spent = ""
+        self.doubao_end = {}  # how it ends, if not with "succeed"
         self.count = 0
         self.lock = threading.RLock()
         stub = self
@@ -77,7 +103,8 @@ class StubDevTools(object):
             def do_GET(self):
                 if self.headers.get("Upgrade"):
                     if stub.frozen:
-                        time.sleep(60)
+                        stub.log.append(("HANGS", "", ""))
+                        stub.hang()
                     stub.talk(self)
                 elif not stub.http:
                     self.send_error(404)
@@ -111,6 +138,12 @@ class StubDevTools(object):
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+    def hang(self):
+        """Hold a new connection until the pages are no longer frozen."""
+        end = time.monotonic() + 60
+        while self.frozen and time.monotonic() < end:
+            time.sleep(0.05)
 
     # What a test asks or does.
 
@@ -330,6 +363,7 @@ class Page(object):
         self.id = name
         self.ready_at = time.monotonic() + stub.load_sec
         self.began = None  # when the running answer began
+        self.halves = 0  # how often it was seen before it was complete
 
     def ready(self, after=0):
         return time.monotonic() >= self.ready_at + after
@@ -351,13 +385,17 @@ class Page(object):
                 return False
             return ran >= self.stub.busy_after_sec
 
+    def half(self):
+        self.halves += 1
+        return self.stub.half
+
     def end(self, text):
         self.began = None
         self.answers().append(text)
 
     def stop(self, where):
         with self.stub.lock:
-            if not self.busy():
+            if not self.stub.stops or not self.busy():
                 return False
             self.stub.log.append(("STOP", where, ""))
             self.end("cut off")
@@ -558,7 +596,7 @@ class GeminiTab(Page):
             if self.polls > number * self.stub.history_polls
         ]
         if busy:
-            shown.append("half of it")
+            shown.append(self.half())
         responses = []
         for idx, text in enumerate(shown):
             is_last = idx == len(shown) - 1
@@ -644,11 +682,14 @@ class GrokBot(Page):
         entries = self.entries[bot]
         found = key in entries
         replies = entries[entries.index(key) + 1 :] if found else []
+        replies = [{"key": t, "streaming": False, "text": t} for t in replies]
+        if busy and found:
+            replies.append({"key": "half", "streaming": True, "text": self.half()})
         return {
             "busy": busy,
-            "needsInput": False,
+            "needsInput": self.stub.asks,
             "found": found,
-            "replies": [{"key": t, "streaming": False, "text": t} for t in replies],
+            "replies": replies,
         }
 
 
@@ -661,6 +702,22 @@ class DoubaoPage(Page):
         self.sends = 0
         self.draft = ""
         self.stored = []
+        self.polls = 0  # since the last task was sent
+
+    def busy(self):
+        """Its answer does not begin while there is work to show."""
+        work = self.stub.doubao_work
+        if self.began is not None and work and self.polls <= len(work):
+            return True
+        return super().busy()
+
+    def blocks(self, busy):
+        """The content of its message, as the app keeps it."""
+        work = self.stub.doubao_work
+        if busy and work:
+            return work[: self.polls]
+        text = self.half() if busy else self.stub.doubao_quota_spent or self.stored[-1]
+        return work + [{"id": "answer", "type": 10000, "text": text}]
 
     def row(self):
         return {"type": "page", "url": self.url}
@@ -702,34 +759,28 @@ class DoubaoPage(Page):
             if self.stub.sends and self.draft:
                 prompt, self.draft = self.draft, ""
                 self.sends += 1
+                self.polls = 0
                 self.begin("doubao", prompt)
             return True
-        if "const ACTS = " in script:
+        if "content_blocks_v2 ||" in script:
             self.stub.fault()
+            self.polls += 1
             busy = self.busy()
-            if self.stub.doubao_quota_spent and not busy and self.stored:
-                text = self.stub.doubao_quota_spent
-            elif busy:
-                text = "half of it"
-            elif self.stored:
-                text = self.stored[-1]
-            else:
-                text = ""
+            blocks = self.blocks(busy) if busy or self.stored else []
             finished = bool(not busy and self.stored)
-            return {
+            snap = {
                 "sends": self.sends,
-                "reply": bool(text),
-                "acts": list(self.stub.doubao_acts),
+                "reply": bool(blocks),
                 "mode": self.stub.doubao_mode,
                 "runtime": self.stub.doubao_runtime,
-                "text": text,
-                "reasoning": "",
+                "blocks": blocks,
                 "finished": finished,
                 "status": "",
                 "reason": "succeed" if self.stored else "",
                 "error": "",
                 "url": self.url,
             }
+            return dict(snap, **self.stub.doubao_end) if finished else snap
         if "chat_input_local_break_button" in script:
             return self.stop(self.id)
         raise PageError("unknown script: " + script)
