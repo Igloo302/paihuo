@@ -34,6 +34,7 @@ export interface Prompt {
   readonly text: string;
   /** Seconds for all of it. */
   readonly timeout: number;
+  readonly told?: Fields;
 }
 
 export interface Asked {
@@ -43,9 +44,10 @@ export interface Asked {
   readonly result: Promise<JsonValue>;
 }
 
-export function askForTurn(agent: AcpAgent, clock: Clock, said: SaidText, { conversation, text, timeout }: Prompt): Asked {
+export function askForTurn(agent: AcpAgent, clock: Clock, said: SaidText, { conversation, text, timeout, told = {} }: Prompt): Asked {
   const { passed, callOff } = limitsOf(agent, clock, said, timeout);
-  const params = { sessionId: conversation, prompt: [{ type: "text", text }] };
+  const meta = Object.keys(told).length > 0 ? { _meta: { paihuo: told } } : {};
+  const params = { sessionId: conversation, prompt: [{ type: "text", text }], ...meta };
   const { sent, answer } = agent.ask("session/prompt", params, Math.min(WRITE_MS, timeout * 1000), () => said.hold());
   // As long as it has not read the prompt, that is what is wrong.
   const result = sent.then(() => Promise.race([answer, passed])).finally(callOff);

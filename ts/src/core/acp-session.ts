@@ -14,7 +14,7 @@ import type { JsonObject, JsonValue } from "../os/json.ts";
 import { firstCharacters } from "../os/text.ts";
 import type { AcpAgent } from "./acp-agent.ts";
 import { isOnce } from "./acp-jobs.ts";
-import type { Job } from "./acp-jobs.ts";
+import type { Job, SessionTarget } from "./acp-jobs.ts";
 import { START_MS, filesFor, openAgain, openNew, placeFor, startAgent } from "./acp-opening.ts";
 import type { OpeningParts } from "./acp-opening.ts";
 import { SaidText, listenAnew } from "./acp-said.ts";
@@ -61,6 +61,7 @@ export class AcpSession {
   #said: SaidText | null = null;
   /** The answer that ends the turn. */
   #answer: Promise<JsonValue> | null = null;
+  #told: Fields = {};
   #stage: Stage = "opening";
   #isClosed = false;
   /** What the turn has come to because somebody has stopped it. That counts more than all else. */
@@ -76,20 +77,10 @@ export class AcpSession {
     this.gone = this.#left.promise;
   }
 
-  /** Whether it takes no turn any more. */
-  get isClosed(): boolean {
-    return this.#isClosed;
-  }
-
-  /** Whether it can be opened again after its end. */
-  get comesBack(): boolean {
-    return this.#ways.length > 0;
-  }
-
-  /** When its agent has said something the last time, by the clock. */
-  get heardAt(): number {
-    return this.#agent?.heardAt ?? 0;
-  }
+  get target(): SessionTarget | null { return this.#job?.target ?? null; }
+  get isClosed(): boolean { return this.#isClosed; }
+  get comesBack(): boolean { return this.#ways.length > 0; }
+  get heardAt(): number { return this.#agent?.heardAt ?? 0; }
 
   /** For the entry: the Python version tells by it whether a change comes from an earlier process. */
   get count(): Fields {
@@ -180,9 +171,9 @@ export class AcpSession {
   }
 
   /** Runs a turn that is recorded already. Its first one goes on with what the agent has said so far. */
-  run(text: string, isFirst = false): void {
+  run(text: string, isFirst = false, told: Fields = {}): void {
+    this.#told = told;
     const old = isFirst ? this.#said : null;
-    // The old output is gone before anybody hears of the new turn.
     const { said, fault } = old === null ? listenAnew(this.#parts.logs.output(this.sid), filesFor(this.#parts, this.sid, this.#job)) : { said: old, fault: null };
     void this.#turn(text, said, fault);
   }
@@ -227,7 +218,7 @@ export class AcpSession {
     const [agent, job] = [this.#agent, this.#job];
     if (agent === null || job === null || this.#isClosed) throw new Error("session was stopped before its turn");
     this.#said = said;
-    const prompt = { conversation: this.#conversation, text, timeout: job.target.timeout };
+    const prompt = { conversation: this.#conversation, text, timeout: job.target.timeout, told: this.#told };
     const { answer, result } = askForTurn(agent, this.#parts.clock, said, prompt);
     this.#answer = answer;
     return result;
@@ -263,8 +254,11 @@ export class AcpSession {
 
   /** Ends an idle session: it is over, and its last turn stays as it was. Twice is like once. */
   retire(why: "stop" | "expire"): Promise<void> {
+    const [first, idle] = [this.#retiring === null, this.#stage === "idle"];
     this.#isClosed = true;
-    return (this.#retiring ??= this.#retire(why).catch((error: unknown) => this.#parts.say(traceOf(error))).finally(() => this.#leave()));
+    const done = (this.#retiring ??= this.#retire(why).catch((error: unknown) => this.#parts.say(traceOf(error))).finally(() => this.#leave()));
+    if (first && idle) this.#parts.places.offer(this, { comesBack: this.comesBack, end: () => done });
+    return done;
   }
 
   async #retire(why: "stop" | "expire"): Promise<void> {

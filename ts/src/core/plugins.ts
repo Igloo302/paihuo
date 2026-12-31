@@ -162,7 +162,9 @@ export function refusalFor({ problem }: BadPlugin): Answer {
 }
 
 export function rowsOfPlugins(plugins: readonly Listed[]): Row[] {
-  return plugins.filter(isUsable).flatMap(({ name, targets, tier }) => targets.map((target) => rowFor(name, tier)({ name: target })));
+  return plugins.filter(isUsable).flatMap(({ name, targets, tier, choices }) =>
+    targets.map((target) => ({ ...rowFor(name, tier)({ name: target }), ...choices })),
+  );
 }
 
 /** By their names "ok", or what is wrong with them. */

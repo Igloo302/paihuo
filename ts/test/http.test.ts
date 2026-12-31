@@ -12,7 +12,7 @@ import type { Asked } from "./route-help.ts";
 test("without the key there is /health, and nothing else", async (t) => {
   const ask = await served(t);
   const { status, text } = await ask("GET", "/health", { key: null });
-  const none = { gemini: 0, plugins: 0, nodes: 0 };
+  const none = { plugins: 0, nodes: 0 };
   const targets = { island: null, acp: 1, cli: 3, a2a: 0, ...none };
   assert.equal(status, 200);
   assert.equal(text, writeJson({ status: "ok", version: httpVectors.version, targets, island: "missing", paused: false }));

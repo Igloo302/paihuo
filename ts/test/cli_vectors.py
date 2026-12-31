@@ -203,7 +203,7 @@ def start_vector(mod, text):
 def send_vector(mod, text):
     asked = []
 
-    def send(sid, words):
+    def send(sid, words, _options=None):
         asked.append([sid, words])
         return 200, {}
 

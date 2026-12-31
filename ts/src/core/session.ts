@@ -20,7 +20,7 @@ const SHORT_SID = 6;
 // An entry may look like two of them. Then the first one counts.
 const KINDS = ["cli", "a2a", "grokbot", "gemini", "doubao", "acp"] as const;
 /** Targets that were a part of paihuo and are plugins now. Old sessions count by kind only. */
-export const MOVED = ["grokbot", "doubao"] as const;
+export const MOVED = ["grokbot", "gemini", "doubao"] as const;
 export const NOT_FOUND = "sid not found";
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 
@@ -70,7 +70,7 @@ export interface Found {
 /** The session of the first kind of which only one fits. */
 export function sessionOf(store: Store, asked: string): Found | null {
   // Here paihuo.py asks for ACP first, and for sessions of moved targets last.
-  for (const kind of ["acp", "cli", "a2a", "gemini", ...MOVED] as const) {
+  for (const kind of ["acp", "cli", "a2a", ...MOVED] as const) {
     const sid = onlyOne(store, asked, (entry) => isKind(entry, kind));
     if (sid !== null) return { kind, sid };
   }

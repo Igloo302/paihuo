@@ -67,9 +67,9 @@ export const MCP_TOOLS: readonly Tool[] = [
     "targets",
     READS,
     "List available paihuo execution targets grouped by stability tier (each row has tier: 'standard' for Vibe " +
-      "Island, ACP, CLI, A2A, and most plugins; 'experimental' for gemini:web and for plugins that drive a desktop " +
-      "app or web page and may break at any time), with supported models and reasoning efforts. A fault of " +
-      "gemini:web is reported inline under 'experimental', the state of each plugin under 'plugins'.",
+      "Island, ACP, CLI, A2A, and most plugins; 'experimental' for plugins that drive a desktop " +
+      "app or web page and may break at any time), with supported models and reasoning efforts. " +
+      "The state of each plugin is under 'plugins'.",
   ),
   tool(
     "start",
@@ -82,7 +82,7 @@ export const MCP_TOOLS: readonly Tool[] = [
       "too: stop those that you started and no longer need.",
     {
       target: text(
-        "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., gemini:web, <plugin>:...). " +
+        "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., <plugin>:...). " +
           "<node>/<target> runs on another machine. Mutually exclusive with tasks.",
       ),
       text: text("Task prompt or instruction (in batch mode, used as default text for tasks that omit text)."),
@@ -172,8 +172,8 @@ export const MCP_TOOLS: readonly Tool[] = [
       sid: text("Session id."),
       text: text("The message or the answer."),
       steer: flag("Vibe Island sessions only: passed on to Island as --steer."),
-      model: text("Optional model override for targets that support switching on send (e.g. gemini:web)."),
-      effort: text("Optional thinking level override for targets that support switching on send (e.g. gemini:web)."),
+      model: text("Model from this turn on. Only some plugins take it; if the target of another local session does not, 'ignored' says so."),
+      effort: text("Thinking level from this turn on, see model."),
     },
     ["sid", "text"],
   ),
