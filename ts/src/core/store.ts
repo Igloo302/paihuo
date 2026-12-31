@@ -170,6 +170,29 @@ export class Store {
     }
   }
 
+  /** Removes fields from a session and waits for the disk. Undoes if saving fails. */
+  async recordWithout(sid: string, why: ChangeWhy, names: readonly string[]): Promise<Entry | undefined> {
+    const before = this.get(sid);
+    if (before === undefined) return undefined;
+    const kept = names.filter((name) => before.has(name));
+    if (kept.length === 0) return before;
+    const own = this.#writer.changes;
+    const setBy = new Map<string, number>();
+    this.#setBy.set(sid, setBy);
+    try {
+      const after = withoutFields(before, kept);
+      for (const name of kept) setBy.set(name, own);
+      this.#sessions.set(sid, after);
+      this.#changed([{ sid, why, before, after }]);
+      await this.#writer.saved(() => {
+        this.#undo(sid, before, kept.filter((name) => setBy.get(name) === own));
+      });
+      return after;
+    } finally {
+      this.#setBy.delete(sid);
+    }
+  }
+
   /** Forgets sessions, and the runs that this leaves empty. */
   remove(sids: ReadonlySet<string>): void {
     this.#remove(sids, "remove");

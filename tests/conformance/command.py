@@ -2,7 +2,7 @@
 
     python3 tests/conformance http://127.0.0.1:8977 --key-file api-key.txt
 
-Without --target it starts no task. A target named with --target gets up to six
+Without --target it starts no task. A target named with --target gets up to seven
 short messages, more only if the server breaks a rule, in sessions that are archived
 at the end; with --queue it gets five more at the same time. Name one that can do no
 harm, such as acp:mock with examples/mock_acp.py.
@@ -120,7 +120,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Check a running paihuo against SPEC.md.")
     parser.add_argument("url", help="such as http://127.0.0.1:8977")
     parser.add_argument("--key-file", required=True, help="the file that holds the API key")
-    parser.add_argument("--target", help="a target that may get six short messages")
+    parser.add_argument("--target", help="a target that may get seven short messages")
     parser.add_argument("--queue", action="store_true", help="send it five more at the same time")
     parser.add_argument("--wait", type=int, default=300, help="seconds for one turn (300)")
     parser.add_argument("--json", action="store_true", help="print one line of JSON")

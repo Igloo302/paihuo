@@ -32,6 +32,7 @@ const POSTS: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["/send", (core, caller, fields) => core.send(caller, sendQuestion(fields))],
   ["/stop", (core, caller, fields) => core.stop(caller, sidIn(fields))],
   ["/archive", (core, caller, fields) => core.archive(caller, sidIn(fields))],
+  ["/open", (core, caller, fields) => core.open(caller, sidIn(fields))],
   ["/resume", (core, caller, fields) => core.resume(caller, "resume", sidIn(fields))],
   ["/restart", (core, caller, fields) => core.resume(caller, "restart", sidIn(fields))],
 ]);

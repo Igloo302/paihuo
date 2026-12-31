@@ -362,7 +362,22 @@ def archive(v):
     page, more = v.get("/show", sid=sid), v.post("/send", sid=sid, text=TEXT)
     rows = [("/archive", answer, answer.status == 200), ("/show", page, page.inner() != {})]
     rows.append(("/sessions", "still lists it", sid not in listed))
-    return every(rows + [("/send", more, more.refuses(400, 410))])
+    came = every(rows + [("/send", more, more.refuses(400, 410))])
+    v.found["archive"] = answer
+    return came
+
+
+@check("6", "open", "400 if it is no cli: session, 400 or 410 for an archived one", True)
+def open_refused(v):
+    """Not before /archive: if the target has `open`, an app would come up."""
+    sid, right = sid_of(v), (400,)
+    if v.kind == "cli":
+        v.earlier("archive")
+        right += (410,)
+    if v.node:  # It may be too old to know the route.
+        right += (404,)
+    answer = v.post("/open", sid=sid)
+    return must(answer.refuses(*right), answer)
 
 
 @check("2", "start-tool", "start works as a tool too", True)
@@ -430,20 +445,26 @@ def a2a_card(v):
     return every(rows)
 
 
+def a2a_sent(v, message):
+    """The answer to a message. Its session is archived at the end."""
+    try:
+        answer = a2a(v, "SendMessage", limit=v.limit + 10, message=message)
+    except TimeoutError as exc:
+        raise Skip(str(exc)) from None
+    if answer.field("error", "code") == -32603:
+        raise Skip("the target takes no task now: %s" % answer)
+    v.keep(answer.field("result", "task", "metadata", "paihuo", "sid"))
+    return answer
+
+
 @check(
     "6", "a2a-task", "SendMessage gives a task that is over, GetTask and ListTasks know it", True
 )
 def a2a_task(v):
     a2a_path(v)
     v.earlier("wait")  # Else this may take for ever: it is over when the task is.
-    try:
-        answer = a2a(v, "SendMessage", limit=v.limit + 10, message=MESSAGE)
-    except TimeoutError as exc:
-        raise Skip(str(exc)) from None
-    if answer.field("error", "code") == -32603:
-        raise Skip("the target takes no task now: %s" % answer)
+    answer = a2a_sent(v, MESSAGE)
     task = answer.field("result", "task") or {}
-    v.keep(answer.field("result", "task", "metadata", "paihuo", "sid"))
     state = str(answer.field("result", "task", "status", "state"))
     must(is_text(task.get("id")) and state.startswith("TASK_STATE_"), answer)
     known, listed = a2a(v, "GetTask", id=task["id"]), a2a(v, "ListTasks")
@@ -451,17 +472,32 @@ def a2a_task(v):
     rows = [("SendMessage", answer, state.split("_")[-1] in ("COMPLETED", "FAILED", "CANCELED"))]
     rows.append(("GetTask", known, known.field("result", "id") == task["id"]))
     came = every(rows + [("ListTasks", listed, task["id"] in ids)])
-    v.found["a2a-task"] = task["id"]
+    v.found["a2a-task"] = task
     return came
 
 
 @check("6", "a2a-old", "tasks/get gives the same task in the form of 0.3", True)
 def a2a_old(v):
     a2a_path(v)
-    answer = a2a(v, "tasks/get", "0.3", id=v.earlier("a2a-task"))
+    task = v.earlier("a2a-task")
+    answer = a2a(v, "tasks/get", "0.3", id=task["id"])
     state = answer.field("result", "status", "state")
-    right = answer.field("result", "id") == v.earlier("a2a-task")
+    right = answer.field("result", "id") == task["id"]
     return must(right and state in ("completed", "failed", "canceled"), answer)
+
+
+@check("6", "a2a-context", "a new session and a note for the contextId of an archived one", True)
+def a2a_context(v):
+    a2a_path(v)
+    task = v.earlier("a2a-task")
+    context, sid = task["contextId"], task["metadata"]["paihuo"]["sid"]
+    ended = v.post("/archive", sid=sid)
+    must(ended.status == 200, ended)
+    answer = a2a_sent(v, dict(MESSAGE, messageId="conformance-2", contextId=context))
+    said = answer.field("result", "task", "metadata", "paihuo") or {}
+    right = answer.field("result", "task", "contextId") == context
+    right = right and is_text(said.get("sid")) and said["sid"] != sid
+    return must(right and is_text(said.get("note")), answer)
 
 
 @check("6", "a2a-errors", "JSON-RPC errors with HTTP 200; 413 for a body that is too large", True)

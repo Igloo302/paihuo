@@ -258,7 +258,7 @@ class RequestTest(StubCase):
         status, payload = self.mac.call("POST", "/send", body)
         self.assertEqual((status, payload.get("sid")), (200, "box/cli-1"), payload)
         self.assertEqual(stub.seen[-1].body, dict(body, sid="cli-1"))
-        for path in ("/stop", "/archive", "/resume", "/restart"):
+        for path in ("/stop", "/archive", "/open", "/resume", "/restart"):
             status, payload = self.mac.call("POST", path, {"sid": "box/cli-1"})
             self.assertEqual((status, payload.get("exit_code")), (200, 0), payload)
             seen = stub.seen[-1]

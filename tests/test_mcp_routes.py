@@ -75,7 +75,7 @@ def content(name, status, payload):
 
 class RouteTest(McpCalls, ServerCase):
     def native(self, name, query, arguments):
-        if name in ("archive", "resume", "restart"):
+        if name in ("archive", "open", "resume", "restart"):
             return self.call("POST", "/" + name, arguments)
         return self.call("GET", "/" + name + query)
 
@@ -107,7 +107,7 @@ class RouteTest(McpCalls, ServerCase):
 
     def test_a_tool_says_what_its_route_says(self):
         self.wait(self.start("cli:fail"))
-        posts = ("archive", "resume", "restart")
+        posts = ("archive", "open", "resume", "restart")
         asks = ASKS + tuple((name, "", body) for name in posts for body in SIDS)
         for script in (MISSING, ARGS, FAILING):
             self.same(script, asks)

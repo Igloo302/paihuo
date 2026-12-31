@@ -5,14 +5,15 @@
  * a crash at any moment leaves a session that knows what has happened.
  */
 
-import { utcStamp } from "../os/clock.ts";
+import { utcStamp, within } from "../os/clock.ts";
 import { traceOf } from "../os/errors.ts";
 import { isTruthy, pythonStr, writeJson } from "../os/json.ts";
 import { isLocked } from "../os/lock.ts";
 import type { Queue } from "../os/queue.ts";
 import { firstCharacters } from "../os/text.ts";
-import { refusal } from "./answer.ts";
+import { STOPPING, refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
+import { OPENED, OPEN_SEC, STOP_OPEN_SEC, openInQueue } from "./cli-open.ts";
 import { runCommand } from "./cli-run.ts";
 import type { Command, RunParts } from "./cli-run.ts";
 import { PREVIEW_MAX, argumentsOf, sessionIdIn } from "./cli-words.ts";
@@ -27,6 +28,7 @@ import type { Turn, Turns } from "./turns.ts";
 
 export const STAYS = "the conversation stays: send continues it";
 export const RUNS_ON = "the command still runs since before paihuo restarted; it cannot be stopped here";
+export { OPENED, OPEN_SEC };
 export const DONE = { exit_code: 0, stdout: "", stderr: "" };
 
 export interface CliParts extends RunParts {
@@ -54,6 +56,10 @@ interface Ready {
 
 export class Cli {
   readonly #parts: CliParts;
+  /** Sessions whose `open` command is running. */
+  readonly #opening = new Set<string>();
+  readonly #stopping = new AbortController();
+  #openingIdle: (() => void) | null = null;
 
   constructor(parts: CliParts) {
     this.#parts = parts;
@@ -106,6 +112,7 @@ export class Cli {
     const { store, turns, queue } = this.#parts;
     const target = await this.#targetOf(store.get(sid));
     if (target === undefined || target.conversation === null) return refusal(400, "cli session cannot send");
+    if (this.#opening.has(sid)) return refusal(409, "cli turn in progress");
     const { turn, refusal: full } = await turns.take(sid);
     if (turn === null) return full;
     const next = await this.#recorded(turn, () => queue.run(sid, () => this.#begin(sid, target, text)));
@@ -115,6 +122,36 @@ export class Cli {
     }
     void this.#run(turn, next);
     return { status: 200, body: { ...DONE, sid } };
+  }
+
+  /** Shows the conversation in the app of the agent. From then on send is refused. */
+  async open(sid: string): Promise<Answer> {
+    const { store, turns, queue } = this.#parts;
+    const target = await this.#targetOf(store.get(sid));
+    if (target === undefined || target.conversation === null || target.conversation.open.length === 0) {
+      return refusal(400, "cli target has no open");
+    }
+    if (turns.get(sid) !== undefined || this.#opening.has(sid)) return refusal(409, "cli turn in progress");
+    if (turns.isClosed || this.#stopping.signal.aborted) return STOPPING;
+    this.#opening.add(sid);
+    try {
+      return await queue.run(sid, () =>
+        openInQueue(this.#parts, sid, target, (entry) => this.#conversationOf(sid, entry, target), this.#stopping.signal),
+      );
+    } finally {
+      this.#opening.delete(sid);
+      if (this.#opening.size === 0) this.#openingIdle?.();
+    }
+  }
+
+  /** Signals in-flight `open` commands to end soon and waits for them to finish updating the store. */
+  async stopOpening(): Promise<void> {
+    this.#stopping.abort();
+    if (this.#opening.size === 0) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#openingIdle = resolve;
+    await within(this.#parts.clock, (STOP_OPEN_SEC + 5) * 1000, promise);
+    if (this.#openingIdle === resolve) this.#openingIdle = null;
   }
 
   /** Ends the turn, if one runs. The conversation stays. */
@@ -128,7 +165,10 @@ export class Cli {
     const entry = store.get(sid);
     if (!hasEnded && (await this.runsOn(sid, entry))) return refusal(409, RUNS_ON);
     const target = await this.#targetOf(entry);
-    const goesOn = target !== undefined && (await this.#conversationOf(sid, entry, target)) !== null;
+    const goesOn =
+      target !== undefined &&
+      (await this.#conversationOf(sid, entry, target)) !== null &&
+      !isTruthy(entry?.get("opened"));
     return { status: 200, body: goesOn ? { ...DONE, note: STAYS } : DONE };
   }
 
@@ -196,6 +236,7 @@ export class Cli {
     if (session === null) return refusal(410, "cli session expired");
     const place = await folders.forNextTurn(store.get(sid)?.get("folder"));
     if (place.refusal !== null) return place.refusal;
+    if (isTruthy(store.get(sid)?.get("opened"))) return refusal(410, OPENED);
     let entry = store.get(sid);
     if (entry === undefined || isTruthy(entry.get("removed"))) return refusal(404, "sid not found");
     // The log is about to get another name. After a crash nobody would look there for the id.

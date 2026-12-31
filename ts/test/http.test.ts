@@ -17,7 +17,7 @@ test("without the key there is /health, and nothing else", async (t) => {
   assert.equal(status, 200);
   assert.equal(text, writeJson({ status: "ok", version: httpVectors.version, targets, island: "missing", paused: false }));
   const gets = "targets wait show sessions pending usage earlier find tasks inbox mcp mcp/ none".split(" ");
-  const posts = "start send stop archive resume restart transcript mcp mcp/ none a2a/acp:mock/ a2a/none health".split(" ");
+  const posts = "start send stop archive open resume restart transcript mcp mcp/ none a2a/acp:mock/ a2a/none health".split(" ");
   const others = [["DELETE", "mcp"], ["DELETE", "x"], ["PUT", "x"], ["PATCH", "mcp"]];
   const asked = [...gets.map((name) => ["GET", name]), ...posts.map((name) => ["POST", name]), ...others];
   const unauthorized = { status: 401, headers: { "WWW-Authenticate": "Bearer" }, text: '{"error": "unauthorized"}' };
@@ -209,11 +209,12 @@ describe("a body", () => {
     }
     const sids = ["null", '" "', "5", '["acp-1"]', "NaN", '"acp-1", "sid": ""'].map((sid) => `{"sid": ${sid}}`);
     for (const body of ["", "{}", " {} ", ...sids]) {
-      for (const path of ["/send", "/stop", "/archive", "/resume", "/restart"]) {
+      for (const path of ["/send", "/stop", "/archive", "/open", "/resume", "/restart"]) {
         assert.deepEqual(await refusal(ask("POST", path, { body })), [400, "sid required"], body);
       }
     }
     assert.deepEqual(await refusal(ask("POST", "/archive", { body: '{"sid": "acp-2"}' })), [404, "sid not found"]);
+    assert.deepEqual(await refusal(ask("POST", "/open", { body: '{"sid": "acp-1"}' })), [400, "only cli sessions can open"]);
     const kind = await refusal(ask("POST", "/resume", { body: '{"sid": "acp-1"}' }));
     assert.deepEqual(kind, [400, "acp session cannot resume or restart"]);
   });

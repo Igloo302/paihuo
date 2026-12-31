@@ -11,7 +11,7 @@ from urllib.parse import quote, urlsplit
 
 GETS = ("targets", "wait", "show", "sessions", "pending", "usage", "earlier", "find")
 GETS += ("tasks", "inbox", "health")
-POSTS = ("start", "send", "stop", "archive", "resume", "restart")
+POSTS = ("start", "send", "stop", "archive", "open", "resume", "restart")
 BODY_MAX = 1_000_000
 REQUEST_SEC = 100  # Longer than a router waits for Vibe Island or for a peer.
 HELLO_SEC = 30

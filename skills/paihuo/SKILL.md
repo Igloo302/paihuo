@@ -79,6 +79,14 @@ paihuo wait <run> --timeout 100 --json
 - **看所有的活**：`paihuo sessions --json`，`mine` 是 `true` 的是经 paihuo 派的
 - **中途停下**：`paihuo cancel <sid>`；一次派给几个的，用返回的 `run` 代替 `<sid>`，还在排队的要等轮到它才能停，可能要一分钟。不是 `paihuo stop`，那是停掉整个服务
 
+用户想在 agent 自己的桌面应用里接着说时，用 `/open`，写法同 `/stop`；没有要求就不要用。应用应该会在做这个活的电脑上到前台来，有没有显示出这段对话，请用户看一眼。之后对话归应用，`/send` 返回 410：请用户在应用里接着说，不要重新派。
+
+`/open` 没有成功时：
+
+- 200，但 `exit_code` 不是 0：没有打开。把 `stderr` 里的原因告诉用户；会话和之前一样，原来能 `/send` 的仍然能
+- 504 `timeout`：可能已经打开了，请用户看一眼；`stderr` 里有命令说过的话，它可能在等人回答，也告诉用户。`/send` 返回 410
+- 400 `cli target has no open`：请用户按 README 的「在应用里接着说」给配置加一行
+
 ## 出错时
 
 `message` 和 `hints` 说了出什么错、怎么办。`message` 或 `sessions` 里的 `error` 有下面这些词时，要由你或用户决定：
@@ -117,6 +125,6 @@ paihuo wait <run> --timeout 100 --json
 2. `POST /start {"target": "cli:codex", "text": "任务内容", "folder": "~/code/app", "report": true}`：记下返回的 `sid`。不写 `folder` 时，对方在 paihuo 自己的工作目录里做，看不到项目
 3. `GET /wait?sid=<sid>&timeout=100`：`timed_out` 是 `true` 就再发一次。`timeout` 要比你自己的请求限制短，限制是 20 秒，就写 15。请求被切断时任务还在做，也是再发一次。等到 `timed_out` 是 `false`，再做下一步
 4. `GET /show?sid=<sid>&extract=result`：`result` 是结论，`FAIL` 开头就是失败；`found` 是 `false` 时没有结论，去掉 `&extract=result` 看全文
-5. `POST /send {"sid": "<sid>", "text": "接着说的话"}` 接着说，再从第 3 步等。请求被切断时，消息可能已经发出：也从第 3 步等，不要再发一次。`POST /stop {"sid": "<sid>"}` 停下
+5. `POST /send {"sid": "<sid>", "text": "接着说的话"}` 接着说，再从第 3 步等。请求被切断时，消息可能已经发出：也从第 3 步等，不要再发一次。`POST /stop {"sid": "<sid>"}` 停下；`/archive` 和 `/open` 同样只传 `{"sid": "<sid>"}`
 
 其他路径见 README「API」。
