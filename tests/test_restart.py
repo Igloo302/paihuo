@@ -1,5 +1,6 @@
 """What happens to sessions when paihuo itself stops or restarts."""
 
+import http.client
 import json
 import os
 import signal
@@ -9,6 +10,7 @@ import tempfile
 import time
 import unittest
 
+from tests import outside
 from tests.harness import STUB_CLI, free_port, http_json, write_state_dir
 
 
@@ -22,19 +24,21 @@ class RestartTest(unittest.TestCase):
         write_state_dir(self.dir)
         self.port = free_port()
 
-    def boot(self, sigint="default_int_handler"):
+    def boot(self, sigint="default_int_handler", stderr=subprocess.DEVNULL, **limits):
+        """`limits` are other values for constants of paihuo.py."""
         code = (
             # nohup and a shell with "&" start the tests with these ignored.
             "import signal; signal.signal(signal.SIGHUP, signal.SIG_DFL); "
             "signal.signal(signal.SIGINT, signal.%s); "
             "import paihuo; paihuo.PORT = %d; paihuo.WAIT_POLL_SEC = 0.05; "
-            "paihuo.ISLAND = '/nonexistent/island'; paihuo.main()" % (sigint, self.port)
+            "paihuo.ISLAND = '/nonexistent/island'; vars(paihuo).update(%r); paihuo.main()" % (sigint, self.port, limits)
         )
+        command, env = [sys.executable, "-c", code], None
+        if outside.command():
+            command = outside.as_started("SIG_IGN" if sigint == "SIG_IGN" else "SIG_DFL")
+            env = dict(os.environ, HOME=self.dir, PAIHUO_PORT=str(self.port))
         proc = subprocess.Popen(
-            [sys.executable, "-c", code],
-            cwd=self.dir,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            command, cwd=self.dir, env=env, stdout=subprocess.DEVNULL, stderr=stderr
         )
         self.addCleanup(self.end, proc)
         for _ in range(100):
@@ -99,6 +103,20 @@ class RestartTest(unittest.TestCase):
         found = self.call("GET", "/show?sid=%s&extract=result" % idle)[1]
         self.assertEqual(found["result"], "ok 1")
 
+    def test_it_goes_on_although_stderr_takes_no_more_lines(self):
+        """The service writes them to a file, and the disk of that may be full."""
+        reader, writer = os.pipe()
+        try:
+            proc = self.boot(stderr=writer)
+        finally:
+            os.close(writer)
+            os.close(reader)
+        self.assertEqual(self.call("GET", "/health")[0], 200)
+        self.assertEqual(self.call("GET", "/none")[0], 404)
+        sid = self.start("cli:echo")
+        self.assertEqual(self.call("GET", "/wait?sid=%s&timeout=10" % sid)[1]["activity"], "done")
+        self.assertEqual(self.end(proc, signal.SIGTERM), 0)
+
     def details(self, sid):
         payload = self.call("GET", "/wait?sid=%s&timeout=5" % sid)[1]
         return payload["duration_sec"], payload["process_exit_code"]
@@ -120,14 +138,16 @@ class RestartTest(unittest.TestCase):
 
     @staticmethod
     def children(pid):
-        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid="], text=True)
-        pairs = [row.split() for row in rows.splitlines()]
-        return [int(child) for child, parent in pairs if int(parent) == pid]
+        """The agents: on Linux the TypeScript version also has the program flock there for a moment."""
+        rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True)
+        found = [row.split(None, 2) for row in rows.splitlines()]
+        return [int(child) for child, parent, *command in found if int(parent) == pid and "stub_" in str(command)]
 
     def test_a_signal_ends_the_agents_and_paihuo_exits_cleanly(self):
         for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signum):
-                self.check_exit(signum)
+                # One of the agents does not listen. Once it gets as long as it does for a user.
+                self.check_exit(signum, **({} if signum == signal.SIGTERM else {"ACP_CANCEL_WAIT_SEC": 0.5}))
 
     def test_a_signal_is_not_lost_while_a_request_comes_in(self):
         """Python drops an exception that is raised where an object is cleaned up."""
@@ -154,7 +174,7 @@ class RestartTest(unittest.TestCase):
             try:
                 http_json(self.port, "GET", "/health")
                 break
-            except OSError:
+            except (OSError, http.client.HTTPException):  # Its end may cut the answer off.
                 if proc.poll() is not None:
                     break
                 time.sleep(0.05)
@@ -184,11 +204,15 @@ class RestartTest(unittest.TestCase):
         self.assertEqual((done.returncode, done.stdout), (0, "ready\n"), done.stderr)
         self.assertIn("paihuo listening on", done.stderr)
 
-    def check_exit(self, signum):
-        proc = self.boot()
+    def check_exit(self, signum, **limits):
+        proc = self.boot(**limits)
         # Neither of them ends by itself when paihuo goes away.
         sids = [self.start("acp:deaf"), self.start("cli:sleep")]
+        deadline = time.monotonic() + 15
         agents = self.children(proc.pid)
+        while len(agents) < 2 and time.monotonic() < deadline:  # /start answers before they run.
+            time.sleep(0.05)
+            agents = self.children(proc.pid)
         self.assertEqual(len(agents), 2)
         self.assertEqual(self.end(proc, signum), 0)
         for pid in agents:

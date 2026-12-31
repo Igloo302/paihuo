@@ -32,6 +32,7 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 - 通用：`ok`（布尔）、`command`、`exit_code`（整数退出码）、`code`（失败时的稳定错误码）、`message`、`hints`（建议数组）
 - 成功字段：`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`（可直接传给 `/start` 的目标 ID）、`targets_by_tier`（`status` / `doctor` 返回）、`service_mode`、`service_fallback`、`service_note`（不为 `null` 时转告用户：服务文件里有内容被换掉了，可能是用户改过的，原文件存在哪里；`uninstall` 返回的是留下了哪些文件）
 - `island`：`ok`、`missing`（没装，不影响其他目标）、`not_running`（装了没打开：请用户打开 Vibe Island，其他目标照常能用）、`error`（真的出错）。`target_ids` 为空而 `targets` 里有数量时，是 `/targets` 还没回答，稍后再查，不要重装
+- `server`、`server_note`：只有用户选了试用中的新版服务，或者换服务没有做完时才有。`server` 是现在用的服务（`ts`、`python`，说不准时为 `null`）；`server_note` 不为 `null` 时，把它原样转告用户。用哪个服务由用户决定，不要自己执行 `paihuo server ts` 或 `paihuo server python`
 - 当 `in_path` 为 `false` 时，直接调用 `bin_path`（通常为 `~/.local/bin/paihuo`），不要依赖当前 shell 的 `PATH`。
 
 ## 3.1 零摩擦自检与 MCP 配置
@@ -45,7 +46,7 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 <bin_path> doctor --json
 
 # 生成常见宿主（claude-code / cursor / generic / all）的 MCP 配置片段
-# --json 模式默认使用 <PAIHUO_API_KEY> 占位符；仅在受信任的本机脚本写配置文件时才加 --include-token
+# 一定要加 --json：不加会直接显示密钥，加了是 <PAIHUO_API_KEY> 占位符。用户同意、由本机脚本直接写进配置文件时，才加 --include-token
 <bin_path> mcp-config --client claude-code --json
 ```
 
@@ -76,6 +77,6 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 
 ## 5. 红线
 
-- **不要读取、打印或粘贴明文密钥**（`api-key.txt` 或 `paihuo key --raw`）。`paihuo key --json` 仅返回脱敏值与 `key_path`；`key --raw --json` 会被拒绝。
+- **不要读取、打印或粘贴明文密钥**（`api-key.txt`、`paihuo key --raw` 或不带 `--json` 的 `paihuo mcp-config`）。`paihuo key --json` 仅返回脱敏值与 `key_path`；`key --raw --json` 会被拒绝。
 - **仅连接回环地址** `127.0.0.1`（或用户明确提供的 Tailnet HTTPS 地址），不要把服务绑定到 `0.0.0.0`。
 - 若仓库内存在正在运行的服务，切勿擅自执行 `uninstall --purge` 或删除数据目录。

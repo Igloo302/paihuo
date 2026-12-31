@@ -97,22 +97,6 @@ class TasksCase(A2aCase):
 
         self.mod.record_end = slow
 
-    def full_disk(self):
-        """No outcome can be written until the returned function is called."""
-
-        def over(data):
-            return [e for e in data["sessions"].values() if e["activity"] != "processing"]
-
-        real, before = self.mod.save_registry, len(over(self.mod.load_registry()))
-
-        def full(data):
-            if len(over(data)) > before:
-                raise OSError("disk full")
-            real(data)
-
-        self.mod.save_registry = full
-        return lambda: setattr(self.mod, "save_registry", real)
-
     def ids(self, target, **params):
         return [task["id"] for task in self.ok(target, "ListTasks", params)["tasks"]]
 

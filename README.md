@@ -126,6 +126,7 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo mcp-config` | 按宿主（`claude-code` / `cursor` / `generic` / `all`）输出 MCP 配置片段（终端默认带本机 Bearer Token，`--mask` 脱敏；`--json` 默认占位符，`--include-token` 包含真实密钥） / print ready-to-use MCP config snippets |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
+| `paihuo server` | 看用的是哪个服务，或换成试用中的新版，见「试用新版服务」 / show which server is in use, or switch to the new one that is on trial, see "Try the new server" |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） / show recent logs |
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） / show masked key and usage (`--raw` prints full key) |
 | `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
@@ -328,6 +329,41 @@ loginctl enable-linger
 
 `paihuo start`, `restart` and `setup` treat this file like the plist above: the lines that you added (such as `Environment=`, `EnvironmentFile=` or `MemoryMax=`), a `Restart` that you changed, and comments stay; `ExecStart`, `WorkingDirectory` and the variables `PATH` and `PAIHUO_PORT` are written anew each time.
 
+### 试用新版服务 / Try the new server
+
+**这是试用，还没写完。不运行下面的命令，什么都不会变。** paihuo 的服务正在用 TypeScript 重写，代码在 [`ts/`](ts/README.md)。`paihuo` 命令还是原来的 Python 版，两种服务它都能管。
+
+- **新在哪里：** 服务自带 Node，不用另外安装；派活的方式不变，别的机器和 Vibe Island 也照样能派。多了一件事：把一段对话的原文写成文件（`POST /transcript`，见 [ts/README.md](ts/README.md)），只是别的机器上和 Vibe Island 里的对话还不行。
+- **对你有什么不同：** 还不能派给 `grokbot:desktop`、`gemini:web` 和 `doubao:desktop`，它们会改成插件。换的时候如果 paihuo 在运行，会列出你少了哪些目标。它只在启动时读一次 `registry.json`，所以运行时不要手工改这个文件。它占大约 120 MB 磁盘。macOS 可能会再问一次能不能访问某些目录，因为运行的是另一个程序。其余的小差别也在 [ts/README.md](ts/README.md) 里。
+- **从哪里来：** 现在还没有可以下载的压缩包，要自己做，见 [ts/README.md](ts/README.md) 的「打包」。
+
+**This is a trial, and it is not finished. As long as you do not run the commands below, nothing changes.** The server of paihuo is being written anew in TypeScript, in [`ts/`](ts/README.md). The command `paihuo` is still the Python one, and it works with both servers.
+
+- **What is new:** the server brings its own Node, so there is nothing else to install, and you hand out tasks as before, also to other machines and to Vibe Island. It can do one thing more: write the original text of a conversation into a file (`POST /transcript`, see [ts/README.md](ts/README.md)), but not yet of one on another machine or in Vibe Island.
+- **What differs for you:** it cannot yet hand out tasks to `grokbot:desktop`, `gemini:web` and `doubao:desktop`, which are to become plugins; if paihuo runs when you switch, the command names the targets that you lose. It reads `registry.json` only when it starts, so do not edit that file while it runs. It needs about 120 MB on the disk. macOS may ask once more whether it may open some folders, because this is another program. The smaller differences are in [ts/README.md](ts/README.md) too.
+- **Where to get it:** there is no archive to download yet. You make it yourself, see "Make the packages" in [ts/README.md](ts/README.md).
+
+```bash
+# 换成新版 / switch to the new server
+paihuo server ts ts/dist/paihuo-darwin-arm64.tar.xz
+# 看用的是哪个 / see which one is in use
+paihuo server
+# 换回来 / go back
+paihuo server python
+# 再换过去，不用再写压缩包 / once more, now without the archive
+paihuo server ts
+```
+
+- **换的时候：** 先检查压缩包：是不是给这台电脑的，完不完整，能不能启动；旁边的 `SHA256SUMS` 里有它，就核对。然后服务重启，正在做的任务会停下，命令会说有几个。端口、服务名、你加进服务文件的变量、密钥、配置和会话都不变。另一个服务没有起来，或者你按了 Ctrl-C，会自动恢复原样；没有起来时会说明原因。在终端里用 `paihuo serve` 或 `python3 paihuo.py` 启动的服务，这个命令停不了，请先在那个终端里结束它。
+- **换了以后：** `paihuo start`、`restart` 和再次运行 `install.sh` 都沿用你的选择。新版在安装目录的 `app/` 里，Python 版的文件一个也没有动。`install.sh` 不更新 `app/`：要更新，就用新的压缩包再运行一次 `paihuo server ts`。如果 `app/` 坏了、被删了，或者新版起不来，这些命令会改为启动 Python 版，并告诉你。登录时是系统自己启动服务，没有这一步：如果登录后 paihuo 没有运行，执行 `paihuo start`。
+- **会话记录：** 两个版本读写同一个 `registry.json`，所以换来换去，会话都在。第一次换之前，它会另存为 `registry.json.before-ts`，只有你能读；用不着了可以删掉。
+- **发现问题：** 先换回来，再到 [Issues](https://github.com/Igloo302/paihuo/issues) 告诉我们，附上 `paihuo server --json` 的输出和 `paihuo logs` 里相关的几行。发之前看一眼，里面可能有你的目录名。
+
+- **During the switch:** first it checks the archive: whether it is for this computer, complete, and starts; if a `SHA256SUMS` next to it lists the archive, the sum has to be right. Then the service restarts. Tasks that are at work end, and the command says how many. The port, the name of the service, the variables that you added to the service file, the key, the configs and the sessions stay. If the other server does not start, or if you press Ctrl-C, everything is put back as it was; if it did not start, you are told why. The command cannot stop a server that you have started in a terminal with `paihuo serve` or `python3 paihuo.py`: end that one there first.
+- **After it:** `paihuo start`, `restart` and `install.sh` when you run it again keep your choice. The new server is in `app/` in the install folder, and no file of the Python version was touched. `install.sh` does not update `app/`: for that, run `paihuo server ts` again with a new archive. If `app/` is broken or gone, or if the new server does not start, these commands start the Python version and tell you. When you log in, the system starts the service by itself, without that: if paihuo is not running then, run `paihuo start`.
+- **Sessions:** both versions read and write the same `registry.json`, so your sessions are there whichever way you switch. Before the first switch, it is copied to `registry.json.before-ts`, for you only; delete the copy when you do not need it any more.
+- **If something is wrong:** go back first, then tell us in the [issues](https://github.com/Igloo302/paihuo/issues), with the output of `paihuo server --json` and the lines of `paihuo logs` that belong to it. Look at them before you send them: the names of your folders may be in there.
+
 ### Tailscale Serve（可选 / optional）
 
 进程继续只听本机。若要在自己的 Tailnet 里访问，可用 Serve 反代到 loopback。不要开 Funnel，也不要把端口绑到 `0.0.0.0`。
@@ -365,9 +401,9 @@ With launchd, add it to `EnvironmentVariables` in the plist. paihuo refuses to s
 
 ### 允许的工作目录（可选 / optional）
 
-`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行，用得上 `folder` 的插件也一样。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。
+`/start` 的 `folder` 指定 ACP / CLI 任务在哪个目录里运行，用得上 `folder` 的插件也一样。默认只能用你的用户目录里的目录，但用户目录本身、其中第一层的隐藏目录（如 `~/.ssh`、`~/.config`）和 `~/Library`，连同它们下面的目录，都会被拒绝，因为里面有各种凭据。paihuo 自己的 `workspace/` 和它下面的目录总是可以用，所以在那里干活的 agent 也能用 `paihuo run` 再派活。
 
-The `folder` of `/start` is the directory an ACP or CLI task runs in, or one with a plugin that uses `folder`. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials.
+The `folder` of `/start` is the directory an ACP or CLI task runs in, or one with a plugin that uses `folder`. By default it has to be inside your home directory. The home directory itself is refused, and so are hidden directories directly in it (such as `~/.ssh` and `~/.config`), `~/Library`, and everything below them, because they hold credentials. The `workspace/` of paihuo and what is below it can always be used, so an agent that works there can give tasks to others with `paihuo run`.
 
 要用别的目录，设置环境变量 `PAIHUO_FOLDERS`，多个目录用 `:` 隔开，每个写绝对路径或以 `~` 开头。列出的目录和它下面的所有目录都可以用，包括隐藏目录。设置后默认范围不再生效，用户目录里要用的也得列出来。
 
@@ -1450,6 +1486,15 @@ The smoke test starts two real copies of `paihuo.py` and sends four tasks to `ex
 python3 tests/smoke.py
 ```
 
+想用真实的 agent 试一遍，就手动运行 `tests/live_matrix.py`。它给正在运行的 paihuo 里每个可用的目标派一个很短的任务，要对方原样说回一个词，再让其中几个 agent 经过 paihuo 派给别的 agent。每个任务都会消耗额度，所以它先说最多派几个（agent 自己多派的不算），同时最多做两个，到时间就停；加上 `--dry-run` 只列出会派给谁，什么都不派。没装、没登录的目标会跳过并写明原因；`grokbot:desktop` 这类实验性目标和别的机器上的目标，要用 `--targets` 写出来才试。`--from` 写由谁来转派，它要在这台机器上，还要能运行命令；不写时是 `permission` 为 `work` 的 `acp:` 目标。`--by mcp` 让它用 MCP 工具转派，`--json` 只输出一行 JSON。报告里的原因是 agent 的原话，看着像密钥的会换成 `[key]`，但发给别人之前还是先看一遍。
+
+To try real agents, run `tests/live_matrix.py` by hand. It sends a very short task to each target of your running paihuo that is ready, which has to say a word back, and then asks some of these agents to give such a task to another one through paihuo. Every task costs tokens. So it says first how many it will send at most (without those that an agent starts on its own), runs no more than two at once, and stops those that take too long; with `--dry-run` it only lists who would get one, and sends nothing. Targets that are not installed or not logged in are skipped, with the reason. Experimental ones such as `grokbot:desktop`, and those on other machines, are tried only if you name them with `--targets`. `--from` names who gives a task to another; it has to be on this computer and able to run commands. Without it, those are the `acp:` targets with the `permission` `work`. `--by mcp` lets them use the MCP tools for it, and `--json` prints one line of JSON. The reasons in the report are the agents' own words. What looks like a key is replaced with `[key]`, but read them before you pass the report on.
+
+```bash
+python3 tests/live_matrix.py --dry-run
+python3 tests/live_matrix.py --targets cli:claude,cli:codex
+```
+
 检查一份正在运行的 paihuo 是否符合 [SPEC.md](SPEC.md)，用别的语言写的实现也行：只要地址和密钥文件。它默认不派任何任务；加上 `--target <目标>`，那个目标会收到最多六条短消息（服务没守规则时可能更多），要选一个不会造成影响的；再加上 `--queue`，会同时多发五条，看名额不够时排不排队。每行写明对应的章节、应该怎样、实际怎样；`--json` 只输出一行 JSON。
 
 Check a running paihuo against [SPEC.md](SPEC.md), or an implementation in another language: this needs only its address and a key file. By default it starts no task. With `--target <target>`, that target gets up to six short messages (more only if the server breaks a rule), so name one that can do no harm; `--queue` sends it five more at the same time, to see whether they wait for a free slot. Each line names the section, what was expected and what came; `--json` prints one line of JSON instead.
@@ -1474,14 +1519,14 @@ python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
 
 - **并发批派（`start`）**：传 `tasks`（最多 32 项，与顶层 `target` 互斥），可配置顶层默认 `text`/`folder`/`model`/`effort`/`report`/`task_timeout` 与并发上限 `max_concurrent`（1..16，默认 4）。遇到目标槽位 `429` 时自动排队背压（批派 ACP 会话完成后会自动让出槽位）；传 `wait: true` 可一步等待收敛（默认超时 HTTP 120s / MCP 45s）。
 - **多路等齐（`wait`）**：HTTP 支持 `?sids=a,b,c` 或重复 `?sid=a&sid=b`，MCP 支持 `sids: [...]`。传统 `?run=` 默认维持原格式不变，传 `summary=true` 或批派 `run` 返回统一的多路摘要。
-- **故障与超时隔离**：启动失败、非零退出、`RESULT: FAIL`、单任务超时（自动停止该路并标为 `timed_out`）、未知/歧义 `sid`、远端节点异常及 Island 未打开仅隔离对应分支，其余分支照常完成并带回结论。节点或 Island 暂时没有正常回答时会再问：批派里连续 30 秒都这样，这一路才算失败；用 `sids` 时一直问到 `timeout`，这时 `timed_out` 是 `true`。节点或 Island 上的一轮已经结束、但结论没取到时，这一路不会是 `ok`：`error` 写明原因和取结论的办法，再 `wait` 一次也会重新去取。
+- **故障与超时隔离**：启动失败、非零退出、`RESULT: FAIL`、单任务超时（自动停止该路并标为 `timed_out`）、未知/歧义 `sid`、远端节点异常及 Island 未打开仅隔离对应分支，其余分支照常完成并带回结论。节点或 Island 暂时没有正常回答时会再问：批派里连续 30 秒都这样，这一路才算失败；用 `sids` 时一直问到 `timeout`，这时 `timed_out` 是 `true`。节点或 Island 上的一轮已经结束、但结论没取到时，这一路不会是 `ok`：`error` 写明原因和取结论的办法，再 `wait` 一次也会重新去取。如果结论还没取到，又有消息从这里发进那个会话，它就不会把后面一轮的结论当成这一轮的：批派里的这一路一直是 `failed`，`error` 会说明；最近一轮的结论用 `sids` 等。在 Island 的一轮运行中用 `steer` 插话不算：这一轮接着做，结论还是这个任务的。有人直接在那台机器上或 Vibe Island 里发了消息，或者 `steer` 插话时那一轮其实刚刚结束，paihuo 不一定知道，这时取到的可能是后面一轮的。
 - **确定性摘要**：内核零隐式 LLM 调用，返回 `counts`（`total`、`ok`、`failed`、`timed_out`、`running`、`queued`）及上限 4000 字符的逐行 `summary`。
 
 Without adding new MCP tools or HTTP routes, the core `start` and `wait` primitives support concurrent fan-out and multi-branch convergence:
 
 - **Batch fan-out (`start`)**: Pass `tasks` (up to 32 items, mutually exclusive with top-level `target`), optional top-level defaults (`text`/`folder`/`model`/`effort`/`report`/`task_timeout`), and `max_concurrent` (`1..16`, default `4`). Target `429` slot exhaustion queues with backpressure (finished batch ACP sessions yield idle slots automatically). Pass `wait: true` to block until convergence (default timeout: `120s` HTTP / `45s` MCP).
 - **Multi-sid fan-in (`wait`)**: HTTP accepts `?sids=a,b,c` or repeated `?sid=a&sid=b`; MCP accepts `sids: [...]`. Legacy `?run=` keeps its exact existing response unless `summary=true` or created via batch `start`.
-- **Failure & timeout isolation**: Start failures, non-zero exits, `RESULT: FAIL`, per-task timeouts (stops only the timed-out branch as `timed_out`), unknown/ambiguous `sid`s, peer errors, and closed Vibe Island isolate only the affected branch while healthy siblings return conclusions. A node or Vibe Island that gives no good answer for a moment is asked again: in a batch, the branch fails only after 30 seconds of that; with `sids`, the wait goes on until `timeout`, and `timed_out` is `true` then. If a turn on a node or in Vibe Island is over but its conclusion could not be fetched, the branch is never `ok`: `error` says why and how to get the conclusion, and another `wait` asks for it again.
+- **Failure & timeout isolation**: Start failures, non-zero exits, `RESULT: FAIL`, per-task timeouts (stops only the timed-out branch as `timed_out`), unknown/ambiguous `sid`s, peer errors, and closed Vibe Island isolate only the affected branch while healthy siblings return conclusions. A node or Vibe Island that gives no good answer for a moment is asked again: in a batch, the branch fails only after 30 seconds of that; with `sids`, the wait goes on until `timeout`, and `timed_out` is `true` then. If a turn on a node or in Vibe Island is over but its conclusion could not be fetched, the branch is never `ok`: `error` says why and how to get the conclusion, and another `wait` asks for it again. If another message goes into that session from here before the conclusion has arrived, the branch does not get the conclusion of the later turn for its own: in a batch it stays `failed`, and `error` says so; wait with `sids` for that of the latest turn. A message with `steer` into a running Island turn does not count: the turn goes on, and its conclusion is still that of the task. If somebody sends a message on that machine itself or in Vibe Island, or if the turn had just ended when the message with `steer` came, paihuo may not know, and then the conclusion may be that of the later turn.
 - **Deterministic summary**: Zero implicit LLM calls; returns `counts` (`total`, `ok`, `failed`, `timed_out`, `running`, `queued`) and a rule-based multi-line `summary` capped at `4000` characters.
 
 ---

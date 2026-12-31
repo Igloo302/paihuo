@@ -4,6 +4,7 @@ Every command is a process of its own that talks to a real server. How it finds
 the service, and what it says if there is none, is in test_cli_tasks_service.py.
 """
 
+import concurrent.futures
 import json
 import os
 import pty
@@ -17,6 +18,7 @@ import unittest
 from unittest import mock
 
 import paihuo_tasks
+from tests import quick
 from tests.harness import ROOT, PluginCase, ServerCase
 from tests.stub_a2a import RemoteCase, a_task
 from tests.test_nodes import NodeCase
@@ -49,15 +51,7 @@ class Command(object):
 
     def paihuo(self, *args, stdin=None, cwd=None, code=0, **env):
         """Returns (stdout, stderr). No output may hold the key."""
-        done = subprocess.run(
-            [sys.executable, self.script] + list(args),
-            cwd=cwd or self.cwd,
-            env=dict(self.env, **env),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=60,
-            **({"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin})
-        )
+        done = quick.run([self.script] + list(args), cwd or self.cwd, dict(self.env, **env), stdin or b"")
         out, err = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
         self.assertNotIn(self.secret, out + err)
         self.assertEqual(done.returncode, code, (args, out, err))
@@ -74,31 +68,29 @@ class Command(object):
 
     def popen(self, *args):
         """The command, still running. Its output goes to files."""
-        out, err = (open(os.path.join(self.cwd, n), "w+b") for n in ("out", "err"))
-        self.addCleanup(out.close)
-        self.addCleanup(err.close)
-        proc = subprocess.Popen(
-            [sys.executable, self.script] + list(args),
-            cwd=self.cwd,
-            env=self.env,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err,
-            # Tests that a script runs in the background ignore Ctrl-C.
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
-        )
+        paths = [os.path.join(self.cwd, name) for name in ("out", "err")]
+        for path in paths:
+            with open(path, "wb"):
+                pass
+        proc = quick.start([self.script] + list(args), self.cwd, self.env, None, *paths)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
 
         def said():
             texts = []
-            for fh in (out, err):
-                with open(fh.name, encoding="utf-8") as text:
+            for path in paths:
+                with open(path, encoding="utf-8") as text:
                     texts.append(text.read())
             self.assertNotIn(self.secret, "".join(texts))
             return texts
 
         return proc, said
+
+    @staticmethod
+    def at_once(*calls):
+        """Makes these calls at the same time, and returns what they do. They do not work: they wait for a second or more."""
+        with concurrent.futures.ThreadPoolExecutor(len(calls)) as pool:
+            return [job.result() for job in [pool.submit(call) for call in calls]]
 
     def soon(self, func, limit=20):
         deadline = time.monotonic() + limit
@@ -779,7 +771,7 @@ class ShowTest(TasksCase):
         self.assertIn("没有这个会话", self.paihuo("show", "cli-ffffffff", code=1)[1])
 
     def test_a_reader_that_leaves(self):
-        self.add_cli("big", "for n in range(40000): print('line %06d' % n, 'x' * 40)")
+        self.add_cli("big", "for n in range(4000): print('line %06d' % n, 'x' * 40)")  # A pipe holds a third of it.
         sid = self.ran("cli:big")
         done = subprocess.run(
             ["bash", "-c", '"$@" | head -1; echo "${PIPESTATUS[0]}"', "x", sys.executable, self.script, "show", sid],

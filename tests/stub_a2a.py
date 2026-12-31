@@ -99,7 +99,7 @@ class StubAgent(object):
         self.origin = "http://127.0.0.1:%d" % self.httpd.server_address[1]
         self.url = self.origin + "/"
         self.cards = {CARD_PATH: self.card(version)}
-        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         thread.daemon = True
         thread.start()
 

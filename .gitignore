@@ -2,6 +2,8 @@
 api-key.txt
 registry.json
 registry.json.tmp
+registry.json.unreadable-*
+registry.json.before-ts*
 paihuo.lock
 service.json
 paihuo.pid
@@ -13,7 +15,11 @@ a2a-targets.json
 nodes.json
 plugins.json
 /plugins/
+/app/
+/app.new/
+/app.old/
 logs/
+handoffs/
 workspace/
 chrome-profile/
 doubao-profile/
