@@ -1,0 +1,1392 @@
+{
+ "limits": {
+  "ACP_LINE_MAX": 16000000,
+  "ACP_TURN_HARD_SEC": 600,
+  "ACP_TURN_SILENCE_SEC": 120,
+  "ACP_IDLE_TTL_SEC": 900,
+  "ACP_MAX_CONCURRENT": 4,
+  "ACP_INIT_TIMEOUT_SEC": 30,
+  "ACP_REOPEN_SEC": 45,
+  "ACP_REPLAY_QUIET_SEC": 0.3,
+  "ACP_LEAVE_SEC": 10,
+  "ACP_CANCEL_WAIT_SEC": 3,
+  "ACP_WRITE_SEC": 30,
+  "ACP_STDERR_MAX": 2000000,
+  "ACP_STDERR_TAIL": 2000
+ },
+ "options": [
+  {
+   "options": "null",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "5",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "{}",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "[]",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "[{\"optionId\": \"ra\", \"name\": \"n\", \"kind\": \"reject_always\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}, {\"optionId\": \"ro\", \"name\": \"n\", \"kind\": \"reject_once\"}, {\"optionId\": \"ao\", \"name\": \"n\", \"kind\": \"allow_once\"}]",
+   "work": "ao",
+   "readonly": "ro"
+  },
+  {
+   "options": "[{\"optionId\": \"ao\", \"name\": \"n\", \"kind\": \"allow_once\"}, {\"optionId\": \"ro\", \"name\": \"n\", \"kind\": \"reject_once\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}, {\"optionId\": \"ra\", \"name\": \"n\", \"kind\": \"reject_always\"}]",
+   "work": "ao",
+   "readonly": "ro"
+  },
+  {
+   "options": "[{\"optionId\": \"ra\", \"name\": \"n\", \"kind\": \"reject_always\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}]",
+   "work": "aa",
+   "readonly": "ra"
+  },
+  {
+   "options": "[{\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}, {\"optionId\": \"ro\", \"name\": \"n\", \"kind\": \"reject_once\"}]",
+   "work": "aa",
+   "readonly": "ro"
+  },
+  {
+   "options": "[5, null, \"x\", {\"optionId\": \"ra\", \"name\": \"n\", \"kind\": \"reject_always\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}, {\"optionId\": \"ro\", \"name\": \"n\", \"kind\": \"reject_once\"}, {\"optionId\": \"ao\", \"name\": \"n\", \"kind\": \"allow_once\"}]",
+   "work": "ao",
+   "readonly": "ro"
+  },
+  {
+   "options": "[{\"optionId\": \"\", \"name\": \"n\", \"kind\": \"allow_once\"}, {\"optionId\": \"b\", \"name\": \"n\", \"kind\": \"allow_once\"}]",
+   "work": "b",
+   "readonly": null
+  },
+  {
+   "options": "[{\"optionId\": 5, \"name\": \"n\", \"kind\": \"allow_once\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}]",
+   "work": "aa",
+   "readonly": null
+  },
+  {
+   "options": "[{\"kind\": \"allow_once\"}]",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "[{\"optionId\": \"x\"}]",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "[{\"optionId\": \"x\", \"name\": \"n\", \"kind\": \"ALLOW_ONCE\"}]",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "[{\"optionId\": \"x\", \"name\": \"n\", \"kind\": \"other\"}]",
+   "work": null,
+   "readonly": null
+  },
+  {
+   "options": "[{\"optionId\": \"x\", \"name\": \"n\", \"kind\": [\"allow_once\"]}]",
+   "work": null,
+   "readonly": null
+  }
+ ],
+ "ways": [
+  {
+   "info": "{\"agentCapabilities\": null}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": 5}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"loadSession\": true}}",
+   "ways": [
+    "load"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"loadSession\": false}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"loadSession\": 1}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"loadSession\": \"true\"}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"loadSession\": {}}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": null}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": []}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {}}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"loadSession\": true, \"sessionCapabilities\": {\"resume\": {}}}}",
+   "ways": [
+    "resume",
+    "load"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": null}}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": false}}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": true}}}",
+   "ways": [
+    "resume"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": {}}}}",
+   "ways": [
+    "resume"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": []}}}",
+   "ways": [
+    "resume"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": 0}}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": 0.0}}}",
+   "ways": []
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": 1}}}",
+   "ways": [
+    "resume"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": \"\"}}}",
+   "ways": [
+    "resume"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": \"no\"}}}",
+   "ways": [
+    "resume"
+   ]
+  },
+  {
+   "info": "{\"agentCapabilities\": {\"sessionCapabilities\": {\"resume\": {\"x\": 1}}}}",
+   "ways": [
+    "resume"
+   ]
+  }
+ ],
+ "versions": [
+  {
+   "info": "{\"protocolVersion\": 1}",
+   "said": null
+  },
+  {
+   "info": "{\"protocolVersion\": 1.0}",
+   "said": null
+  },
+  {
+   "info": "{\"protocolVersion\": true}",
+   "said": null
+  },
+  {
+   "info": "{\"protocolVersion\": 2}",
+   "said": "agent wants ACP protocol version 2, not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": 0}",
+   "said": "agent wants ACP protocol version 0, not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": null}",
+   "said": "agent wants ACP protocol version None, not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": \"1\"}",
+   "said": "agent wants ACP protocol version 1, not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": [1]}",
+   "said": "agent wants ACP protocol version [1], not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": {\"a\": null}}",
+   "said": "agent wants ACP protocol version {'a': None}, not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": 1.5}",
+   "said": "agent wants ACP protocol version 1.5, not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": false}",
+   "said": "agent wants ACP protocol version False, not 1"
+  },
+  {
+   "info": "{\"protocolVersion\": \"a\\nb\"}",
+   "said": "agent wants ACP protocol version a\nb, not 1"
+  },
+  {
+   "info": "{}",
+   "said": null
+  },
+  {
+   "info": "null",
+   "said": null
+  },
+  {
+   "info": "[]",
+   "said": null
+  },
+  {
+   "info": "5",
+   "said": null
+  }
+ ],
+ "errors": [
+  {
+   "error": "null",
+   "said": "acp error None: None",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "\"broken\"",
+   "said": "acp error None: broken",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "\"\"",
+   "said": "acp error None: ",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "5",
+   "said": "acp error None: 5",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "[]",
+   "said": "acp error None: []",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "[\"a\", 1.0]",
+   "said": "acp error None: ['a', 1.0]",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{}",
+   "said": "acp error None: None",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32603}",
+   "said": "acp error -32603: None",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"message\": \"no code\"}",
+   "said": "acp error None: no code",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32603, \"message\": \"Internal error\"}",
+   "said": "acp error -32603: Internal error",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32603, \"message\": \"Internal error\", \"data\": {\"details\": \"\\u4f59\\u989d\\u4e0d\\u8db3\", \"2\": 1.0, \"1\": [null, true]}}",
+   "said": "acp error -32603: Internal error {\"details\": \"\u4f59\u989d\u4e0d\u8db3\", \"2\": 1.0, \"1\": [null, true]}",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32603, \"message\": \"x\", \"data\": \"\"}",
+   "said": "acp error -32603: x",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32603, \"message\": \"x\", \"data\": \"why\"}",
+   "said": "acp error -32603: x \"why\"",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32603, \"message\": \"x\", \"data\": 0}",
+   "said": "acp error -32603: x",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": \"E1\", \"message\": null}",
+   "said": "acp error E1: None",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": 1.5, \"message\": [\"a\", \"'\"]}",
+   "said": "acp error 1.5: ['a', \"'\"]",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": 12345678901234567890, \"message\": \"a\\nb  c\"}",
+   "said": "acp error 12345678901234567890: a\nb  c",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32000, \"message\": \"Authentication required\"}",
+   "said": "acp error -32000: Authentication required",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32000.0, \"message\": \"x\"}",
+   "said": "acp error -32000.0: x",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32002, \"message\": \"Resource not found\"}",
+   "said": "acp error -32002: Resource not found",
+   "lost": true,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32601, \"message\": \"Method not found\"}",
+   "said": "acp error -32601: Method not found",
+   "lost": true,
+   "unknown": true
+  },
+  {
+   "error": "{\"code\": -32602.0, \"message\": \"x\"}",
+   "said": "acp error -32602.0: x",
+   "lost": true,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": -32603, \"message\": \"cut off \\ud83d\"}",
+   "said": "acp error -32603: cut off \ufffd",
+   "lost": false,
+   "unknown": false
+  },
+  {
+   "error": "{\"code\": true, \"message\": false}",
+   "said": "acp error True: False",
+   "lost": false,
+   "unknown": false
+  }
+ ],
+ "logins": [
+  {
+   "methods": "null",
+   "said": "acp error -32000: m"
+  },
+  {
+   "methods": "5",
+   "said": "acp error -32000: m"
+  },
+  {
+   "methods": "[]",
+   "said": "acp error -32000: m"
+  },
+  {
+   "methods": "[{\"id\": \"login\", \"name\": \"Log in\", \"description\": \"Run login\"}]",
+   "said": "acp error -32000: m\nLog in: Run login"
+  },
+  {
+   "methods": "[5, {\"id\": \"key\", \"name\": \"Key\"}, {\"name\": \"x\", \"description\": \"\"}, {}]",
+   "said": "acp error -32000: m\nKey: key\nx: None\nNone: None"
+  },
+  {
+   "methods": "[{\"id\": 5, \"name\": null, \"description\": [\"a\"]}]",
+   "said": "acp error -32000: m\nNone: ['a']"
+  }
+ ],
+ "turns": [
+  {
+   "updates": "[]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"one\"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \" and \"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"two\\n\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "one and two\n",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"one and two\\n\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: a\"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ll good\\nbye\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: all good\nbye",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: all good\\nbye\", \"result\": \"all good\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: FAIL no tests\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: FAIL no tests",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: FAIL no tests\", \"result\": \"FAIL no tests\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"I look.\"}}, {\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"pending\"}, {\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"completed\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: ok\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "I look.\nRESULT: ok",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"I look.\\nRESULT: ok\", \"result\": \"ok\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"in_progress\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: 3 \"}}, {\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"completed\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"of 5\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: 3 of 5",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: 3 of 5\", \"result\": \"3 of 5\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\n\"}}, {\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\nb",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\nb\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "b",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"b\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\"}, \"messageId\": \"a\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}, \"messageId\": \"b\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"c\"}, \"messageId\": \"b\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\nbc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\nbc\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\"}, \"messageId\": \"a\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\nb",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\nb\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}, \"messageId\": \"a\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\nb",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\nb\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\"}, \"messageId\": null}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "ab",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"ab\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"12\"}, \"messageId\": \"a\"}, {\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"completed\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \" ok\"}, \"messageId\": \"a\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "12 ok",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"12 ok\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"12\"}, \"messageId\": \"a\"}, {\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"completed\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \" ok\"}, \"messageId\": \"a\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "12 ok",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"12 ok\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\"}, \"messageId\": 5}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}, \"messageId\": 5}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"c\"}, \"messageId\": \"5\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "ab\nc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"ab\\nc\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"hi \\ud83d\"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\ude00 done\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "hi \ud83d\ude00 done",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"hi \\ud83d\\ude00 done\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"bad \\ud83d\"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"tail\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "bad \ufffdtail",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"bad \\ufffdtail\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"end \\ud83d\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "end \ufffd",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"end \\ufffd\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\ud83d\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "\ufffd",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\\ufffd\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\ud83d\"}, \"messageId\": \"a\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\ude00\"}, \"messageId\": \"b\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "\ud83d\ude00",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\\ud83d\\ude00\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\n\\ud83d\"}}, {\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\n\ufffdb",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\n\\ufffdb\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\ud83d\"}}, {\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"b\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\ufffd\nb",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\ufffd\\nb\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\ude00\"}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"x\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "\ufffdx",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\\ufffdx\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\ud83d\\ude00\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "\ud83d\ude00",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\\ud83d\\ude00\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67\u200d\ud83d\udc66",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\\ud83d\\udc68\\u200d\\ud83d\\udc69\\u200d\\ud83d\\udc67\\u200d\\ud83d\\udc66\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\\t\\n\\u000b\\f\\r\\u001c\\u001d\\u001e\\u001f \\u0085\\u00a0\\u1680\\u2000\\u2005\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000RESULT: x\\t\\n\\u000b\\f\\r\\u001c\\u001d\\u001e\\u001f \\u0085\\u00a0\\u1680\\u2000\\u2005\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "\t\n\u000b\f\n\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000RESULT: x\t\n\u000b\f\n\u001c\u001d\u001e\u001f \u0085\u00a0\u1680\u2000\u2005\u200a\u2028\u2029\u202f\u205f\u3000",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\\t\\n\\u000b\\f\\n\\u001c\\u001d\\u001e\\u001f \\u0085\\u00a0\\u1680\\u2000\\u2005\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000RESULT: x\\t\\n\\u000b\\f\\n\\u001c\\u001d\\u001e\\u001f \\u0085\\u00a0\\u1680\\u2000\\u2005\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\", \"result\": \"x\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"x\"}}, null, 5, [], {}, {\"sessionUpdate\": null}, {\"sessionUpdate\": \"agent_message_chunk\"}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"y\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "xy",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"xy\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_thought_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a thought\"}}, {\"sessionUpdate\": \"user_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"asked\"}}, {\"sessionUpdate\": \"plan\", \"entries\": []}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"completed\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"failed\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"pending\"}, {\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"u\", \"title\": \"a tool\", \"status\": \"completed\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"in_progress\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": 5, \"title\": \"a tool\", \"status\": \"pending\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"pending\"}, {\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\"}, {\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"odd\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"pending\"}, {\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"failed\"}, {\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": \"in_progress\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": [\"completed\"]}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": 0}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": false}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": []}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": {}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": 0.0}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": 1}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": true}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call_update\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": [\"x\"]}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"tool_call\", \"toolCallId\": \"t\", \"title\": \"a tool\", \"status\": 0}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [
+    "t"
+   ],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": null}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": \"plain\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "plain",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"plain\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": \"\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": 5}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": []}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"text\": \"a\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": 5}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"image\", \"data\": \"x\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"resource_link\", \"uri\": \"file:///x\", \"name\": \"x\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"resource_link\", \"text\": \"with a text\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "with a text",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"with a text\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": [{\"type\": \"text\", \"text\": \"in a list\"}]}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\nRESULT: b\\nc\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\nRESULT: b\nc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\nRESULT: b\\nc\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\rRESULT: b\\rc\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\nRESULT: b\nc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\nRESULT: b\\nc\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\r\\nRESULT: b\\r\\nc\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\nRESULT: b\nc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\nRESULT: b\\nc\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\u000bRESULT: b\\u000bc\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\u000bRESULT: b\u000bc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\u000bRESULT: b\\u000bc\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\fRESULT: b\\fc\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\fRESULT: b\fc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\fRESULT: b\\fc\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\u001cRESULT: b\\u001cc\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\u001cRESULT: b\u001cc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\u001cRESULT: b\\u001cc\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\u001dRESULT: b\\u001dc\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\u001dRESULT: b\u001dc",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\u001dRESULT: b\\u001dc\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\u001eRESULT: b\\u001ec\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\u001eRESULT: b\u001ec",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\u001eRESULT: b\\u001ec\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\u0085RESULT: b\\u0085c\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\u0085RESULT: b\u0085c",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\u0085RESULT: b\\u0085c\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\u2028RESULT: b\\u2028c\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\u2028RESULT: b\u2028c",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\u2028RESULT: b\\u2028c\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"a\\u2029RESULT: b\\u2029c\"}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "a\u2029RESULT: b\u2029c",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"a\\u2029RESULT: b\\u2029c\", \"result\": \"b\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}, \"messageId\": 1.5}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: whole\"}, \"messageId\": 1.5}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"next\"}, \"messageId\": 2.5}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: whole\nnext",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: whole\\nnext\", \"result\": \"whole\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}, \"messageId\": [\"a\"]}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: whole\"}, \"messageId\": [\"a\"]}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"next\"}, \"messageId\": [\"b\"]}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: whole\nnext",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: whole\\nnext\", \"result\": \"whole\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}, \"messageId\": {\"a\": 1}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: whole\"}, \"messageId\": {\"a\": 1}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"next\"}, \"messageId\": {\"a\": 2}}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: whole\nnext",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: whole\\nnext\", \"result\": \"whole\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}, \"messageId\": {\"a\": [1.5]}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: whole\"}, \"messageId\": {\"a\": [1.5]}}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"next\"}, \"messageId\": \"x\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: whole\nnext",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: whole\\nnext\", \"result\": \"whole\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}, \"messageId\": true}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: whole\"}, \"messageId\": true}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"next\"}, \"messageId\": false}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: whole\nnext",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: whole\\nnext\", \"result\": \"whole\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}, \"messageId\": 100000000000000000000}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: whole\"}, \"messageId\": 100000000000000000000}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"next\"}, \"messageId\": 100000000000000000001}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: whole\nnext",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: whole\\nnext\", \"result\": \"whole\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RES\"}, \"messageId\": 1.5}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"ULT: whole\"}, \"messageId\": 1.5}, {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"next\"}, \"messageId\": \"1.5\"}]",
+   "stop": "{\"stopReason\": \"end_turn\"}",
+   "log": "RESULT: whole\nnext",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: whole\\nnext\", \"result\": \"whole\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "{\"stopReason\": \"refusal\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": \"FAIL refusal\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "{\"stopReason\": \"refusal\"}",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": \"FAIL refusal\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "{\"stopReason\": \"refusal\"}",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "{\"stopReason\": \"max_tokens\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": \"FAIL max_tokens\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "{\"stopReason\": \"max_tokens\"}",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": \"FAIL max_tokens\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "{\"stopReason\": \"max_tokens\"}",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "{\"stopReason\": \"max_turn_requests\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": \"FAIL max_turn_requests\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "{\"stopReason\": \"max_turn_requests\"}",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": \"FAIL max_turn_requests\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "{\"stopReason\": \"max_turn_requests\"}",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "{\"stopReason\": \"cancelled\"}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"done\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "{\"stopReason\": \"cancelled\"}",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"done\", \"preview\": \"words\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "{\"stopReason\": \"cancelled\"}",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"done\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "{\"stopReason\": null}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "{\"stopReason\": null}",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "{\"stopReason\": null}",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "{\"stopReason\": 5}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "{\"stopReason\": 5}",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "{\"stopReason\": 5}",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "null",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "null",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "null",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "\"end_turn\"",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "\"end_turn\"",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "\"end_turn\"",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "{}",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "{}",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "{}",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[]",
+   "stop": "[]",
+   "log": "",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"words\"}}]",
+   "stop": "[]",
+   "log": "words",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"words\", \"result\": null, \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  },
+  {
+   "updates": "[{\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"RESULT: said\"}}]",
+   "stop": "[]",
+   "log": "RESULT: said",
+   "tools": [],
+   "fields": "{\"activity\": \"waiting_for_input\", \"preview\": \"RESULT: said\", \"result\": \"said\", \"duration_sec\": null, \"process_exit_code\": null, \"settled\": true, \"files\": []}"
+  }
+ ],
+ "lines": [
+  {
+   "line": "",
+   "message": null
+  },
+  {
+   "line": " ",
+   "message": null
+  },
+  {
+   "line": "{}",
+   "message": "{}"
+  },
+  {
+   "line": "\r",
+   "message": null
+  },
+  {
+   "line": "{\"a\": 1}\r",
+   "message": "{\"a\": 1}"
+  },
+  {
+   "line": " \t{\"a\": 1} ",
+   "message": "{\"a\": 1}"
+  },
+  {
+   "line": "[1]",
+   "message": null
+  },
+  {
+   "line": "7",
+   "message": null
+  },
+  {
+   "line": "\"x\"",
+   "message": null
+  },
+  {
+   "line": "null",
+   "message": null
+  },
+  {
+   "line": "debug",
+   "message": null
+  },
+  {
+   "line": "{\"half\": ",
+   "message": null
+  },
+  {
+   "line": "{\"a\": 1} x",
+   "message": null
+  },
+  {
+   "line": "{\"a\": 1}{\"b\": 2}",
+   "message": null
+  },
+  {
+   "line": "\u00ff\u00fe",
+   "message": null
+  },
+  {
+   "line": "{\"a\": \"\u00ff\"}",
+   "message": "{\"a\": \"\\ufffd\"}"
+  },
+  {
+   "line": "\u00ef\u00bb\u00bf{\"a\": 1}",
+   "message": null
+  },
+  {
+   "line": "{\"a\": NaN}",
+   "message": "{\"a\": NaN}"
+  },
+  {
+   "line": "{\"a\": \"\\ud83d\"}",
+   "message": "{\"a\": \"\\ud83d\"}"
+  },
+  {
+   "line": "{\"a\": 1, \"a\": 2}",
+   "message": "{\"a\": 2}"
+  },
+  {
+   "line": "\u00e3\u0080\u0080{\"a\": 1}\u00e2\u0080\u00a8",
+   "message": "{\"a\": 1}"
+  },
+  {
+   "line": "{\"a\": 1,}",
+   "message": null
+  },
+  {
+   "line": "{'a': 1}",
+   "message": null
+  },
+  {
+   "line": "{\"a\": 1.0, \"b\": 12345678901234567890}",
+   "message": "{\"a\": 1.0, \"b\": 12345678901234567890}"
+  }
+ ],
+ "asked": [
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"session/request_permission\", \"params\": {\"options\": [{\"optionId\": \"ra\", \"name\": \"n\", \"kind\": \"reject_always\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}, {\"optionId\": \"ro\", \"name\": \"n\", \"kind\": \"reject_once\"}, {\"optionId\": \"ao\", \"name\": \"n\", \"kind\": \"allow_once\"}]}}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {\"outcome\": {\"outcome\": \"selected\", \"optionId\": \"ao\"}}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": \"q\", \"method\": \"session/request_permission\", \"params\": {}}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": \"q\", \"result\": {\"outcome\": {\"outcome\": \"cancelled\"}}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": 1.0, \"method\": \"session/request_permission\", \"params\": null}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": 1.0, \"result\": {\"outcome\": {\"outcome\": \"cancelled\"}}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": 0, \"method\": \"session/request_permission\", \"params\": [[{\"optionId\": \"ra\", \"name\": \"n\", \"kind\": \"reject_always\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}, {\"optionId\": \"ro\", \"name\": \"n\", \"kind\": \"reject_once\"}, {\"optionId\": \"ao\", \"name\": \"n\", \"kind\": \"allow_once\"}]]}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": 0, \"result\": {\"outcome\": {\"outcome\": \"cancelled\"}}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": [1], \"method\": \"session/request_permission\", \"params\": {\"options\": [{\"optionId\": \"ra\", \"name\": \"n\", \"kind\": \"reject_always\"}, {\"optionId\": \"aa\", \"name\": \"n\", \"kind\": \"allow_always\"}, {\"optionId\": \"ro\", \"name\": \"n\", \"kind\": \"reject_once\"}, {\"optionId\": \"ao\", \"name\": \"n\", \"kind\": \"allow_once\"}]}}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": [1], \"result\": {\"outcome\": {\"outcome\": \"selected\", \"optionId\": \"ao\"}}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": 12345678901234567890, \"method\": \"fs/read_text_file\", \"params\": {\"path\": \"/x\"}}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": 12345678901234567890, \"error\": {\"code\": -32601, \"message\": \"method not found\"}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"\", \"params\": {}}",
+   "answer": null
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": null, \"method\": \"x\", \"params\": {}}",
+   "answer": null
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": \"a\", \"method\": 5, \"params\": {}}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": \"a\", \"error\": {\"code\": -32601, \"message\": \"method not found\"}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": \"a\", \"method\": [\"x\"], \"params\": {}}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": \"a\", \"error\": {\"code\": -32601, \"message\": \"method not found\"}}"
+  },
+  {
+   "message": "{\"jsonrpc\": \"2.0\", \"id\": 3, \"method\": \"session/update\", \"params\": {\"update\": {\"sessionUpdate\": \"agent_message_chunk\", \"content\": {\"type\": \"text\", \"text\": \"x\"}}}}",
+   "answer": "{\"jsonrpc\": \"2.0\", \"id\": 3, \"error\": {\"code\": -32601, \"message\": \"method not found\"}}"
+  }
+ ]
+}

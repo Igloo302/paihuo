@@ -235,8 +235,10 @@ class BridgeHttpTest(ServerCase):
             port=None,
             on_started=None,
             stop_event=None,
+            model=None,
+            effort=None,
         ):
-            calls.append((prompt, target_id, tab_url, create_new))
+            calls.append((prompt, target_id, tab_url, create_new, model, effort))
             if on_started:
                 on_started({"target_id": "tab-42"})
             if prompt == "block":
@@ -273,7 +275,7 @@ class BridgeHttpTest(ServerCase):
             },
         )
         self.assertEqual(status, 200, payload)
-        self.assertEqual(payload["ignored"], ["folder", "model", "effort"])
+        self.assertEqual(payload["ignored"], ["folder"])
         sid = payload["sid"]
         self.assertEqual(self.wait(sid), "done")
         self.assertEqual(self.result(sid)["result"], "gem ok 1")
@@ -281,14 +283,21 @@ class BridgeHttpTest(ServerCase):
         self.assertEqual((row["kind"], row["target"]), ("gemini", "gemini:web"))
 
         # Multi-turn send reuses target_id/tab_url and create_new=False
-        self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "second"})[0], 200)
+        self.assertEqual(
+            self.call(
+                "POST",
+                "/send",
+                {"sid": sid, "text": "second", "model": "neon", "effort": "low"},
+            )[0],
+            200,
+        )
         self.assertEqual(self.wait(sid), "done")
         self.assertEqual(self.result(sid)["result"], "gem ok 2")
         self.assertEqual(
             calls,
             [
-                ("first", None, None, True),
-                ("second", "tab-42", "https://gemini.google.com/app/c1", False),
+                ("first", None, None, True, "pro", "high"),
+                ("second", "tab-42", "https://gemini.google.com/app/c1", False, "neon", "low"),
             ],
         )
 
@@ -431,6 +440,35 @@ class BridgeHttpTest(ServerCase):
         self.mod.stop_all("paihuo stopped")
         self.assertEqual(self.wait(sid2), "failed")
         self.assertEqual(self.result(sid2)["result"], "FAIL paihuo stopped")
+
+    def test_a_full_disk_loses_neither_the_end_nor_the_log(self):
+        done = {"status": "done", "bot_id": "1", "text": "some words\nRESULT: kept", "result": "kept"}
+        for target, module in (
+            ("grokbot:desktop", self.mod.grokbot_desktop),
+            ("gemini:web", self.mod.gemini_web),
+            ("doubao:desktop", self.mod.doubao_desktop),
+        ):
+            module.run_turn = lambda *_args, **_options: done
+            repair = self.full_disk()
+            sid = self.start(target)
+            self.assertEqual(self.wait(sid), "done", target)
+            repair()
+            self.mod.record_ends()
+            before = self.mod.registry_session(sid), self.show(sid)
+            self.assertEqual((before[0]["activity"], before[0]["result"]), ("done", "kept"), target)
+            if target != "doubao:desktop":  # It takes no second message.
+                with mock.patch.object(self.mod, "save_registry", side_effect=OSError("disk full")):
+                    self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 500)
+                self.assertEqual((self.mod.registry_session(sid), self.show(sid)), before, target)
+                self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 200)
+                self.assertEqual(self.wait(sid), "done", target)
+
+    def test_an_outcome_that_is_no_json_stops_nothing_else(self):
+        self.mod.grokbot_desktop.run_turn = lambda *_a, **_kw: {"status": "done", "bot": object(), "text": "x"}
+        sid = self.start("grokbot:desktop")
+        self.assertEqual(self.wait(sid), "failed")
+        self.assertIn("JSON", self.result(sid)["result"])
+        self.assertEqual(self.wait(self.start("cli:echo")), "done")
 
     def test_unknown_ambiguous_sids_and_cleanup(self):
         self.fake_island("print('island was called')\n")
@@ -709,6 +747,8 @@ class GeminiTabTest(ServerCase):
 
         def open_tab(url):
             opened.append(url)
+            if not kwargs.get("create_new"):  # In this case it does not show up in the list, and nobody waits for ever.
+                rows.append({"type": "page", "id": "new", "url": url, "webSocketDebuggerUrl": socket_url})
             return "new"
 
         def send(_cdp, method, params=None, **_kwargs):

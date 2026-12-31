@@ -1,5 +1,6 @@
 """For authors: --check-plugin, the example plugin and what docs/plugins.md says."""
 
+import concurrent.futures
 import contextlib
 import io
 import json
@@ -15,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 
+from tests import outside
 from tests.harness import MISSING, ROOT, STUB_PLUGIN, PluginCase, is_running
 
 EXAMPLE = os.path.join(ROOT, "examples", "plugin-echo")
@@ -42,8 +44,9 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 def run_check(folder, *args):
     """Run the command in this folder; returns (exit code, stdout, stderr)."""
+    command = outside.command() or [sys.executable, "-B", os.path.join(folder, "paihuo.py")]
     done = subprocess.run(
-        [sys.executable, "-B", os.path.join(folder, "paihuo.py")] + list(args),
+        command + list(args),
         cwd=folder,
         # If the server started by mistake, it would refuse this port and end.
         env=dict(os.environ, PAIHUO_PORT="0"),
@@ -114,15 +117,13 @@ class CommandTest(unittest.TestCase):
         """Also if its window is closed, which can send the signal twice."""
         path = self.slow_plugin("signal.signal(signal.SIGTERM, signal.SIG_IGN)")
         turn = ["--prompt", "x"]
-        for signum, args, again in (
-            (signal.SIGTERM, turn, False),
-            (signal.SIGHUP, turn, False),
-            (signal.SIGHUP, turn, True),
-            (signal.SIGHUP, [], False),  # It is waiting for the plugin to end.
-        ):
-            with self.subTest(signum, args=args, again=again):
-                command = ["paihuo.py", "--check-plugin", path] + args
-                self.end_check(command, signum, again)
+        command = ["paihuo.py", "--check-plugin", path]
+        self.at_once(
+            (command + turn, signal.SIGTERM, False),
+            (command + turn, signal.SIGHUP, False),
+            (command + turn, signal.SIGHUP, True),
+            (command, signal.SIGHUP, False),  # It is waiting for the plugin to end.
+        )
 
     def test_the_command_paihuo_waits_for_the_end_of_the_plugin(self):
         """This one needs two seconds. Ctrl-C goes to the check too, kill does not."""
@@ -130,9 +131,7 @@ class CommandTest(unittest.TestCase):
         path = self.slow_plugin("signal.signal(signal.SIGTERM, signal.SIG_IGN)")
         command = ["paihuo_cli.py", "check-plugin", "--dir", self.dir, path]
         command += ["--prompt", "x"]
-        for send in (os.killpg, os.kill):
-            with self.subTest(send.__name__):
-                self.end_check(command, signal.SIGINT, send=send, status=130)
+        self.at_once(*[(command, signal.SIGINT, False, send, 130) for send in (os.killpg, os.kill)])
 
     def test_ctrl_c_with_json_ends_the_plugin_too(self):
         shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.dir)
@@ -159,6 +158,13 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((proc.returncode, err), (130, b""), out)
         self.assertEqual(json.loads(out.decode("utf-8"))["exit_code"], 130)
 
+    def at_once(self, *checks):
+        """end_check() for each of them, side by side: each waits for two seconds."""
+        with concurrent.futures.ThreadPoolExecutor(len(checks)) as pool:
+            for check, job in [(check, pool.submit(self.end_check, *check)) for check in checks]:
+                with self.subTest(check=check):
+                    job.result()
+
     def end_check(self, args, signum, again=False, send=os.killpg, status=1):
         code = (
             # nohup starts the tests with the first one ignored, "&" in a script
@@ -169,8 +175,7 @@ class CommandTest(unittest.TestCase):
         )
         command = [sys.executable, "-c", code, os.path.join(self.dir, args[0])]
         command += args[1:]
-        temporary = os.path.join(self.dir, "tmp")
-        os.makedirs(temporary, exist_ok=True)
+        temporary = tempfile.mkdtemp(dir=self.dir)
         proc = subprocess.Popen(
             command,
             env=dict(os.environ, TMPDIR=temporary),

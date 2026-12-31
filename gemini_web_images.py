@@ -15,6 +15,8 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import struct
 import sys
 import time
 import urllib.parse
@@ -27,9 +29,18 @@ MAX_IMAGES_PER_TURN = 20
 IO_CHUNK_SIZE = 1024 * 1024
 FETCH_TIMEOUT_SEC = 30
 IMAGE_WAIT_SEC = 15
+IMAGE_DOWNLOAD_RETRIES = 2
+IMAGE_RETRY_DELAY_SEC = 1.0
+UI_DOWNLOAD_WAIT_SEC = 20
+UI_DOWNLOAD_MIN_DIM = 1024
 ALLOWED_SCHEMES = ("http", "https", "data", "blob")
 _PREFIX_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _LH3_SIZE_RE = re.compile(r"=[sw]\d+[^/?#]*$")
+_LH3_ANY_EQ_RE = re.compile(r"=[^/?#]+$")
+_NON_RETRYABLE_ERR_RE = re.compile(
+    r"unsupported URL scheme|exceeds .* byte limit|not a data URL|SVG data URLs|malformed data URL|invalid base64",
+    re.IGNORECASE,
+)
 
 _GW_MODULE = None
 
@@ -176,17 +187,86 @@ def _check_stop(stop_event, stopped_cls):
         raise (stopped_cls or RuntimeError)("stopped")
 
 
+def _image_dimensions(data, ext=""):
+    """Parse (width, height) from PNG, JPEG, or WEBP bytes using stdlib only."""
+    if not isinstance(data, (bytes, bytearray)):
+        return None, None
+    buf = bytes(data)
+    ext = (ext or "").lower()
+    try:
+        if ext == ".png" or buf.startswith(b"\x89PNG\r\n\x1a\n"):
+            if len(buf) >= 24 and buf[12:16] == b"IHDR":
+                w, h = struct.unpack(">II", buf[16:24])
+                return int(w), int(h)
+        if ext in (".jpg", ".jpeg") or buf.startswith(b"\xff\xd8\xff"):
+            i = 2
+            n = len(buf)
+            while i < n:
+                if buf[i] != 0xFF:
+                    i += 1
+                    continue
+                while i < n and buf[i] == 0xFF:
+                    i += 1
+                if i >= n:
+                    break
+                marker = buf[i]
+                i += 1
+                if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                    continue
+                if i + 2 > n:
+                    break
+                seg_len = struct.unpack(">H", buf[i : i + 2])[0]
+                if seg_len < 2 or i + seg_len > n:
+                    break
+                if marker in (
+                    0xC0, 0xC1, 0xC2, 0xC3,
+                    0xC5, 0xC6, 0xC7,
+                    0xC9, 0xCA, 0xCB,
+                    0xCD, 0xCE, 0xCF,
+                ) and seg_len >= 7:
+                    h, w = struct.unpack(">HH", buf[i + 3 : i + 7])
+                    return int(w), int(h)
+                i += seg_len
+        if ext == ".webp" or (len(buf) >= 12 and buf[:4] == b"RIFF" and buf[8:12] == b"WEBP"):
+            if len(buf) >= 30 and buf[12:16] == b"VP8X":
+                w = 1 + int.from_bytes(buf[24:27], "little")
+                h = 1 + int.from_bytes(buf[27:30], "little")
+                return w, h
+            if len(buf) >= 30 and buf[12:16] == b"VP8 " and buf[23:26] == b"\x9d\x01\x2a":
+                w, h = struct.unpack("<HH", buf[26:30])
+                return int(w & 0x3FFF), int(h & 0x3FFF)
+            if len(buf) >= 25 and buf[12:16] == b"VP8L" and buf[20] == 0x2F:
+                b0, b1, b2, b3 = buf[21], buf[22], buf[23], buf[24]
+                w = 1 + (((b1 & 0x3F) << 8) | b0)
+                h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+                return int(w), int(h)
+    except (struct.error, ValueError, IndexError):
+        return None, None
+    return None, None
+
+
 def _full_size_candidates(url):
-    """Return [=s0 variant, original] for lh3.googleusercontent.com sized URLs."""
+    """Return full-size candidates [=s0, =s2048, original] for googleusercontent.com URLs."""
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
     is_google = host == "googleusercontent.com" or host.endswith(".googleusercontent.com")
-    if is_google and _LH3_SIZE_RE.search(parsed.path):
-        new_path = _LH3_SIZE_RE.sub("=s0", parsed.path)
-        upgraded = urllib.parse.urlunparse(parsed._replace(path=new_path))
-        if upgraded != url:
-            return [upgraded, url]
-    return [url]
+    if not is_google:
+        return [url]
+    candidates = []
+    if _LH3_SIZE_RE.search(parsed.path):
+        for suffix in ("=s0", "=s2048"):
+            new_path = _LH3_SIZE_RE.sub(suffix, parsed.path)
+            upgraded = urllib.parse.urlunparse(parsed._replace(path=new_path))
+            if upgraded not in candidates:
+                candidates.append(upgraded)
+    elif not _LH3_ANY_EQ_RE.search(parsed.path):
+        for suffix in ("=s0", "=s2048"):
+            upgraded = urllib.parse.urlunparse(parsed._replace(path=parsed.path + suffix))
+            if upgraded not in candidates:
+                candidates.append(upgraded)
+    if url not in candidates:
+        candidates.append(url)
+    return candidates
 
 
 def _collect_frame_ids(tree):
@@ -368,7 +448,219 @@ def _fetch_via_page_eval(cdp, url, deadline=None):
     return raw, ext, mime, method
 
 
-def _download_one(
+def _pause_with_stop(stop_event, seconds, stopped_cls=None):
+    if stop_event is None:
+        time.sleep(seconds)
+    elif stop_event.wait(seconds):
+        raise (stopped_cls or RuntimeError)("stopped")
+
+
+def _download_via_ui_button(
+    cdp,
+    out_dir,
+    button_index=0,
+    port=None,
+    stop_event=None,
+    stopped_cls=None,
+    deadline=None,
+    response_start_index=None,
+):
+    """Click Gemini's full-size download button or overflow menu Download item.
+
+    First probes DOM read-only so no temp directory or browser WS is created
+    when no download trigger is present.
+    """
+    start_idx_js = "null" if response_start_index is None else str(int(response_start_index))
+    probe = cdp.eval(
+        r"""((startIdx, btnIdx) => {
+          const allMrs = [...document.querySelectorAll("model-response")];
+          const scope = (startIdx === null) ? [document] : allMrs.slice(Math.max(0, startIdx));
+          const directSel = [
+            'button[aria-label*="Download full size"]',
+            'button[aria-label*="下载完整尺寸"]',
+            'button[aria-label*="下载原图"]',
+            'button[data-test-id*="download-generated-image"]'
+          ].join(", ");
+          const overflowSel = [
+            'generated-image-overflow-menu button',
+            'generated-image button[aria-label*="More options"]',
+            'generated-image button[aria-label*="更多"]'
+          ].join(", ");
+          const isVisible = (el) => el && el.offsetParent !== null;
+          const direct = [];
+          const overflow = [];
+          for (const root of scope) {
+            for (const b of root.querySelectorAll(directSel)) {
+              if (isVisible(b) && !direct.includes(b)) direct.push(b);
+            }
+            for (const b of root.querySelectorAll(overflowSel)) {
+              if (isVisible(b) && !overflow.includes(b)) overflow.push(b);
+            }
+          }
+          if (btnIdx < direct.length) {
+            return { mode: "direct", found: true };
+          }
+          if (btnIdx < overflow.length) {
+            return { mode: "overflow", found: true };
+          }
+          return { mode: "none", found: false, directCount: direct.length, overflowCount: overflow.length };
+        })(%s, %d)"""
+        % (start_idx_js, int(button_index)),
+        timeout=_call_timeout(deadline),
+    )
+    if not isinstance(probe, dict) or not probe.get("found"):
+        raise ValueError("no full-size download button found for image index %d" % int(button_index))
+
+    gw = _get_gemini_web()
+    abs_out_dir = os.path.abspath(os.path.expanduser(out_dir))
+    os.makedirs(abs_out_dir, mode=0o700, exist_ok=True)
+    tmp_dir = os.path.join(abs_out_dir, ".cdp-dl-%d-%d" % (os.getpid(), time.time_ns()))
+    os.makedirs(tmp_dir, mode=0o700, exist_ok=True)
+    bcdp = None
+    menu_opened = False
+    try:
+        target_port = gw.CDP_PORT if port is None else port
+        st = gw.cdp_status(target_port)
+        browser_ws = (st.get("ws_url") or "").strip() if isinstance(st, dict) else ""
+        if browser_ws:
+            try:
+                bcdp = gw.CDP(gw._WS(browser_ws), stop_event=stop_event)
+                bcdp.send(
+                    "Browser.setDownloadBehavior",
+                    {"behavior": "allow", "downloadPath": tmp_dir, "eventsEnabled": True},
+                    timeout=_call_timeout(deadline),
+                )
+            except Exception as exc:
+                if stopped_cls is not None and isinstance(exc, stopped_cls):
+                    raise
+                sys.stderr.write("Browser.setDownloadBehavior warning: %s\n" % exc)
+        cdp.send(
+            "Page.setDownloadBehavior",
+            {"behavior": "allow", "downloadPath": tmp_dir},
+            timeout=_call_timeout(deadline),
+        )
+        _pause_with_stop(stop_event, 0.5, stopped_cls)
+
+        mode = probe.get("mode")
+        scrolled = cdp.eval(
+            r"""((startIdx, btnIdx, mode) => {
+              const allMrs = [...document.querySelectorAll("model-response")];
+              const scope = (startIdx === null) ? [document] : allMrs.slice(Math.max(0, startIdx));
+              const sel = mode === "direct"
+                ? 'button[aria-label*="Download full size"], button[aria-label*="下载完整尺寸"], button[aria-label*="下载原图"], button[data-test-id*="download-generated-image"]'
+                : 'generated-image-overflow-menu button, generated-image button[aria-label*="More options"], generated-image button[aria-label*="更多"]';
+              const isVisible = (el) => el && el.offsetParent !== null;
+              const btns = [];
+              for (const root of scope) {
+                for (const b of root.querySelectorAll(sel)) {
+                  if (isVisible(b) && !btns.includes(b)) btns.push(b);
+                }
+              }
+              if (btnIdx >= btns.length) return false;
+              btns[btnIdx].scrollIntoView({ block: "center" });
+              return true;
+            })(%s, %d, %s)"""
+            % (start_idx_js, int(button_index), json.dumps(mode)),
+            timeout=_call_timeout(deadline),
+        )
+        if not scrolled:
+            raise ValueError("download trigger disappeared for image index %d" % int(button_index))
+
+        _pause_with_stop(stop_event, 0.5, stopped_cls)
+        clicked = cdp.eval(
+            r"""((startIdx, btnIdx, mode) => {
+              const allMrs = [...document.querySelectorAll("model-response")];
+              const scope = (startIdx === null) ? [document] : allMrs.slice(Math.max(0, startIdx));
+              const sel = mode === "direct"
+                ? 'button[aria-label*="Download full size"], button[aria-label*="下载完整尺寸"], button[aria-label*="下载原图"], button[data-test-id*="download-generated-image"]'
+                : 'generated-image-overflow-menu button, generated-image button[aria-label*="More options"], generated-image button[aria-label*="更多"]';
+              const isVisible = (el) => el && el.offsetParent !== null;
+              const btns = [];
+              for (const root of scope) {
+                for (const b of root.querySelectorAll(sel)) {
+                  if (isVisible(b) && !btns.includes(b)) btns.push(b);
+                }
+              }
+              if (btnIdx >= btns.length) return false;
+              btns[btnIdx].click();
+              return true;
+            })(%s, %d, %s)"""
+            % (start_idx_js, int(button_index), json.dumps(mode)),
+            timeout=_call_timeout(deadline),
+        )
+        if not clicked:
+            raise ValueError("failed to click %s download trigger" % mode)
+
+        if mode == "overflow":
+            menu_opened = True
+            _pause_with_stop(stop_event, 0.5, stopped_cls)
+            item_clicked = cdp.eval(
+                r"""(() => {
+                  const items = [...document.querySelectorAll('.cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane .mat-mdc-menu-item')];
+                  const hit = items.find((el) => /^(Download|下载)/i.test((el.innerText || "").trim()));
+                  if (!hit) return false;
+                  hit.click();
+                  return true;
+                })()""",
+                timeout=_call_timeout(deadline),
+            )
+            if not item_clicked:
+                raise ValueError("Download menu item not found inside overflow menu")
+            menu_opened = False
+
+        wait_end = time.time() + UI_DOWNLOAD_WAIT_SEC
+        if deadline is not None:
+            wait_end = min(wait_end, deadline)
+        while time.time() < wait_end:
+            _check_stop(stop_event, stopped_cls)
+            try:
+                entries = [
+                    f for f in os.listdir(tmp_dir)
+                    if not f.startswith(".") and not f.endswith(".crdownload")
+                ]
+            except OSError:
+                entries = []
+            if entries:
+                entries.sort(
+                    key=lambda fn: os.path.getmtime(os.path.join(tmp_dir, fn)),
+                    reverse=True,
+                )
+                src = os.path.join(tmp_dir, entries[0])
+                last_sz = -1
+                for _ in range(10):
+                    _check_stop(stop_event, stopped_cls)
+                    try:
+                        sz = os.path.getsize(src)
+                    except OSError:
+                        sz = -1
+                    if sz > 0 and sz == last_sz:
+                        break
+                    last_sz = sz
+                    _pause_with_stop(stop_event, 0.3, stopped_cls)
+                if last_sz > 0:
+                    with open(src, "rb") as fh:
+                        raw = fh.read()
+                    _check_size(raw)
+                    ext, mime = detect_image_type(raw)
+                    return raw, ext, mime, "ui_download"
+            _pause_with_stop(stop_event, 0.5, stopped_cls)
+        raise ValueError("UI download timed out waiting for file")
+    finally:
+        if menu_opened:
+            try:
+                saved_stop = getattr(cdp, "stop_event", None)
+                cdp.stop_event = None
+                cdp.send("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27, "nativeVirtualKeyCode": 27}, timeout=3)
+                cdp.send("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Escape", "code": "Escape", "windowsVirtualKeyCode": 27, "nativeVirtualKeyCode": 27}, timeout=3)
+                cdp.stop_event = saved_stop
+            except Exception:
+                pass
+        if bcdp is not None:
+            bcdp.close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def _download_one_attempt(
     cdp,
     url,
     frame_ids,
@@ -379,7 +671,7 @@ def _download_one(
     full_size,
     deadline=None,
 ):
-    """Fetch one image URL using allowed strategies. Return (raw, ext, mime, method)."""
+    """Single fetch attempt for one image URL. Return (raw, ext, mime, method)."""
     parsed = urllib.parse.urlparse(url)
     scheme = (parsed.scheme or "").lower()
     if scheme not in ALLOWED_SCHEMES:
@@ -440,6 +732,49 @@ def _download_one(
     raise ValueError("; ".join(errors) or "no download strategy succeeded")
 
 
+def _download_one(
+    cdp,
+    url,
+    frame_ids,
+    main_frame_id,
+    network_ready,
+    stop_event,
+    stopped_cls,
+    full_size,
+    deadline=None,
+):
+    """Fetch one image URL with bounded retries. Return (raw, ext, mime, method)."""
+    last_exc = None
+    attempts = 1 + IMAGE_DOWNLOAD_RETRIES
+    for attempt in range(attempts):
+        _check_stop(stop_event, stopped_cls)
+        if deadline is not None and time.time() >= deadline:
+            break
+        try:
+            return _download_one_attempt(
+                cdp,
+                url,
+                frame_ids,
+                main_frame_id,
+                network_ready,
+                stop_event,
+                stopped_cls,
+                full_size,
+                deadline=deadline,
+            )
+        except Exception as exc:
+            if stopped_cls is not None and isinstance(exc, stopped_cls):
+                raise
+            last_exc = exc
+            if _NON_RETRYABLE_ERR_RE.search(str(exc)):
+                raise
+            if attempt + 1 < attempts and (deadline is None or (deadline - time.time()) > IMAGE_RETRY_DELAY_SEC):
+                _pause_with_stop(stop_event, IMAGE_RETRY_DELAY_SEC, stopped_cls)
+    if last_exc is not None:
+        raise last_exc
+    raise ValueError("image download timed out")
+
+
 def download_images(
     cdp,
     urls,
@@ -449,6 +784,8 @@ def download_images(
     prefix="img",
     full_size=False,
     deadline=None,
+    port=None,
+    response_start_index=None,
 ):
     """Download image URLs over an active CDP session into out_dir."""
     gw = None
@@ -515,9 +852,12 @@ def download_images(
     for url in unique_urls:
         _check_stop(stop_event, stopped_cls)
         seq += 1
+        btn_idx = seq - 1
         if deadline is not None and time.time() >= deadline:
             errors.append({"url": url, "error": "image download timed out"})
             continue
+        best = None
+        fetch_err = None
         try:
             raw, ext, mime, method = _download_one(
                 cdp,
@@ -530,22 +870,74 @@ def download_images(
                 full_size,
                 deadline=deadline,
             )
-            path = save_image_bytes(raw, ext, abs_out_dir, seq, prefix=prefix)
-            files.append(path)
-            downloaded.append(
-                {
-                    "url": url,
-                    "path": path,
-                    "bytes": len(raw),
-                    "mime": mime,
-                    "method": method,
-                }
-            )
+            w, h = _image_dimensions(raw, ext)
+            best = (raw, ext, mime, method, w, h)
         except Exception as exc:
             if stopped_cls is not None and isinstance(exc, stopped_cls):
                 raise
             if stop_event is not None and stop_event.is_set():
                 raise (stopped_cls or RuntimeError)("stopped")
+            fetch_err = exc
+
+        if full_size and (deadline is None or time.time() < deadline):
+            scheme = (urllib.parse.urlparse(url).scheme or "").lower()
+            small = (
+                best is not None
+                and (best[4] or 0) < UI_DOWNLOAD_MIN_DIM
+                and (best[5] or 0) < UI_DOWNLOAD_MIN_DIM
+            )
+            if best is None or small or scheme == "blob":
+                try:
+                    u_raw, u_ext, u_mime, u_method = _download_via_ui_button(
+                        cdp,
+                        abs_out_dir,
+                        button_index=btn_idx,
+                        port=port,
+                        stop_event=stop_event,
+                        stopped_cls=stopped_cls,
+                        deadline=deadline,
+                        response_start_index=response_start_index,
+                    )
+                    u_w, u_h = _image_dimensions(u_raw, u_ext)
+                    if best is None:
+                        best = (u_raw, u_ext, u_mime, u_method, u_w, u_h)
+                    else:
+                        old_area = (best[4] or 0) * (best[5] or 0)
+                        new_area = (u_w or 0) * (u_h or 0)
+                        if new_area > old_area or (new_area == old_area and len(u_raw) > len(best[0])):
+                            best = (u_raw, u_ext, u_mime, u_method, u_w, u_h)
+                except Exception as ui_exc:
+                    if stopped_cls is not None and isinstance(ui_exc, stopped_cls):
+                        raise
+                    if stop_event is not None and stop_event.is_set():
+                        raise (stopped_cls or RuntimeError)("stopped")
+                    if best is None:
+                        fetch_err = ValueError(
+                            "%s; ui_download: %s" % (fetch_err or "download failed", ui_exc)
+                        )
+
+        if best is None:
+            errors.append({"url": url, "error": str(fetch_err or "download failed")})
+            continue
+
+        raw, ext, mime, method, w, h = best
+        try:
+            path = save_image_bytes(raw, ext, abs_out_dir, seq, prefix=prefix)
+            files.append(path)
+            entry = {
+                "url": url,
+                "path": path,
+                "bytes": len(raw),
+                "mime": mime,
+                "method": method,
+            }
+            if w is not None and h is not None:
+                entry["width"] = w
+                entry["height"] = h
+            downloaded.append(entry)
+        except Exception as exc:
+            if stopped_cls is not None and isinstance(exc, stopped_cls):
+                raise
             errors.append({"url": url, "error": str(exc)})
 
     return {

@@ -426,7 +426,7 @@ def health_fields(v):
 def health_counts(v):
     answer = v.get("/health")
     counts = dict(answer.field("targets") or {})
-    fields = {"status", "version", "targets", "island", "hint"}
+    fields = {"status", "version", "targets", "island", "hint", "paused"}
     right = counts != {} and set(counts) <= KINDS and set(answer.json) <= fields
     island = counts.pop("island", None)
     right = right and all(is_count(count) for count in counts.values())

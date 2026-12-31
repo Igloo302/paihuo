@@ -7,7 +7,7 @@ very last check is about all answers that have come.
 import re
 import time
 
-from .basics import NO_PEER
+from .basics import ISLAND, NO_PEER
 from .client import (
     FACE,
     FAILS,
@@ -79,8 +79,9 @@ def is_summary(text, rows):
     parts += ["%d %s" % (count[name], name) for name in STATES[1:] if count[name]]
     right = len(str(text)) <= SUMMARY_MAX and first == ", ".join(parts)
     if len(lines) != len(rows) or not lines[-1].startswith("- ["):
-        said = re.findall(r"\d+", lines.pop() if lines else "")
-        right = right and len(lines) < len(rows) and str(len(rows) - len(lines)) in said
+        last = lines.pop() if lines else ""  # Not the line of a row, whose name may have any number.
+        right = right and len(lines) < len(rows) and not is_line(last, rows[len(lines)])
+        right = right and str(len(rows) - len(lines)) in re.findall(r"\d+", last)
     return right and all(map(is_line, lines, rows))
 
 
@@ -243,6 +244,21 @@ def wait_peers(v):
     due += [(sid, None, "") for sid in sids[len(good) :]]
     must([(row.get("sid"), row.get("activity"), row["result"]) for row in rows] == due, answer)
     return must(all(is_text(row.get("error")) for row in rows[len(good) :]), answer)
+
+
+@check("2.3", "wait-island", "null, and not over, for a sid that only Vibe Island may know")
+def wait_island(v):
+    """Whether Vibe Island answers just now or not. Only without it that is over at once."""
+    state = v.get("/health").field("island")
+    if state not in ISLAND:
+        raise Skip("/health does not say whether Vibe Island is installed")
+    answer = v.get("/wait", sids=v.nobody, timeout=1)
+    [row] = answered(answer, 1)
+    if state == "missing":
+        right = row.get("activity") == "failed" and is_text(row.get("error"))
+    else:
+        right = row.get("activity", "") is None and row["result"] == ""
+    return must(right, "Vibe Island is %s: %s" % (state, answer))
 
 
 # With a target: one message, and five more with --queue

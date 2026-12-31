@@ -7,13 +7,15 @@ checker must report that check and no other.
 
 import ast
 import contextlib
+import glob
 import http.client
 import io
 import json
 import os
 import re
+import shlex
 import shutil
-import socket
+import signal
 import subprocess
 import sys
 import socketserver
@@ -22,16 +24,23 @@ import threading
 import time
 import unittest
 from collections import namedtuple
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from tests.conformance import client, command
+from tests import quick
+from tests.conformance import client, command  # First: this gives the checks their order.
+from tests.conformance.batches import is_summary
 from tests.conformance.client import CHECKS, TEXT
-from tests.harness import ROOT, PluginCase, load_module, write_state_dir
+from tests.conformance.lifecycle import checks as lifecycle
+from tests.conformance.lifecycle import command as lifecycle_command
+from tests.conformance.lifecycle import router
+from tests.conformance.lifecycle.command import LONG_ONES, each_check, visit
+from tests.harness import ROOT, PluginCase, free_port, load_module, write_state_dir
 from tests.test_cli_sessions import memory_targets
 
 CHECKER = os.path.join(ROOT, "tests", "conformance")
+LIFECYCLE = os.path.join(CHECKER, "lifecycle")
 Call = namedtuple("Call", "method path headers body")
 Reply = namedtuple("Reply", "status headers body")
 SLOW = "import time; time.sleep(3); print('RESULT: almost'); print('RESULT: slow ok')"
@@ -80,7 +89,7 @@ class Proxy(object):
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.httpd.server_address[1]
-        serve = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        serve = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         serve.daemon = True
         serve.start()
 
@@ -103,6 +112,86 @@ class Proxy(object):
     def close(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+class Found(dict):
+    """The `found` of a visit, which tells Reach what a check takes from others."""
+
+    def __init__(self, reach):
+        super().__init__()
+        self.reach = reach
+
+    def __setitem__(self, name, value):
+        self.reach.makers[name] = self.reach.now
+        super().__setitem__(name, value)
+
+    def __getitem__(self, name):
+        self.reach.takes[self.reach.now].add(name)
+        return super().__getitem__(name)
+
+    def __contains__(self, name):
+        self.reach.takes[self.reach.now].add(name)
+        return super().__contains__(name)
+
+    def get(self, name, default=None):
+        return self[name] if name in self else default
+
+
+class Reach(object):
+    """Which checks a broken rule can reach at all.
+
+    It notes everything that the checks ask in a visit without a mistake, and every answer. A rule that leaves
+    all requests of a check and all answers to them as they are cannot change what this check finds. So only
+    the others have to run again for this rule, and there are more than a hundred rules.
+    """
+
+    ALL_ANSWERS = "content-type"  # This check is about the answers to all the others.
+
+    def __init__(self):
+        self.now, self.calls = None, []  # [(name of the check, request, answer)]
+        self.makers, self.takes = {}, {None: set()}  # Of what the checks find for each other.
+        self.takes.update((check.name, set()) for check in CHECKS)
+
+    def rule(self, call, ask):
+        reply = ask(call)
+        self.calls.append((self.now, call, reply))
+        return reply
+
+    @contextlib.contextmanager
+    def watch(self):
+        outcome = command.outcome
+
+        def note(item, visit):
+            self.now = item.name
+            return outcome(item, visit)
+
+        def start(*args):
+            visit = client.Visit(*args)
+            visit.found = Found(self)
+            return visit
+
+        with mock.patch.multiple(command, outcome=note, Visit=start):
+            yield
+
+    def changed(self, rule):
+        """The checks of which the rule changes a request or an answer."""
+        for name, call, reply in self.calls:
+            passed = []
+            if rule(call, lambda new: passed.append(new) or reply) != reply or passed != [call]:  # noqa: B023
+                yield name
+
+    def checks(self, name, rule):
+        """Those that have to run: what the rule changes, all that builds on it, and what these need."""
+        builds_on = {check: {self.makers.get(key) for key in keys} - {check} for check, keys in self.takes.items()}
+        reached, more = set(), {name, self.ALL_ANSWERS} | set(self.changed(rule))
+        while more - reached:
+            reached |= more
+            more = {check for check, others in builds_on.items() if others & reached}
+        needed, more = set(), reached
+        while more - needed:
+            needed |= more
+            more = set().union(*(builds_on[check] for check in needed if check))
+        return [check for check in CHECKS if check.name in needed]
 
 
 # How a rule is broken. Each of these returns a rule for Proxy.
@@ -339,6 +428,19 @@ def each_row(**fields):
     return lambda data: dict(data, sessions=[dict(row, **fields) for row in data["sessions"]])
 
 
+def waits_for_it(data):
+    """The only row is not over, although it has the same error."""
+    row = dict(data["sessions"][0], activity=None, result="")
+    summary = data["summary"].replace("FAIL ", "")
+    return dict(data, sessions=[row], timed_out=True, summary=summary)
+
+
+def ends_with_it(data):
+    """The only row is over because of its error."""
+    row = dict(data["sessions"][0], activity="failed")
+    return dict(data, sessions=[row], timed_out=False)
+
+
 def no_query(name):
     return lambda call: call._replace(path=re.sub("&%s=[^&]*" % name, "", call.path))
 
@@ -520,6 +622,8 @@ def basic_rules(key):
         ("wait-peers", edits(waits("dead/"), having(timed_out=False))),
         ("wait-peers", edits(waits("dead/"), each_row(activity="failed"))),
         ("wait-peers", edits(waits("dead/"), each_row(activity=None))),
+        ("wait-island", edits(waits("sids=conformance-"), having(timed_out=True))),
+        ("wait-island", edits(waits("sids=conformance-"), waits_for_it)),
         ("wait-sids", answers(waits("sids=", "acp-"), status=404, body=b'{"error": "x"}')),
         ("wait-sids", edits(waits("&sid=acp-"), mixed)),
         ("wait-sids", edits_tool("wait", without("summary"), lambda given: "sids" in given)),
@@ -758,7 +862,7 @@ class ConformanceCase(PluginCase):
         mod.ISLAND = os.path.join(folder, "no-island")
         mod.ensure_logs_dir()
         httpd = mod.Server(("127.0.0.1", 0), mod.Handler)
-        thread = threading.Thread(target=httpd.serve_forever, args=(0.05,), daemon=True)
+        thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(mod.stop_all, "test over")
         self.addCleanup(httpd.server_close)
@@ -825,17 +929,33 @@ class ConformanceCase(PluginCase):
         proxy.rule = rule
         return proxy.url
 
-    def sees(self, rules, *options):
-        """Every rule, broken by a proxy, is the only one that is reported."""
-        proxy = Proxy(self.port)
-        self.addCleanup(proxy.close)
-        self.assertEqual(self.report(*options, url=proxy.url)[0], 0)
-        for number, (name, rule) in enumerate(rules):
+    def reach(self, *options):
+        """What a visit without a mistake asks and gets."""
+        reach = Reach()
+        with reach.watch():
+            code, states, came = self.report(*options, url=self.through(reach.rule))
+        self.assertEqual(code, 0, came)
+        return reach, states
+
+    def failures(self, reach, name, rules, *options):
+        """(exit code, {check: what came} of those that fail) with a rule, of which two are needed: some work only once."""
+        rule, to_try = rules
+        url = self.through(rule)
+        with mock.patch.object(command, "CHECKS", reach.checks(name, to_try)):
+            for _ in range(3):
+                code, states, came = self.report(*options, url=url)
+                if states.get(name) != "skip":
+                    break  # Else the server was busy, which says nothing about the check.
+        return code, {key: came[key] for key in states if states[key] == "FAIL"}
+
+    def sees(self, make_rules, *options):
+        """Every rule, broken by a proxy, is the only one that is reported. Returns their names."""
+        reach, _states = self.reach(*options)
+        for number, ((name, rule), (_name, same)) in enumerate(zip(make_rules(), make_rules())):
             with self.subTest(check=name, number=number):
-                proxy.rule = rule
-                code, states, came = self.report(*options, url=proxy.url)
-                failed = {key: came[key] for key in states if states[key] == "FAIL"}
+                code, failed = self.failures(reach, name, (rule, same), *options)
                 self.assertEqual((code, list(failed)), (1, [name]), failed)
+        return {name for name, _rule in make_rules()}
 
 
 QUEUE = {"batch-slots"}  # Skipped without --queue.
@@ -873,8 +993,7 @@ class PaihuoTest(ConformanceCase):
             self.assertEqual(self.passes("--target", name), set(), name)
 
     def test_a_turn_that_takes_a_while(self):
-        _code, states, came = self.report("--target", "cli:slow", "--queue")
-        self.assertEqual(set(states.values()), {"ok"}, came)
+        """One that takes longer, and more of them than there are slots for, is where BrokenTurnsTest begins."""
         self.assertEqual(self.passes("--target", "acp:slow-second"), ONE_LINE)
 
     def test_a_turn_that_ends_before_the_message(self):
@@ -963,6 +1082,11 @@ class PaihuoTest(ConformanceCase):
         lists = {"targets-list", "session-lists"}
         self.assertLessEqual(lists, self.passes())
 
+    def test_vibe_island_fails(self):
+        """Its sessions may go on all the same."""
+        self.fake_island("sys.exit('no app')\n")
+        self.assertEqual(self.passes(), NEED_TARGET - RUNNING)
+
     def test_alone(self):
         """No node, no plugin and no target of any kind."""
         for name in ("nodes", "plugins", "a2a-targets", "acp-targets", "cli-targets"):
@@ -980,6 +1104,20 @@ class PaihuoTest(ConformanceCase):
             {name for name in NEED_TARGET if states[name] == "ok"},
             {"start-fields", "start-folder", "a2a-card", "a2a-errors"},
         )
+
+
+class SummaryTest(ConformanceCase):
+    def test_a_name_with_the_right_number_is_not_the_line_that_counts_the_rest(self):
+        """A server may have named its sessions so that the number of the rest is in them."""
+        names = ["cli:%s-%s" % ("x".join(map(str, range(1, 33))), "n" * 200) for _ in range(32)]
+        rows = [
+            {"id": "t%d" % number, "target": name, "status": "failed", "result": "FAIL no " + name}
+            for number, name in enumerate(names, 1)
+        ]
+        text = self.mod.format_fanin_summary(rows, self.mod.build_fanin_counts(rows))
+        self.assertIn(" more branches", text.rpartition("\n")[2])
+        self.assertTrue(is_summary(text, rows))
+        self.assertFalse(is_summary(text.rpartition("\n")[0], rows))
 
 
 class OtherServerTest(ConformanceCase):
@@ -1016,20 +1154,30 @@ class OtherServerTest(ConformanceCase):
 
 class BrokenBasicsTest(ConformanceCase):
     def test_every_mistake_is_seen(self):
+        seen = self.sees(lambda: basic_rules(self.mod.API_KEY))
+        self.assertEqual(seen, {check.name for check in CHECKS} - NEED_TARGET - QUEUE)
+
+    def test_a_rule_that_breaks_more_than_one_check(self):
+        """Although only those checks run that it can reach, it is seen in all of them."""
+        reach, _states = self.reach()
         rules = basic_rules(self.mod.API_KEY)
-        self.sees(rules)
-        basics = {check.name for check in CHECKS} - NEED_TARGET - QUEUE
-        self.assertEqual({name for name, _rule in rules}, basics)
+        for one, other in (("show-refusals", "tool-list"), ("health-fields", "batch-long"), ("key-free", "mcp-origin")):
+            make = lambda: both(*(dict(basic_rules(self.mod.API_KEY))[name] for name in (one, other)))  # noqa: B023, E731
+            code, failed = self.failures(reach, one, (make(), make()))
+            self.assertEqual((code, set(failed)), (1, {one, other}), failed)
+        self.assertLess(len(reach.checks("mcp-array", dict(rules)["mcp-array"])), 5)
+
+    def test_a_wait_that_ends_when_vibe_island_fails_once(self):
+        self.fake_island("sys.exit('no app')\n")
+        self.sees(lambda: [("wait-island", edits(waits("sids=conformance-"), ends_with_it))])
 
 
 class BrokenTasksTest(ConformanceCase):
     def test_every_mistake_is_seen(self):
-        rules = task_rules()
-        self.sees(rules, "--target", "acp:mock")
-        self.assertEqual({name for name, _rule in rules}, NEED_TARGET - RUNNING)
+        self.assertEqual(self.sees(task_rules, "--target", "acp:mock"), NEED_TARGET - RUNNING)
 
     def test_mistakes_with_a_conclusion_that_is_long_or_a_failure(self):
-        self.sees(echo_rules(), "--target", "cli:echo")
+        self.sees(echo_rules, "--target", "cli:echo")
 
     def test_a_429_that_does_not_say_concurrency_limit(self):
         """Over MCP nobody could tell it from any other error."""
@@ -1057,25 +1205,36 @@ class BrokenTasksTest(ConformanceCase):
 
 
 class BrokenTurnsTest(ConformanceCase):
+    LONG = True  # tests/side_by_side.py begins with these.
+
     def test_every_mistake_is_seen(self):
-        """Every turn takes some seconds, so several checkers run at the same time."""
+        """Every turn takes some seconds, so several visits happen at the same time. In the first one, each check has
+        something to look at."""
+        reach, states = self.reach("--target", "cli:slow", "--queue")
+        self.assertEqual(set(states.values()), {"ok"}, states)
         self.mod.CLI_MAX_CONCURRENT = 99
-        rules = ((None, None),) + turn_rules()
-        urls = [self.through(rule) for _name, rule in rules]
 
-        def visit(url, name):
-            more = ["--queue"] if name in QUEUE else []
-            options = ["--key-file", self.key_file, "--target", "cli:slow", "--json"] + more
-            return self.run_it(url, *options)
+        def visit(name, rule, same):
+            """As command.run(), which can only take all checks."""
+            guest = client.Client(self.through(rule), self.mod.API_KEY)
+            command.meet(guest, "cli:slow")
+            visit = client.Visit(guest, "cli:slow", 300, queue=name in QUEUE)
+            try:
+                rows = {check.name: command.outcome(check, visit) for check in reach.checks(name, same)}
+            finally:
+                visit.tidy()
+            return {check: came for check, (status, came) in rows.items() if status == "FAIL"}
 
+        # The one with the most checks first: at the end it would run alone.
+        rules = zip(turn_rules(), turn_rules(), turn_rules())
+        rules = sorted(rules, key=lambda three: -len(reach.checks(*three[2])))
         with ThreadPoolExecutor(4) as pool:
-            visits = list(pool.map(visit, urls, [name for name, _rule in rules]))
-        for (name, _rule), done in zip(rules, visits):
-            with self.subTest(check=name):
-                code, states, came = self.read(done.returncode, done.stdout.decode("ascii"))
-                failed = {key: came[key] for key in states if states[key] == "FAIL"}
-                self.assertEqual((code, list(failed)), (1, [name]) if name else (0, []), failed)
-        self.assertEqual({name for name, _rule in rules if name}, RUNNING | QUEUE)
+            jobs = [(name, pool.submit(visit, name, rule, same)) for (name, rule), (_name, same), _used in rules]
+            for name, job in jobs:
+                with self.subTest(check=name):
+                    failed = job.result()
+                    self.assertEqual(list(failed), [name], failed)
+        self.assertEqual({name for name, _job in jobs}, RUNNING | QUEUE)
 
     def test_a_batch_that_does_not_wait_for_a_slot(self):
         start = self.mod.exec_start
@@ -1133,23 +1292,22 @@ class CommandTest(ConformanceCase):
         self.assertIn(", 1 failed, ", said)
 
     def test_wrong_usage_and_no_connection(self):
-        with socket.socket() as taken:
-            taken.bind(("127.0.0.1", 0))  # Nobody listens there.
-            nobody = "http://127.0.0.1:%d" % taken.getsockname()[1]
-            asked = (
-                ([], "usage:"),
-                ([self.url], "--key-file"),
-                ([self.url, "--key-file", self.key_file, "--target", "cli:nope"], "cli:nope"),
-                (["ftp://127.0.0.1", "--key-file", self.key_file], "http"),
-                ([self.url + "/\u00fc", "--key-file", self.key_file], "ASCII"),
-                (["http://paihuo.test:8977", "--key-file", self.key_file], "https"),
-                ([nobody, "--key-file", self.key_file], "no connection"),
-                ([self.url, "--key-file", self.key_file, "--queue"], "--target"),
-            )
-            for arguments, reason in asked:
-                done = self.run_it(*arguments)
-                self.assertEqual((done.returncode, done.stdout), (2, b""), arguments)
-                self.assertIn(reason, done.stderr.decode("utf-8"))
+        # Not one that is bound but does not listen: macOS lets whoever asks there wait for eight seconds.
+        nobody = "http://127.0.0.1:%d" % free_port()
+        asked = (
+            ([], "usage:"),
+            ([self.url], "--key-file"),
+            ([self.url, "--key-file", self.key_file, "--target", "cli:nope"], "cli:nope"),
+            (["ftp://127.0.0.1", "--key-file", self.key_file], "http"),
+            ([self.url + "/\u00fc", "--key-file", self.key_file], "ASCII"),
+            (["http://paihuo.test:8977", "--key-file", self.key_file], "https"),
+            ([nobody, "--key-file", self.key_file], "no connection"),
+            ([self.url, "--key-file", self.key_file, "--queue"], "--target"),
+        )
+        for arguments, reason in asked:
+            done = self.run_it(*arguments)
+            self.assertEqual((done.returncode, done.stdout), (2, b""), arguments)
+            self.assertIn(reason, done.stderr.decode("utf-8"))
 
     def test_a_key_in_place_of_its_file_is_not_repeated(self):
         key = self.mod.API_KEY
@@ -1218,7 +1376,7 @@ class CommandTest(ConformanceCase):
 
         with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Drip) as server:
             url = "http://127.0.0.1:%d" % server.server_address[1]
-            thread = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+            thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
             thread.start()
             began = time.monotonic()
             with mock.patch.object(command, "HELLO_SEC", 0.3):
@@ -1282,7 +1440,8 @@ class CommandTest(ConformanceCase):
         self.assertEqual(done.returncode, 0)
 
     def test_it_imports_nothing_of_paihuo(self):
-        for name in sorted(os.listdir(CHECKER)):
+        lifecycle_files = [os.path.join("lifecycle", name) for name in os.listdir(LIFECYCLE)]
+        for name in sorted(os.listdir(CHECKER) + lifecycle_files):
             if not name.endswith(".py"):
                 continue
             with open(os.path.join(CHECKER, name), encoding="utf-8") as fh:
@@ -1291,6 +1450,325 @@ class CommandTest(ConformanceCase):
                 modules = [alias.name for alias in getattr(node, "names", ())]
                 modules.append(getattr(node, "module", None) or "")
                 self.assertFalse([m for m in modules if m.startswith(("paihuo", "tests"))], name)
+
+
+# Parts that are taken out of paihuo.py, one at a time.
+ONLY_THE_LEADER = "os.killpg = lambda pid, signum: os.kill(pid, signum)"
+ONLY_ASKED = "def kill_process_group(proc): os.killpg(proc.pid, signal.SIGTERM)"
+NEVER_DENIED = """
+pick = pick_permission_option
+def pick_permission_option(options, permission): return pick(options, "work")
+"""
+NO_CONCLUSIONS = """
+def recover_sessions():
+    with_registry(lambda data: [entry.update(result="") for entry in data["sessions"].values()])
+"""
+IN_MEMORY = """
+import copy
+read, write, end, kept = load_registry, save_registry, stop_all, []
+def load_registry():
+    if not kept:
+        kept.append(read())
+    return copy.deepcopy(kept[0])
+def with_registry(mutator):
+    with REGISTRY_THREAD_LOCK:
+        data = load_registry()
+        while UNRECORDED:
+            change_entry(data, *UNRECORDED.pop(0))
+        result = mutator(data)
+        kept[0] = data
+        return result
+def stop_all(reason):
+    end(reason)
+    write(kept[0])
+"""
+# The end of a turn reaches the disk only with the next change.
+ENDS_SAVED_LATER = IN_MEMORY + """
+change = with_registry
+def with_registry(mutator):
+    result = change(mutator)
+    with REGISTRY_THREAD_LOCK:
+        write(kept[0])
+    return result
+def record_ends():
+    if UNRECORDED:
+        change(lambda data: None)
+"""
+AFTER_A_RESTART = """
+recover = recover_sessions
+def recover_sessions():
+    recover()
+    if load_registry()["sessions"]:
+        %s
+"""
+NO_DURATIONS = AFTER_A_RESTART % (
+    "with_registry(lambda data: [e.update(duration_sec=None) for e in data['sessions'].values()])"
+)
+SETTLED_BEFORE_THE_LOCK = """
+lock = lock_folder
+def lock_folder():
+    recover_sessions()
+    return lock()
+"""
+A_NEW_KEY_FIRST = """
+lock = lock_folder
+def lock_folder():
+    try: return lock()
+    except SystemExit:
+        os.unlink(KEY_PATH)
+        load_or_create_key()
+        raise
+"""
+# A start that finds the number of a process that has ended does not write its own.
+LOCKED_ONCE = """
+def lock_folder():
+    if os.path.exists(LOCK_PATH):
+        with open(LOCK_PATH) as fh: pid = int(fh.read())
+        try: os.kill(pid, 0)
+        except OSError: return
+        raise SystemExit("another paihuo is already running")
+    with open(LOCK_PATH, "w") as fh: fh.write(str(os.getpid()))
+"""
+COMPARED_AS_TEXT = """
+def exposes_paihuo(path):
+    return (BASE_DIR + "/").startswith(path + "/") or path.startswith(BASE_DIR + "/")
+"""
+IDLE_AGENTS_STAY = """
+stop = AcpClient.stop
+def stop_a_turn(self, reason="", turn=None):
+    if self.activity == "processing":
+        return stop(self, reason, turn)
+    update_registry_session(self.sid, {"activity": "done", "expired": True})
+    drop_live_acp(self)
+AcpClient.stop = stop_a_turn
+"""
+OLD_MESSAGES_COUNT = """
+note, append = AcpClient._handle_notification, AcpClient._append_turn_text
+AcpClient.old = ""
+def keep(self, msg):
+    if self.deaf:
+        self.old += chunk_text(msg["params"]["update"])
+    note(self, msg)
+def add(self, text, message_id):
+    old, self.old = self.old, ""
+    append(self, old + text, message_id)
+AcpClient._handle_notification, AcpClient._append_turn_text = keep, add
+"""
+ENDED_LATE = """
+limit = parse_target_timeout
+def parse_target_timeout(value, default): return limit(value, default) + (7 if value else 0)
+"""
+# (check, the code that takes the part out, some of what the check has to say). Two
+# texts in the place of the code are a part of paihuo.py and what stands there instead.
+WITHOUT = (
+    ("key-file", "os.chmod(KEY_PATH, 0o644)", "a new one: 644"),
+    ("key-file", ("st_mode & 0o077", "st_mode & 0o007"), "with 640: 640"),
+    ("key-file", ("st_mode & 0o077", "st_mode & 0o070"), "with 604: 604"),
+    ("key-file", "os.unlink(KEY_PATH)\nAPI_KEY = load_or_create_key()", "another key"),
+    ("log-files", "def open_private(path, flags): return open(path, 'a')", "logs/acp-"),
+    ("log-files", "def ensure_logs_dir(): os.makedirs(LOGS_DIR, exist_ok=True)", "logs: 755"),
+    ("log-files", AFTER_A_RESTART % "os.chmod(REGISTRY_PATH, 0o644)", "after a restart: 644"),
+    ("one-router", "lock_folder = lambda: None", "the second one runs"),
+    ("one-router", LOCKED_ONCE, "the second one runs"),
+    ("one-router", SETTLED_BEFORE_THE_LOCK, "the second one has changed registry.json"),
+    ("one-router", A_NEW_KEY_FIRST, "the second one has changed api-key.txt"),
+    ("own-folder", "exposes_paihuo = lambda path: False", "router: HTTP 200"),
+    ("agent-env", "child_env = lambda: dict(os.environ)", "cli:plain: CONFORMANCE_PLAIN CONF"),
+    ("agent-env", "child_env = lambda: {}", "cli:plain: (and 2 more)"),
+    ("readonly", NEVER_DENIED, "acp:plain: allow_"),
+    ("turn-limit", "parse_target_timeout = lambda value, default: 600", "not over after"),
+    ("turn-limit", ENDED_LATE, "seconds with a limit of 4, result FAIL"),
+    ("group-stop", ONLY_THE_LEADER, "still cli:plain-child, acp:plain-child, plain:agent-child"),
+    ("group-stop", ONLY_ASKED, "still cli:plain-child, acp:plain-child, plain:agent-child"),
+    ("group-stop", IDLE_AGENTS_STAY, "still idle acp:plain, idle acp:plain-child, idle plain"),
+    ("group-limit", ONLY_THE_LEADER, "still cli:hasty-child, acp:hasty-child"),
+    ("group-end", "stop_all = lambda reason: None", "still cli:plain"),
+    ("restart-sessions", "recover_sessions = lambda: save_registry(empty_registry())", "HTTP 404"),
+    ("restart-sessions", NO_CONCLUSIONS, "result is '', not 'heard hello'"),
+    ("restart-sessions", NO_DURATIONS, "duration_sec is None, not"),
+    ("kill-sessions", "recover_sessions = lambda: None", "is 'waiting_for_input', not 'done'"),
+    ("kill-sessions", IN_MEMORY, "HTTP 404"),
+    ("kill-sessions", ENDS_SAVED_LATER, "result is 'FAIL paihuo restarted', not"),
+    ("restart-send", "cli_conversation = lambda *args: None", "cli:plain: HTTP 410"),
+    ("restart-send", "cli_session_id = lambda stdout, path: None", "cli:own-id: HTTP 410"),
+    ("restart-send", "acp_ways = lambda info: []", "acp:plain: HTTP 410"),
+    ("restart-send", OLD_MESSAGES_COUNT, "RESULT: an old answer to one"),
+    ("kill-send", "still_runs = lambda log: False", "while the old agent runs HTTP 200"),
+)
+if os.path.isdir(os.path.realpath(tempfile.gettempdir()).swapcase()):  # As usually on macOS.
+    WITHOUT += (("own-folder", COMPARED_AS_TEXT, "ROUTER: HTTP 200"),)
+
+
+class LifecycleCase(unittest.TestCase):
+    """The second part, which starts paihuo.py itself."""
+
+    LONG = True
+    command = [sys.executable, "paihuo.py"]
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-test-"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def without(self, name, code):
+        """paihuo.py with this code before it starts."""
+        with open(os.path.join(ROOT, "paihuo.py"), encoding="utf-8") as fh:
+            text = fh.read()
+        if not isinstance(code, str):
+            self.assertEqual(text.count(code[0]), 1, code)
+            text, code = text.replace(*code), ""
+        text, main, rest = text.rpartition('\nif __name__ == "__main__":\n')
+        self.assertTrue(main)
+        path = os.path.join(self.dir, str(name), "paihuo.py")
+        os.mkdir(os.path.dirname(path))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text + "\n" + code + "\n" + main + rest)
+        return path
+
+    def run_it(self, *arguments, signals=()):
+        """Runs the command from a copy of the folder, with a place of its own for its files.
+        The signals come as soon as several servers run."""
+        copy, place = os.path.join(self.dir, "conformance"), os.path.join(self.dir, "tmp")
+        if not os.path.exists(place):
+            shutil.copytree(CHECKER, copy)
+            os.mkdir(place)
+        checker = subprocess.Popen(
+            [sys.executable, "-IB", os.path.join(copy, "lifecycle")] + list(arguments),
+            env=dict(os.environ, TMPDIR=place),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            preexec_fn=lambda: [signal.signal(s, signal.SIG_DFL) for s in signals],
+        )
+        self.addCleanup(checker.kill)
+        while signals and len(glob.glob(os.path.join(place, "*", "router", "registry.json"))) < 3:
+            self.assertIsNone(checker.poll())
+            time.sleep(0.05)
+        for signum in signals:
+            checker.send_signal(signum)
+            time.sleep(0.2)
+        said, errors = checker.communicate(timeout=200)
+        self.assertEqual(os.listdir(place), [])
+        end = time.monotonic() + 10  # An agent sees a moment later that its folder is gone.
+        while self.dir.encode("ascii") in subprocess.check_output(["ps", "-axo", "command="]):
+            self.assertLess(time.monotonic(), end, "a server or an agent is left")
+            time.sleep(0.1)
+        return checker.returncode, said.decode("ascii"), errors.decode("utf-8")
+
+
+class LifecycleTest(LifecycleCase):
+    def paihuo(self):
+        """The arguments for this paihuo.py. All its processes have self.dir in their command."""
+        server = [sys.executable, "-X", "test=" + self.dir, "paihuo.py"]
+        return ["--copy", os.path.join(ROOT, "paihuo.py")] + server
+
+    def test_paihuo_passes_and_nothing_is_left(self):
+        code, said, _errors = self.run_it("--json", *self.paihuo())
+        found = json.loads(said)
+        rows = {row["check"]: row["got"] for row in found["checks"] if row["status"] != "ok"}
+        self.assertEqual((code, found["ok"], rows), (0, True, {}))
+        self.assertEqual(found["passed"], len(lifecycle.CHECKS))
+
+    def test_a_command_that_starts_no_server(self):
+        python, copy, server = [sys.executable, "-c"], self.paihuo()[:2], self.paihuo()[2:]
+        in_use = self.without("in-use", "")
+        with open(os.path.join(os.path.dirname(in_use), "registry.json"), "w"):
+            pass
+        asked = (
+            ([], "is missing"),
+            (["/nonexistent/server"], "cannot start the command"),
+            (["--copy", "/nonexistent/file", "true"], "cannot prepare a folder"),
+            (python + ["import sys; sys.exit('no luck')"], "ended with 1 and said: no luck"),
+            (copy + ["/bin/sh", "-c", shlex.join(server) + "; true"], "still answers: the command"),
+            ([sys.executable, in_use], "in use: see --copy"),
+            ([sys.executable, self.without("new", "")], "that needs --copy, and no path"),
+        )
+        for arguments, reason in asked:
+            code, said, errors = self.run_it(*arguments)
+            self.assertEqual((code, said), (2, ""), arguments)
+            self.assertIn(reason, errors)
+        code, said, _errors = self.run_it("--json", "/nonexistent/server")
+        self.assertEqual((code, json.loads(said)["ok"]), (2, False))
+        self.assertEqual(len(os.listdir(os.path.dirname(in_use))), 2)  # It was not started.
+
+    def test_the_agents_keep_nothing_in_the_home_folder(self):
+        """One that has just started can outlive the folder. If it kept what it has compiled, it would make it again."""
+        with router.Router(self.command, [os.path.join(ROOT, "paihuo.py")]) as server:
+            server.up()
+            for target in ("cli:plain", "acp:plain", "acp:loads", "plain:agent"):
+                name = target.replace(":", "-")
+                self.assertEqual(server.told(target, "stay " + name), "heard stay " + name)
+                self.assertTrue(server.until(lambda: server.began(name + "-child")))
+            self.assertEqual(os.listdir(server.path("home")), [])
+
+    def test_a_signal_ends_the_servers(self):
+        for signals in ((signal.SIGHUP,), (signal.SIGINT,) * 3):
+            code, _said, errors = self.run_it(*self.paihuo(), signals=signals)
+            self.assertEqual(code, 128 + signals[0])
+            self.assertIn("ending the servers", errors)
+
+
+def quick_popen(command, cwd, env, stdin, stdout, stderr, start_new_session, umask):
+    """subprocess.Popen() for the servers of a Router. Half of the processor time was for their starts."""
+    return quick.start(command[1:], cwd, env, None, stdout.name, stderr.name, start_new_session, umask)
+
+
+@mock.patch.object(router, "subprocess", mock.Mock(Popen=quick_popen, DEVNULL=subprocess.DEVNULL))
+class BrokenLifecycleTest(LifecycleCase):
+    def test_what_may_take_longer_is_not_wrong(self):
+        checks = {check.name: check for check in lifecycle.CHECKS}
+        agent = os.path.join(self.dir, "agent.py")
+        with open(router.AGENT, encoding="utf-8") as fh, open(agent, "w", encoding="utf-8") as out:
+            out.write(fh.read().replace("\nSTATE, WAY", "\ntime.sleep(0.8)\nSTATE, WAY", 1))
+        # An old agent that may still end by itself, and programs that start slowly.
+        cases = [("kill-send", "ACP_LEAVE_SEC = 12"), ("group-limit", "")]
+
+        def look(case):
+            return visit(checks[case[0]], self.command, [self.without(*case)])
+
+        with mock.patch.multiple(router, PATIENCE_SEC=10, AGENT=agent):
+            with ThreadPoolExecutor(len(cases)) as pool:
+                rows = list(pool.map(look, cases))
+        self.assertEqual([row["status"] for row in rows], ["ok", "ok"], rows)
+
+    def test_a_missing_part_is_seen(self):
+        checks = {check.name: check for check in lifecycle.CHECKS}
+
+        def look(case):
+            number, (name, code, _words) = case
+            if isinstance(code, str):  # Else it looks only every three seconds whether a turn is over.
+                code += "\nWAIT_POLL_SEC = 0.05"
+            return visit(checks[name], self.command, [self.without(number, code)])
+
+        # Most of the long ones wait in vain for something. At the end they would run alone.
+        cases = sorted(enumerate(WITHOUT), key=lambda case: case[1][0] not in LONG_ONES)
+        with mock.patch.multiple(router, PATIENCE_SEC=15, SEND_SEC=15):
+            with ThreadPoolExecutor(6) as pool:
+                rows = list(pool.map(look, cases))
+        for (_number, (name, code, words)), row in zip(cases, rows):
+            with self.subTest(check=name, code=code):
+                self.assertEqual(row["status"], "FAIL", row)
+                self.assertIn(words, row["got"])
+        self.assertEqual({name for name, _code, _words in WITHOUT}, set(checks))
+
+
+class EachCheckTest(unittest.TestCase):
+    def test_no_more_checks_begin_if_nobody_reads_on(self):
+        """As with `| head -1`: the rest would take a while."""
+        works = {}
+
+        def submit(_func, item):
+            work = works[item.name] = Future()
+            if item is lifecycle.CHECKS[0]:
+                work.set_result("a row")
+            return work
+
+        with mock.patch.object(lifecycle_command, "ThreadPoolExecutor") as pool:
+            pool.return_value.__enter__.return_value.submit = submit
+            rows = each_check(None, 1)
+            self.assertEqual(next(rows), "a row")
+            rows.close()
+        self.assertEqual(set(works), {check.name for check in lifecycle.CHECKS})
+        self.assertEqual([name for name, work in works.items() if not work.cancelled()], [lifecycle.CHECKS[0].name])
 
 
 class SpecTest(unittest.TestCase):
@@ -1303,7 +1781,9 @@ class SpecTest(unittest.TestCase):
         # The last one is about the checker itself.
         whole = {section[0] for section in named}
         self.assertEqual(whole, {str(number) for number in range(1, 8)})
-        self.assertEqual(len({check.name for check in CHECKS}), len(CHECKS))
+        both = CHECKS + lifecycle.CHECKS
+        self.assertLessEqual({check.section for check in lifecycle.CHECKS}, sections)
+        self.assertEqual(len({check.name for check in both}), len(both))
 
 
 if __name__ == "__main__":
