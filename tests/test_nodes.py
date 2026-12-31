@@ -2,8 +2,10 @@
 
 Real paihuo processes that have each other in nodes.json, reached over HTTP. What
 goes wrong on the way is in test_nodes_errors.py, which shares the helpers here.
+With PAIHUO_TEST_SERVER all of them are that server, see outside.py.
 """
 
+import contextlib
 import http.client
 import json
 import os
@@ -21,6 +23,7 @@ from collections import namedtuple
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, quote, urlsplit
 
+from tests import outside
 from tests.harness import ROOT, STUB, STUB_CLI, STUB_PLUGIN, free_port
 
 LIMIT = 90  # Seconds. Only a test that fails ever waits this long.
@@ -41,7 +44,7 @@ GATE = (
 # Says "yes" if it was given the key of a node, and never the key itself.
 CLI_ENV = "import os; print('yes' if %r in os.environ else 'no')" % NODE_KEY_ENV
 ACP_ENV = (
-    "import os, runpy, sys; stub = sys.argv[1]; "
+    "import os, runpy, sys; stub = sys.argv[1]; sys.path[0] = os.path.dirname(stub); "
     "sys.argv = [stub, 'refusal' if %r in os.environ else 'ok']; "
     "runpy.run_path(stub, run_name='__main__')" % NODE_KEY_ENV
 )
@@ -138,7 +141,7 @@ class Machine(object):
         env.update(extra)
         with open(os.path.join(self.base, "stderr.txt"), "ab") as err:
             self.proc = subprocess.Popen(
-                [sys.executable, "-c", BOOT],
+                outside.command() or [sys.executable, "-c", BOOT],
                 cwd=self.dir,
                 env=env,
                 stdout=subprocess.DEVNULL,
@@ -201,6 +204,12 @@ class Machine(object):
         return status, payload
 
     def files_with_secrets(self):
+        for _ in range(100):
+            with contextlib.suppress(FileNotFoundError):  # It was renamed since we have seen its name.
+                return self.find_secrets()
+        raise AssertionError("the files never stay as they are")
+
+    def find_secrets(self):
         found = []
         for folder, _dirs, names in os.walk(self.base):
             for name in names:
@@ -285,7 +294,7 @@ class StubNode(object):
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
         self.port = self.httpd.server_address[1]
-        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         thread.daemon = True
         thread.start()
 
@@ -943,7 +952,7 @@ class RunTest(NodeCase):
         sids = [self.start(target, prompt, run="two") for target in targets]
         for sid in sids[:2]:
             self.wait(sid)
-        timed_out, rows = self.wait_run("two", 5)
+        timed_out, rows = self.wait_run("two", 3)
         self.assertTrue(timed_out)
         self.assertEqual(list(rows), sids)
         activities = [row["activity"] for row in rows.values()]
@@ -999,7 +1008,7 @@ class RunTest(NodeCase):
         for name, stub in stubs.items():
             broken[name](stub)
         began = time.monotonic()
-        waits = {n: Later(lambda run=n: self.wait_run(run, 5)) for n in broken}
+        waits = {n: Later(lambda run=n: self.wait_run(run, 3)) for n in broken}
         for name, sids in runs.items():
             with self.subTest(name):
                 timed_out, rows = waits[name].answer()

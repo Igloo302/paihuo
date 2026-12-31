@@ -134,7 +134,7 @@ class StubDevTools(object):
         self.httpd.daemon_threads = True
         self.port = self.httpd.server_address[1]
         threading.Thread(
-            target=self.httpd.serve_forever, args=(0.05,), daemon=True
+            target=self.httpd.serve_forever, args=(0.01,), daemon=True
         ).start()
 
     def close(self):

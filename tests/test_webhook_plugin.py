@@ -21,6 +21,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+from tests import quick
 from tests.harness import MISSING, ROOT, PluginCase, free_port
 
 EXAMPLE = os.path.join(ROOT, "examples", "webhook")
@@ -73,7 +74,7 @@ class Service(object):
         self.port = self.httpd.server_address[1]
         self.origin = "http://127.0.0.1:%d" % self.port
         self.url = "%s%s?%s" % (self.origin, PATH, QUERY)
-        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         thread.daemon = True
         thread.start()
 
@@ -151,17 +152,9 @@ class WebhookCase(PluginCase):
         self.private("svc.token", TOKEN + "\n")
         self.private("targets.json", json.dumps({"targets": entries}))
 
-    def command(self, *args, env=None, stdin=subprocess.DEVNULL):
+    def command(self, *args, env=None):
         """Returns (exit code, stdout, stderr). No secret is ever in them."""
-        done = subprocess.run(
-            [sys.executable, self.program] + list(args),
-            stdin=stdin,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=dict(os.environ, **(env or {})),
-            cwd=self.dir,
-            timeout=60,
-        )
+        done = quick.run([self.program] + list(args), self.dir, dict(os.environ, **(env or {})))
         out, err = done.stdout.decode("utf-8"), done.stderr.decode("utf-8")
         self.no_secret_in(out + err)
         self.assertNotIn("Traceback", err)
@@ -545,7 +538,8 @@ class SettingsTest(WebhookCase):
         main, terminal = os.openpty()
         self.addCleanup(os.close, main)
         self.addCleanup(os.close, terminal)
-        self.assertEqual(self.command(stdin=terminal)[0], 2)
+        at_a_terminal = subprocess.run([sys.executable, self.program], stdin=terminal, capture_output=True, timeout=60)
+        self.assertEqual(at_a_terminal.returncode, 2)
         self.assertEqual(self.service.requests, [])
 
 

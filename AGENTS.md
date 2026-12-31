@@ -34,6 +34,7 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 - 通用：`ok`（布尔）、`command`、`exit_code`（整数退出码）、`code`（失败时的稳定错误码）、`message`、`hints`（建议数组）
 - 成功字段：`http_url`、`mcp_url`、`key_path`、`bin_path`、`in_path`、`target_ids`（可直接传给 `/start` 的目标 ID）、`targets_by_tier`（`status` / `doctor` 返回）、`service_mode`、`service_fallback`、`service_note`（不为 `null` 时转告用户：服务文件里有内容被换掉了，可能是用户改过的，原文件存在哪里；`uninstall` 返回的是留下了哪些文件）
 - `island`：`ok`、`missing`（没装，不影响其他目标）、`not_running`（装了没打开：请用户打开 Vibe Island，其他目标照常能用）、`error`（真的出错）。`target_ids` 为空而 `targets` 里有数量时，是 `/targets` 还没回答，稍后再查，不要重装
+- `server`、`server_note`：只有用户选了试用中的新版服务，或者换服务没有做完时才有。`server` 是现在用的服务（`ts`、`python`，说不准时为 `null`）；`server_note` 不为 `null` 时，把它原样转告用户。用哪个服务由用户决定，不要自己执行 `paihuo server ts` 或 `paihuo server python`
 - 当 `in_path` 为 `false` 时，直接调用 `bin_path`（通常为 `~/.local/bin/paihuo`），不要依赖当前 shell 的 `PATH`。
 
 ## 3.1 零摩擦自检与 MCP 配置

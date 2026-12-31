@@ -315,9 +315,9 @@ class WaitTest(StubCase):
         for hang in (False, True):
             stub.script["/wait"] = [stub.hold if hang else None]
             began = time.monotonic()
-            status, payload = self.ends(2)
+            status, payload = self.ends(1)
             spent = time.monotonic() - began
-            self.assertGreater(spent, 1.5, payload)
+            self.assertGreater(spent, 0.7, payload)
             self.assertLess(spent, LIMIT / 2)
             if hang:
                 self.assertFails((status, payload), 504, "no answer from node")
@@ -734,11 +734,11 @@ class MachineTest(NodeCase):
             data["sessions"][sid]["at"] = at
         self.mac.write("registry.json", json.dumps(data))
         self.mac.start(PAIHUO_KEEP_DAYS="3")
-        kept = self.mac.read("registry.json")
-        self.assertEqual([sid for sid in aged if sid in kept], [])
-        self.assertIn(mixed[1], kept)
         for run in ("old", "orphan"):
             self.assertEqual(self.mac.call("GET", "/wait?timeout=1&run=" + run)[0], 404)
+        kept = self.mac.read("registry.json")  # Not earlier: another version may say that it is up while it still removes them.
+        self.assertEqual([sid for sid in aged if sid in kept], [])
+        self.assertIn(mixed[1], kept)
         self.assertEqual(list(self.wait_run("mixed")[1]), [mixed[1]])
         row = self.row(old)
         self.assertEqual((row["mine"], row.get("run")), (False, None))

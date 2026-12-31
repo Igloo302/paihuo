@@ -1,5 +1,6 @@
 """The task is over, but its conclusion does not come, comes late, or is cut."""
 
+import functools
 import os
 import threading
 import time
@@ -56,14 +57,16 @@ class UnreadTest(HeldCase):
         # "no answer from node" alone would mean that the task may still run.
         for reason in ("show failed", "no answer from node", "HTTP 500 (from a proxy)"):
             program = self.unread_program(unread(reason), reason=reason)
-            for args in self.ASK:
-                out, err = self.paihuo(*args, "--timeout", "1", code=4)
+            asked = [args + ("--timeout", "1") for args in self.ASK]
+            answers = self.at_once(
+                *[functools.partial(how, *args, code=4) for how in (self.paihuo, self.json) for args in asked]
+            )
+            for (out, err), said in zip(answers, answers[len(asked):]):
                 self.assertEqual(out, "")
                 self.assertIn("[没取到] 已经结束，但结论没取到（%s）\n" % reason, err)
                 self.assertIn("不要重新派。接着等：paihuo wait %s --timeout 1\n" % SHORT, err)
                 for wrong in ("FAIL", "失败", "extract=result", "可能还在做", "还在做"):
                     self.assertNotIn(wrong, err)
-                said = self.json(*args, "--timeout", "1", code=4)
                 self.assertEqual(said["code"], "no_conclusion")
                 self.assertIn("不要重新派", said["message"])
                 self.assertEqual(said["hints"], ["接着等：paihuo wait %s --timeout 1" % SID])
@@ -72,16 +75,25 @@ class UnreadTest(HeldCase):
 
     def test_it_asks_again(self):
         good = over("all is well")
-        for args in self.ASK:
-            self.unread_program(unread(), unread(), good)
-            out, err = self.paihuo(*args)
+
+        def ask(how, args, *waits, **options):
+            port = str(self.unread_program(*waits).port)
+            return lambda: how(*args, PAIHUO_PORT=port, **options)
+
+        run, send, wait = self.ASK  # The first two are told at once, and all three of them twice.
+        *asked, failed, next_one = self.at_once(
+            ask(self.paihuo, run, unread(), good),
+            ask(self.paihuo, send, unread(), good),
+            ask(self.paihuo, wait, unread(), unread(), good),
+            ask(self.json, ("wait", SID), unread(), over("FAIL two tests", status="failed"), code=1),
+            # Somebody has sent the next message meanwhile.
+            ask(self.paihuo, ("wait", SID), unread(), running(), good),
+        )
+        for out, err in asked:
             self.assertEqual(out, "all is well\n")
             self.assertEqual(err.count("已经结束，但结论没取到（show failed），还在试\n"), 1, err)
-        self.unread_program(unread(), over("FAIL two tests", status="failed"))
-        self.assertEqual(self.json("wait", SID, code=1)["code"], "task_failed")
-        # Somebody has sent the next message meanwhile.
-        self.unread_program(unread(), running(), good)
-        self.assertEqual(self.paihuo("wait", SID)[0], "all is well\n")
+        self.assertEqual(failed["code"], "task_failed")
+        self.assertEqual(next_one[0], "all is well\n")
 
     def test_it_does_not_ask_for_ever(self):
         """Without --timeout too: the machine may have lost the session."""
@@ -115,6 +127,26 @@ class UnreadTest(HeldCase):
         self.assertEqual(self.json(*run, code=4)["code"], "no_conclusion")
         rows[1] = running(id="t2")["sessions"][0]
         self.assertEqual(self.json(*run, code=4)["code"], "still_running")
+
+    def test_another_message_has_come_before_it(self):
+        """For a task it never comes then, and nobody is sent in a circle."""
+        error = "the turn is over, but its conclusion could not be fetched: wait with sids, or use show with "
+        error += "extract=result, for that of the latest turn (another message has gone into the session)"
+        rows = [unread(error=error)["sessions"][0]]
+        rows.append(over("fine", id="t2", sid=SID.replace("cli-1", "cli-2"))["sessions"][0])
+        answer = {"sessions": rows, "counts": {}, "timed_out": False}
+        program = self.program(start=[(200, answer)], wait=[(200, answer)])
+        run = ("run", "cli:say", "cli:say", "x")
+        out, err = self.paihuo(*run, code=4)
+        self.assertIn("结论没取到（another message has gone into the session）\n", out)
+        self.assertNotIn("还在试", err)
+        self.assertTrue(err.endswith("不要重新派。最近一轮的结论：paihuo wait %s\n" % SHORT), err)
+        said = self.json(*run, code=4)
+        self.assertEqual((said["code"], said["hints"]), ("no_conclusion", ["最近一轮的结论：paihuo wait " + SID]))
+        self.assertNotIn("/wait", program.seen)
+        # Whoever waits for the session wants to know of its latest turn.
+        self.program(wait=[(200, {"sessions": rows[:1], "counts": {}}), (200, over("all is well"))])
+        self.assertEqual(self.paihuo("wait", SID)[0], "all is well\n")
 
     def test_with_a_question(self):
         """It is not known whether there is a conclusion, so it does not ask the user."""

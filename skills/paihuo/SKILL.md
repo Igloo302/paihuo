@@ -56,7 +56,7 @@ TASK
 paihuo wait <run> --timeout 100 --json
 ```
 
-接连几次都是 `no_conclusion`，就把 `sessions` 里的 `error` 告诉用户：是那台机器或 Vibe Island 出了问题，不是任务失败。
+接连几次都是 `no_conclusion`，就把 `sessions` 里的 `error` 告诉用户：是那台机器或 Vibe Island 出了问题，不是任务失败。如果 `error` 里有 `another message has gone into the session`，说明结论取到之前那个会话又收到了消息，这个任务自己的结论取不到了：照 `hints` 去等，等到的是最近一轮的。
 
 **4. 看结论。** 结论在 `sessions[0].result`，下面要用的 `<sid>` 在 `sessions[0].sid`：
 

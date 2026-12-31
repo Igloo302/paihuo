@@ -1,17 +1,25 @@
 """Run a private copy of paihuo on a random port with its own state directory."""
 
+import contextlib
 import http.client
+import importlib.machinery
 import importlib.util
+import io
 import json
 import os
+import random
 import shutil
 import socket
+import ssl
 import sys
 import tempfile
 import threading
 import time
 import unittest
 import uuid
+from unittest import mock
+
+from tests import outside
 
 os.environ.pop("PAIHUO_PORT", None)  # Tests pick their own port.
 os.environ.pop("PAIHUO_FOLDERS", None)  # And their own folders.
@@ -22,12 +30,17 @@ os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
 os.environ.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
 for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "GEMINI_BRING_TO_FRONT", "GEMINI_IDLE_CLOSE_BROWSER_SEC", "DOUBAO_PROFILE"):
     os.environ.pop(name, None)
+# Apple's Python keeps below HOME what it has compiled, also its own modules. Many tests give a
+# program another HOME, and there each start would compile them anew.
+if sys.pycache_prefix:
+    os.environ.setdefault("PYTHONPYCACHEPREFIX", sys.pycache_prefix)
 # The stub servers look up their host name, which takes half a minute on some Macs.
 socket.getfqdn = lambda name="": name
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")
 STUB_PLUGIN = os.path.join(ROOT, "tests", "stub_plugin.py")
+LEAN = "-S"  # They use nothing that is installed, and without a look for it Python starts sooner.
 MISSING = object()  # Leaves a field out of a manifest.
 CLI_MODES = ("echo", "json", "long", "cwd", "fail", "sleep")
 MODES = (
@@ -87,7 +100,7 @@ def write_state_dir(path):
         {
             "name": "permission-readonly",
             "cmd": sys.executable,
-            "args": [STUB, "permission"],
+            "args": [LEAN, STUB, "permission"],
             "permission": "readonly",
         },
         {
@@ -102,7 +115,7 @@ def write_state_dir(path):
             {
                 "name": mode,
                 "cmd": sys.executable,
-                "args": [STUB, mode],
+                "args": [LEAN, STUB, mode],
                 "permission": "work",
             }
         )
@@ -112,7 +125,7 @@ def write_state_dir(path):
         {
             "name": mode,
             "cmd": sys.executable,
-            "args": [STUB_CLI, mode, "{prompt}"],
+            "args": [LEAN, STUB_CLI, mode, "{prompt}"],
             "extract": "json-field:out.0.text" if mode == "json" else "last-line",
         }
         for mode in CLI_MODES
@@ -121,20 +134,72 @@ def write_state_dir(path):
         json.dump(clis, fh)
 
 
+class CompiledOnce(importlib.machinery.SourceFileLoader):
+    """Loads a copy of a file of ours without compiling it again: that took longer than most tests."""
+
+    known = {}  # name of the file: (its bytes, the code)
+
+    def get_code(self, fullname):
+        name, source = os.path.basename(self.path), self.get_data(self.path)
+        if self.known.get(name, (None, None))[0] == source:
+            return self.known[name][1]
+        original = os.path.join(ROOT, name)
+        if self.path == original or not os.path.exists(original) or self.get_data(original) != source:
+            return super().get_code(fullname)  # A test has changed it.
+        # Python keeps the code of this one in __pycache__, for all processes.
+        code = importlib.machinery.SourceFileLoader(fullname, original).get_code(fullname)
+        self.known[name] = source, code
+        return code
+
+
+usual_spec = importlib.util.spec_from_file_location
+
+
+def spec_of(name, path):
+    return usual_spec(name, path, loader=CompiledOnce(name, path))
+
+
 def load_module(path):
     name = "paihuo_" + uuid.uuid4().hex
-    spec = importlib.util.spec_from_file_location(
-        name, os.path.join(path, "paihuo.py")
-    )
+    spec = spec_of(name, os.path.join(path, "paihuo.py"))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # The plugins talk to this computer only. Newer Pythons read all certificates for each of them.
+    no_certificates = mock.patch.object(ssl.SSLContext, "load_default_certs", lambda *_args: None)
+    with mock.patch.object(importlib.util, "spec_from_file_location", spec_of), no_certificates:
+        spec.loader.exec_module(module)
     return module
 
 
+def write_island(path, script):
+    """A stand-in for the command of Vibe Island, in Python. `args` is what it is asked."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as fh:
+        fh.write("#!%s\nimport json, sys\nargs = sys.argv[2:]\n" % sys.executable)
+        fh.write(script)
+    os.chmod(path, 0o755)
+
+
+PORT_SEC = 300  # So long a port that was chosen belongs to its test, even if nobody listens there.
+
+
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """A port for a server that starts soon.
+
+    The system gives none of these to a connection in the meantime, and no other test
+    chooses it: there is a file with its number. freePort() in ts/test looks at it too.
+    """
+    chosen = os.path.join(tempfile.gettempdir(), "paihuo-test-ports")
+    os.makedirs(chosen, exist_ok=True)
+    while True:
+        port = random.SystemRandom().randrange(20000, 32000)
+        path = os.path.join(chosen, str(port))
+        with contextlib.suppress(OSError):
+            if time.time() - os.stat(path).st_mtime > PORT_SEC:
+                os.unlink(path)
+        with contextlib.suppress(OSError), socket.socket() as sock:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL))
+            sock.bind(("127.0.0.1", port))
+            return port
 
 
 def is_running(pid):
@@ -181,7 +246,8 @@ class ServerCase(unittest.TestCase):
         self.mod.ensure_logs_dir()
         self.httpd = self.mod.Server(("127.0.0.1", 0), self.mod.Handler)
         self.port = self.httpd.server_address[1]
-        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.05,))
+        # So often it looks whether it has to end, and until then the end of a test waits.
+        thread = threading.Thread(target=self.httpd.serve_forever, args=(0.01,))
         thread.daemon = True
         thread.start()
         self.addCleanup(self._shutdown)
@@ -191,12 +257,31 @@ class ServerCase(unittest.TestCase):
         self.httpd.server_close()
         self.mod.stop_all("test over")
 
+    @contextlib.contextmanager
+    def stderr(self):
+        """Keeps what paihuo says there meanwhile, but not its lines about requests. Gives a function that returns the lines."""
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            yield lambda: [line for line in said.getvalue().splitlines() if " HTTP/1.1" not in line]
+
+    def full_disk(self):
+        """No outcome can be written until the returned function is called."""
+
+        def over(data):
+            return [e for e in data["sessions"].values() if e["activity"] != "processing"]
+
+        real, before = self.mod.save_registry, len(over(self.mod.load_registry()))
+
+        def full(data):
+            if len(over(data)) > before:
+                raise OSError("disk full")
+            real(data)
+
+        self.mod.save_registry = full
+        return lambda: setattr(self.mod, "save_registry", real)
+
     def fake_island(self, script):
         path = os.path.join(self.dir, "fake-island")
-        with open(path, "w") as fh:
-            fh.write("#!%s\nimport json, sys\nargs = sys.argv[2:]\n" % sys.executable)
-            fh.write(script)
-        os.chmod(path, 0o755)
+        write_island(path, script)
         self.mod.ISLAND = path
 
     def call(self, method, path, body=None, key=None, raw=None):
@@ -243,6 +328,10 @@ class ServerCase(unittest.TestCase):
     def rows(self, path="/sessions"):
         payload = self.call("GET", path)[1]
         return payload, json.loads(payload["stdout"])
+
+
+if outside.command():
+    outside.take_over(ServerCase, sys.modules[__name__])
 
 
 class A2aCase(ServerCase):
@@ -352,7 +441,7 @@ class PluginCase(ServerCase):
             "name": name,
             "version": "0.1.0",
             "cmd": sys.executable,
-            "args": [STUB_PLUGIN, self.heard],
+            "args": [LEAN, STUB_PLUGIN, self.heard],
             "targets": ["plain", "loud"],
         }
         manifest.update(fields)

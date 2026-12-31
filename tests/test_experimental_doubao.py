@@ -370,6 +370,28 @@ class PageModuleTest(unittest.TestCase):
             with mock.patch.multiple(db, _stop_once=look, **short):
                 self.assertIs(db._stop_task(1, self.dir), stopped)
 
+    def test_poll_errors_after_stop_do_not_report_stopped(self):
+        db = self.page
+        short = dict(STOP_TRY_SEC=0.1, STOP_AGAIN_SEC=0.001)
+        for prefix in ([True], [True, False]):
+            calls = []
+
+            def flaky(*_args, _prefix=prefix, _calls=calls):
+                idx = len(_calls)
+                _calls.append(idx)
+                if idx < len(_prefix):
+                    return _prefix[idx]
+                raise db.DoubaoError("connection lost")
+
+            with self.subTest(prefix=prefix), mock.patch.multiple(db, _stop_once=flaky, **short):
+                self.assertIs(db._stop_task(1, self.dir), False)
+                self.assertGreater(len(calls), len(prefix))
+
+        # A transient error resets the quiet count, and later clean polls still confirm stop.
+        recovered = mock.Mock(side_effect=[True, db.DoubaoError("blip"), False, False])
+        with mock.patch.multiple(db, _stop_once=recovered, **short):
+            self.assertIs(db._stop_task(1, self.dir), True)
+
     def test_the_other_doubao_app_does_not_matter(self):
         """Doubao and Doubao Work are two apps, and only one of them is started."""
         db = self.page

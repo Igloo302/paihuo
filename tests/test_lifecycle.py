@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import unittest
+from unittest import mock
 
 from tests.harness import ServerCase
 
@@ -255,15 +256,46 @@ class LifecycleTest(ServerCase):
         self.assertFalse(payload["timed_out"], payload)
 
     def test_stopping_during_startup_leaves_no_half_record(self):
-        gate = threading.Thread(
-            target=self.call, args=("POST", "/start", {"target": "acp:slow-start", "text": "x"})
-        )
+        answers, body = [], {"target": "acp:slow-start", "text": "x"}
+        gate = threading.Thread(target=lambda: answers.append(self.call("POST", "/start", body)))
         gate.start()
         while not self.mod.ACP_LIVE:
             time.sleep(0.01)
         self.mod.stop_all("test")
         gate.join()
+        # The agent has not failed, and whoever hands out the task may do so again.
+        self.assertEqual(answers, [(503, {"error": "paihuo is stopping"})])
         self.assertEqual(self.mod.load_registry()["sessions"], {})
+
+    def test_a_session_ends_at_once_after_a_message_that_the_disk_has_refused(self):
+        """No turn has begun, so there is no outcome to wait for."""
+        sid = self.start("ok")
+        self.wait(sid)
+        with mock.patch.object(self.mod, "save_registry", side_effect=OSError("disk full")):
+            self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 500)
+        with mock.patch.object(self.mod, "ACP_CANCEL_WAIT_SEC", 60):  # call() gives up before that.
+            self.assertEqual(self.call("POST", "/stop", {"sid": sid})[0], 200)
+        self.assertEqual((self.wait(sid), self.result(sid)["result"]), ("done", "ok 1"))
+
+    def test_a_turn_whose_end_is_being_recorded_is_not_cut_off(self):
+        self.mod.ACP_CANCEL_WAIT_SEC = 20  # The disk may be slow.
+        real, ending, go_on = self.mod.record_end, threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        def held(sid, fields):
+            ending.set()
+            go_on.wait(20)
+            real(sid, fields)
+
+        self.mod.record_end = held
+        sid = self.start("ok")
+        self.assertTrue(ending.wait(10))
+        done = self.mod.ACP_LIVE[sid].turn_done
+        wait = done.wait
+        # Whoever ends the session looks at the turn first, and only then it is over.
+        done.wait = lambda *limit: go_on.set() or wait(*limit)
+        self.mod.stop_all("paihuo stopped")
+        self.assertEqual((self.wait(sid), self.result(sid)["result"]), ("done", "ok 1"))
 
     def test_an_idle_session_expires(self):
         sid = self.start("ok")

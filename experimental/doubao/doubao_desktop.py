@@ -923,7 +923,9 @@ def _stop_task(active_port, profile_dir):
         try:
             active = _stop_once(active_port, profile_dir, max(0.1, deadline - time.time()))
         except Exception:
-            active = False
+            quiet = 0
+            time.sleep(STOP_AGAIN_SEC)
+            continue
         pressed = pressed or active
         quiet = 0 if active else quiet + 1
         time.sleep(STOP_AGAIN_SEC)
