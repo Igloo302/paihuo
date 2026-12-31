@@ -8,7 +8,7 @@
 
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { JsonValue } from "../os/json.ts";
 import { expandUser, realPath } from "../os/paths.ts";
@@ -110,8 +110,9 @@ export class Folders {
     if (BY_NUMBER.test(path)) return true; // It may be.
     const { base, environment } = this.#parts;
     for (const name of PROFILES) {
-      const profile = environment[name];
-      if (!profile) continue;
+      const raw = environment[name];
+      if (!raw) continue;
+      const profile = name === "DOUBAO_PROFILE" && !isAbsolute(raw) ? join(base, raw) : raw;
       if ((await namesBelow(profile, path)) !== null || (await isAbove(path, resolve(profile)))) return true;
     }
     if (await isAbove(path, base)) return true;

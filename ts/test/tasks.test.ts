@@ -43,8 +43,14 @@ test("the name says who gets a task, and what is not there is refused", async (t
   for (const target of ["box/cli:x", "box/echo:one"]) assert.deepEqual(await start({ target }), { status: 502, body: none });
   assert.deepEqual(await start({ target: "echo:none" }), { status: 400, body: { error: "unknown echo target" } });
   assert.deepEqual(await start({ target: "bad:one" }), { status: 400, body: { error: "plugin cannot be used", stderr: "there is no plugins/bad/plugin.json" } });
-  for (const kind of ["acp", "a2a", "cli", "grokbot", "gemini", "doubao"]) {
+  for (const kind of ["acp", "a2a", "cli", "gemini"]) {
     assert.deepEqual(await start({ target: `${kind}:none` }), { status: 400, body: { error: `unknown ${kind} target` } });
+  }
+  for (const kind of ["grokbot", "doubao"]) {
+    const hint =
+      `${kind}:none is a plugin now, and it is not installed here: copy experimental/${kind} of the paihuo repository ` +
+      `to plugins/${kind} and list it in plugins.json, see https://github.com/Igloo302/paihuo/tree/main/experimental`;
+    assert.deepEqual(await start({ target: `${kind}:none` }), { status: 400, body: { error: hint } });
   }
   assert.deepEqual(await core.send(me, { sid: "a2a-1", text: "x" }), { status: 410, body: { error: "a2a session expired" } });
   assert.deepEqual(await core.send(me, { sid: "acp-1", text: "x" }), { status: 410, body: { error: "acp session expired" } });

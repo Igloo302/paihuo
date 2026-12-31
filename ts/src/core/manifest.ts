@@ -10,13 +10,16 @@ import { isThere, readConfig } from "./config-file.ts";
 /** The version of docs/plugins.md. */
 const API = 1;
 export const FIELDS: readonly string[] = [
-  ...["api", "name", "version", "about", "cmd", "args", "targets", "accepts", "multi_turn", "concurrent", "env", "files"],
+  ...["api", "name", "version", "about", "cmd", "args", "targets", "accepts", "multi_turn", "concurrent", "env", "files", "tier"],
 ];
 /** The fields of a task that a plugin may accept. */
 export const OPTIONS = ["folder", "model", "effort"] as const;
 export type Option = (typeof OPTIONS)[number];
+/** The stability tier of a plugin. */
+export const TIERS = ["standard", "experimental"] as const;
+export type Tier = (typeof TIERS)[number];
 /** With these begin the targets of others. */
-export const RESERVED: readonly string[] = ["acp", "cli", "a2a", "grokbot", "gemini", "doubao", "island", "paihuo"];
+export const RESERVED: readonly string[] = ["acp", "cli", "a2a", "gemini", "island", "paihuo"];
 const NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const NAME_RULE = "1 to 32 of a-z, 0-9 and -, with a letter first";
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -43,6 +46,8 @@ export interface Manifest {
   readonly env: readonly string[];
   /** Whether it hands back files. */
   readonly files: boolean;
+  /** Whether it is a standard or experimental plugin. */
+  readonly tier: Tier;
 }
 
 export interface Read {
@@ -91,6 +96,7 @@ function checked(data: JsonObject, called: string | null): Read {
     [isCount(field("concurrent")), "concurrent must be a whole number from 1"],
     [isListOf(field("env"), isVariable), "env must be a list of names of environment variables"],
     [isFlag(field("files")), "files must be true or false"],
+    [isTier(field("tier")), `tier must be ${TIERS.join(" or ")}`],
   ];
   const problems = rules.filter(([isRight]) => !isRight).map(([, words]) => words);
   return { data, manifest: problems.length === 0 ? manifestFrom(data) : null, problems };
@@ -104,7 +110,7 @@ function manifestFrom(data: JsonObject): Manifest {
     ...{ name: field("name", ""), version: field("version", ""), about: field<string | null>("about", null), cmd: field("cmd", "") },
     ...{ args: field("args", []), targets: field("targets", []), accepts: field("accepts", []) },
     ...{ isOnce: !field("multi_turn", true), concurrent: count === null ? null : Number(count) },
-    ...{ env: field("env", []), files: field("files", false) },
+    ...{ env: field("env", []), files: field("files", false), tier: field<Tier>("tier", "standard") },
   };
 }
 
@@ -138,6 +144,10 @@ function isOption(value: JsonValue): value is Option {
 
 function isFlag(value: JsonValue): boolean {
   return value === null || typeof value === "boolean";
+}
+
+function isTier(value: JsonValue): boolean {
+  return value === null || TIERS.some((tier) => tier === value);
 }
 
 /** 1.0 is no whole number, as in Python. */

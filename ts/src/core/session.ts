@@ -19,6 +19,8 @@ const PREVIEW_MAX = 80;
 const SHORT_SID = 6;
 // An entry may look like two of them. Then the first one counts.
 const KINDS = ["cli", "a2a", "grokbot", "gemini", "doubao", "acp"] as const;
+/** Targets that were a part of paihuo and are plugins now. Old sessions count by kind only. */
+export const MOVED = ["grokbot", "doubao"] as const;
 export const NOT_FOUND = "sid not found";
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
 
@@ -32,12 +34,16 @@ export interface Details {
   readonly attention?: JsonValue;
 }
 
+export function isMoved(kind: string): boolean {
+  return MOVED.some((other) => other === kind);
+}
+
 /** Whether a session is of this kind; it may look like one of another kind, too. */
 export function isKind(entry: Entry | undefined, kind: Kind): boolean {
   if (entry?.get("kind") === kind) return true;
   const target = entry?.get("target");
-  // A session with a remote agent has always had its kind.
-  return kind !== "a2a" && typeof target === "string" && target.startsWith(`${kind}:`);
+  // A session with a remote agent has always had its kind, and a moved target counts by kind only.
+  return kind !== "a2a" && !isMoved(kind) && typeof target === "string" && target.startsWith(`${kind}:`);
 }
 
 /** Null for a session that lives elsewhere: in Vibe Island, or on a node. */
@@ -63,8 +69,8 @@ export interface Found {
 
 /** The session of the first kind of which only one fits. */
 export function sessionOf(store: Store, asked: string): Found | null {
-  // Here paihuo.py asks for ACP first.
-  for (const kind of new Set<Kind>(["acp", ...KINDS])) {
+  // Here paihuo.py asks for ACP first, and for sessions of moved targets last.
+  for (const kind of ["acp", "cli", "a2a", "gemini", ...MOVED] as const) {
     const sid = onlyOne(store, asked, (entry) => isKind(entry, kind));
     if (sid !== null) return { kind, sid };
   }

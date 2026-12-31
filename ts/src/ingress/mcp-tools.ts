@@ -67,9 +67,9 @@ export const MCP_TOOLS: readonly Tool[] = [
     "targets",
     READS,
     "List available paihuo execution targets grouped by stability tier (each row has tier: 'standard' for Vibe " +
-      "Island, ACP, CLI, A2A, and plugins; 'experimental' for optional loopback CDP bridges such as grokbot:desktop, " +
-      "gemini:web, and doubao:desktop), with supported models and reasoning efforts. Experimental adapter faults are " +
-      "isolated and reported inline under 'experimental'.",
+      "Island, ACP, CLI, A2A, and most plugins; 'experimental' for gemini:web and for plugins that drive a desktop " +
+      "app or web page and may break at any time), with supported models and reasoning efforts. A fault of " +
+      "gemini:web is reported inline under 'experimental', the state of each plugin under 'plugins'.",
   ),
   tool(
     "start",
@@ -82,15 +82,15 @@ export const MCP_TOOLS: readonly Tool[] = [
       "too: stop those that you started and no longer need.",
     {
       target: text(
-        "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., grokbot:desktop, gemini:web, " +
-          "doubao:desktop, <plugin>:...). <node>/<target> runs on another machine. Mutually exclusive with tasks.",
+        "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., gemini:web, <plugin>:...). " +
+          "<node>/<target> runs on another machine. Mutually exclusive with tasks.",
       ),
       text: text("Task prompt or instruction (in batch mode, used as default text for tasks that omit text)."),
       folder: text(
         "Optional folder to work in, on the machine of the target: an absolute path, or one that begins with ~. " +
           "Without it, ACP and CLI agents work in a folder of paihuo and do not see the project of the user.",
       ),
-      model: text("Optional model identifier. For grokbot:desktop, selects a bot by name or id."),
+      model: text("Optional model identifier. A plugin may take something else here, such as the name of a bot."),
       effort: text("Optional reasoning effort level."),
       run: text("Optional run/batch label to group multiple sessions (auto-generated in batch mode if omitted)."),
       report: flag("If true, appends a RESULT: line requirement for show(extract='result')."),

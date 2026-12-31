@@ -95,7 +95,7 @@ export interface Tools {
 export function toolsFor(parts: CoreParts): Tools {
   const { folder, home = homedir(), environment = {}, folders: roots = null, ownKey = null } = parts;
   const { clock = systemClock, say = sayOnStderr, running = runningPrograms } = parts;
-  const [logs, targets, plugins, handoffs] = [new Logs(folder), new Targets(folder, home, say), new Plugins(folder, home, say), new Handoffs(folder)];
+  const [logs, targets, plugins, handoffs] = [new Logs(folder), new Targets(folder, home, say), new Plugins(folder, home, say, environment), new Handoffs(folder)];
   const { programs = { claude: join(home, ".claude"), codex: join(home, ".codex") } } = parts;
   const agents = new Agents(clock);
   const { island = new IslandProgram({ home, folder, targets, environment, agents, clock, running }) } = parts;
