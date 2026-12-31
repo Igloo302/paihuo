@@ -258,7 +258,7 @@ class AcpDetailsTest(DetailsCase):
 
     def test_a_send_that_fails_leaves_the_last_turn_as_it_was(self):
         sid = self.start("ok")
-        before = self.finished(sid)
+        before = self.finished(sid), self.show(sid)
         real = self.mod.save_registry
 
         def full(_data):
@@ -268,7 +268,7 @@ class AcpDetailsTest(DetailsCase):
         self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 500)
         self.mod.save_registry = real
         time.sleep(0.2)
-        self.assertEqual(self.finished(sid), before)
+        self.assertEqual((self.finished(sid), self.show(sid)), before)
 
 
 class EveryTargetTest(DetailsCase):
