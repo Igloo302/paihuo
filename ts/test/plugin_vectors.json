@@ -31,10 +31,14 @@
    "args",
    "targets",
    "accepts",
+   "accepts_on_send",
+   "models",
+   "efforts",
    "multi_turn",
    "concurrent",
    "env",
-   "files"
+   "files",
+   "tier"
   ],
   "PLUGIN_OPTIONS": [
    "folder",
@@ -45,9 +49,6 @@
    "acp",
    "cli",
    "a2a",
-   "grokbot",
-   "gemini",
-   "doubao",
    "island",
    "paihuo"
   ]
@@ -81,7 +82,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1.0, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
@@ -370,7 +371,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
@@ -384,7 +385,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\\ud83d\\ude00\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"1\\u00a02\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
@@ -398,7 +399,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"1 2\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"1 2\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"1 2\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"a\\u200bb\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
@@ -412,7 +413,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\\u6d3e\\u6d3b\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"\u6d3e\u6d3b\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"\u6d3e\u6d3b\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"\\u0378\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
@@ -474,19 +475,19 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": null}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": \"\"}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": \"\\u6d3e\\nmore\"}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"about\": false}",
@@ -556,25 +557,25 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \" ./run.sh \", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"{folder}/plugins/echo/run.sh\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"{folder}/plugins/echo/run.sh\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"~/bin/x\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/nonexistent/home/bin/x\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/nonexistent/home/bin/x\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"@a/b\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"@a/b\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"@a/b\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/bin/x\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/bin/x\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"/bin/x\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"\\u3000\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
@@ -588,7 +589,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"run.py\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"{folder}/plugins/echo/run.py\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"{folder}/plugins/echo/run.py\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": \"x\", \"targets\": [\"plain\", \"loud\"]}",
@@ -610,13 +611,13 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": null, \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [5], \"targets\": [\"plain\", \"loud\"]}",
@@ -654,7 +655,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"run.py\", \"./a\", \"b/c\", \"~/d\", \"/e\", \"-u\", \" word \", \"@x/y\", \"--c=./x.json\", \"\", \"http://x/y\", \".\", \"..\"], \"targets\": [\"plain\", \"loud\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/run.py\", \"{folder}/plugins/echo/a\", \"{folder}/plugins/echo/b/c\", \"/nonexistent/home/d\", \"/e\", \"-u\", \"word\", \"@x/y\", \"{folder}/plugins/echo/--c=./x.json\", \"\", \"{folder}/plugins/echo/http:/x/y\", \"{folder}/plugins/echo\", \"{folder}/plugins\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/run.py\", \"{folder}/plugins/echo/a\", \"{folder}/plugins/echo/b/c\", \"/nonexistent/home/d\", \"/e\", \"-u\", \"word\", \"@x/y\", \"{folder}/plugins/echo/--c=./x.json\", \"\", \"{folder}/plugins/echo/http:/x/y\", \"{folder}/plugins/echo\", \"{folder}/plugins\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"]}",
@@ -772,7 +773,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"plain\"]}",
@@ -786,7 +787,7 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"A.b_c-9\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"A.b_c-9\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"A.b_c-9\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"a\", \"b\", 5]}",
@@ -848,25 +849,25 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": null}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": []}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"effort\", \"model\", \"folder\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"effort\", \"model\", \"folder\"], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"effort\", \"model\", \"folder\"], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"model\", \"model\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"model\", \"model\"], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [\"model\", \"model\"], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [[\"model\"]]}",
@@ -912,19 +913,19 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": null}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": true}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"multi_turn\": false}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": false, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": false, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 0}",
@@ -978,25 +979,25 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": null}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 1}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": 1, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": 1, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 99}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": 99, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": 99, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"concurrent\": 12345678901234567890}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": 12345678901234567890, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": 12345678901234567890, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": \"A\"}",
@@ -1058,19 +1059,19 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": null}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": []}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"_x1\", \"A\", \"A\"]}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [\"_x1\", \"A\", \"A\"], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [\"_x1\", \"A\", \"A\"], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"env\": [\"A\\n\"]}",
@@ -1140,31 +1141,31 @@
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": null}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": true}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": true, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": true, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"files\": false}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"homepage\": \"https://example.com/\"}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{\"api\": 1, \"name\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"echo.py\"], \"targets\": [\"plain\", \"loud\"], \"homepage\": {\"a\": [1]}}",
    "problems": [],
    "elsewhere": 0,
-   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"permission\": \"work\", \"timeout\": 7}"
+   "config": "{\"name\": \"echo\", \"plugin\": \"echo\", \"version\": \"0.1.0\", \"cmd\": \"python3\", \"args\": [\"{folder}/plugins/echo/echo.py\"], \"targets\": [\"plain\", \"loud\"], \"accepts\": [], \"accepts_on_send\": [], \"choices\": {}, \"multi_turn\": true, \"concurrent\": null, \"env\": [], \"files\": false, \"tier\": \"standard\", \"permission\": \"work\", \"timeout\": 7}"
   },
   {
    "text": "{}",

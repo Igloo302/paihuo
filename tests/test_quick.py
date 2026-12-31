@@ -165,12 +165,11 @@ class StandInTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, folder, True)
         harness.write_state_dir(folder)
         mod = harness.load_module(folder)
-        self.assertEqual((mod.BASE_DIR, os.path.dirname(mod.gemini_web.__file__)), (folder, folder))
-        for name in ("paihuo.py", "gemini_web.py"):
-            with open(os.path.join(folder, name), "a", encoding="utf-8") as fh:
-                fh.write("\nCHANGED = True\n")
+        self.assertEqual(mod.BASE_DIR, folder)
+        with open(os.path.join(folder, "paihuo.py"), "a", encoding="utf-8") as fh:
+            fh.write("\nCHANGED = True\n")
         changed = harness.load_module(folder)
-        self.assertEqual([hasattr(m, "CHANGED") for m in (changed, changed.gemini_web, mod)], [True, True, False])
+        self.assertEqual([hasattr(m, "CHANGED") for m in (changed, mod)], [True, False])
 
     def test_the_json_of_the_stand_ins(self):
         values = [None, True, -1.5e300, 10**30, [], {}, "", {"a": [1, {"\u6d3e": "\ud83d \U0001f600 \n\"\\/"}], "b": 0.1}]

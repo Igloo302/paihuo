@@ -76,7 +76,7 @@ describe("a task for a plugin", () => {
     assert.deepEqual(place.keys(sid), [...start, "duration_sec", "process_exit_code", "settled", "files"]);
     const cwd = join(place.folder, "workspace");
     // Also the order is that of paihuo.py.
-    assert.equal(place.lines("heard")[1], `{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "${cwd}", "mcpServers": [], "_meta": {"paihuo": {"target": "two", "model": "m", "effort": "高"}}}}`);
+    assert.equal(place.lines("heard")[1], `{"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "${cwd}", "mcpServers": [], "_meta": {"paihuo": {"target": "two", "permission": "work", "model": "m", "effort": "高"}}}}`);
     assert.equal(await place.turn(sid, "more"), "more 2");
     assert.deepEqual(await place.acp.stop(sid), { status: 200, body: FINE });
     assert.deepEqual(await place.acp.send(sid, "x"), refused(410, "acp session expired"));
@@ -93,7 +93,7 @@ describe("a task for a plugin", () => {
     // A folder in the workspace is allowed for it, as for all others.
     const { body } = await place.ask("echo:one", "x", { folder: project, model: "m", effort: "e" });
     assert.deepEqual([body["ignored"], (await place.over(String(body["sid"])))["result"]], [["model", "effort"], project]);
-    assert.deepEqual(place.params("session/new")["_meta"], { paihuo: { target: "one" } });
+    assert.deepEqual(place.params("session/new")["_meta"], { paihuo: { target: "one", permission: "work" } });
   });
 
   test("starts nothing if the plugin cannot be used, or does not have the target", async (t) => {
@@ -282,7 +282,7 @@ describe("the files that a plugin hands back", () => {
     const sid = await place.start("echo:one", "a.png b.png");
     const here = place.files(sid);
     assert.deepEqual((await place.over(sid))["files"], [join(here, "a.png"), join(here, "b.png")]);
-    assert.deepEqual([place.params("session/new")["_meta"], fs.statSync(here).mode & 0o777], [{ paihuo: { target: "one", files: here } }, 0o700]);
+    assert.deepEqual([place.params("session/new")["_meta"], fs.statSync(here).mode & 0o777], [{ paihuo: { target: "one", permission: "work", files: here } }, 0o700]);
     assert.equal(await place.turn(sid, ""), "2");
     assert.deepEqual([place.field(sid, "files"), fs.readdirSync(here).toSorted()], [[], ["a.png", "b.png"]]);
     assert.equal(await place.turn(sid, `a.png ${place.registry}`), "3");
@@ -306,7 +306,7 @@ describe("the files that a plugin hands back", () => {
     const place = await begun(t, { script: FILES });
     const sid = await place.start("echo:one", place.registry);
     assert.deepEqual([(await place.over(sid))["files"], place.told, fs.existsSync(join(place.folder, "logs/files"))], [[], [], false]);
-    assert.deepEqual(place.params("session/new")["_meta"], { paihuo: { target: "one" } });
+    assert.deepEqual(place.params("session/new")["_meta"], { paihuo: { target: "one", permission: "work" } });
   });
 
   test("have the same folder in each process of a session, and what is repeated does not count", async (t) => {
@@ -319,7 +319,7 @@ describe("the files that a plugin hands back", () => {
       assert.equal(await place.turn(sid, "b.png"), "1");
       const here = place.files(sid);
       assert.deepEqual([place.field(sid, "files"), place.told, fs.existsSync(join(here, "old"))], [[join(here, "b.png")], [], true]);
-      assert.deepEqual(place.params(`session/${way}`), { cwd: join(place.folder, "workspace"), mcpServers: [], _meta: { paihuo: { target: "one", files: here } }, sessionId: "c-1" });
+      assert.deepEqual(place.params(`session/${way}`), { cwd: join(place.folder, "workspace"), mcpServers: [], _meta: { paihuo: { target: "one", permission: "work", files: here } }, sessionId: "c-1" });
       await place.acp.stop(sid);
       place.install({ files: true, script: "exit 3" });
       const { status, body } = await place.acp.send(sid, "x");
@@ -340,7 +340,7 @@ describe("a conversation that goes on", () => {
     place.install({ script, accepts: ["effort"], version: "2" });
     enable(place.folder, { name: "echo", permission: "readonly" });
     assert.equal(await place.turn(sid, "y"), "y");
-    assert.deepEqual(place.params("session/resume")["_meta"], { paihuo: { target: "one", effort: "e" } });
+    assert.deepEqual(place.params("session/resume")["_meta"], { paihuo: { target: "one", permission: "readonly", effort: "e" } });
     assert.deepEqual(["plugin", "permission", "model"].map((name) => place.field(sid, name)), ["echo 2", "readonly", "m"]);
     await place.acp.stop(sid);
     const before = JSON.stringify([...(place.store.get(sid) ?? [])]);

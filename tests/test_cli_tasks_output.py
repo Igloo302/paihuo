@@ -110,54 +110,29 @@ class ReasonTest(TasksCase):
             self.assertIn("要重新派", explained("cli-1", kind + " session expired"))
 
 
-class WindowTest(TasksCase):
-    """grokbot:desktop, with a stand-in for its window."""
-
-    def setUp(self):
-        super().setUp()
-        self.mod.grokbot_desktop.APP_PATH = self.dir  # Something that exists.
-        self.turn = {"status": "done", "bot": "B", "bot_id": "1", "text": "x", "result": "fine"}
-        self.mod.grokbot_desktop.run_turn = lambda *_args, **_options: self.turn
-
+class SessionTest(TasksCase):
     def test_a_conclusion_of_a_task_that_failed(self):
-        """It has no FAIL in it, so the command has to say it."""
-        self.turn.update(status="timeout", result="partial answer")
-        words = "[失败] grokbot:desktop：没有做完，上面是它最后的结论\n"
-        out, err = self.paihuo("run", "grokbot:desktop", "x", code=1)
-        self.assertEqual(out, "partial answer\n")
-        self.assertIn(words, err)
-        self.turn.update(result="FAIL no answer")
-        out, err = self.paihuo("run", "grokbot:desktop", "x", code=1)
-        self.assertEqual(out, "FAIL no answer\n")
-        self.assertNotIn("[失败]", err)
-
-    def test_a_module_that_is_not_there_any_more(self):
-        """paihuo runs, so nobody has to start it."""
-        [row] = self.json("run", "grokbot:desktop", "x")["sessions"]
-        self.mod.grokbot_desktop = None
-        out, err = self.paihuo("send", row["sid"], "again", code=1)
-        self.assertEqual(out, "")
-        self.assertIn("paihuo 没有照做：grokbot bridge unavailable", err)
-        self.assertIn("原因见 paihuo scan", err)
-        self.assertNotIn("停止", err)
-        said = self.json("send", row["sid"], "again", code=1)
-        self.assertEqual((said["code"], said["http_status"]), ("refused", 503))
-        self.assertEqual(self.paihuo("wait", row["sid"])[0], "fine\n")
+        """An older paihuo on another machine may give one without FAIL in it."""
+        row = {"sid": "box/gemini-1", "activity": "failed", "result": "partial answer"}
+        self.assertEqual(paihuo_tasks.reason_of(row), "没有做完，上面是它最后的结论")
+        self.assertEqual(paihuo_tasks.reason_of(dict(row, result="FAIL no answer")), "")
 
     def test_a_session_that_was_archived(self):
-        [row] = self.json("run", "grokbot:desktop", "x")["sessions"]
+        [row] = self.json("run", "acp:ok", "x")["sessions"]
         self.assertEqual(self.call("POST", "/archive", {"sid": row["sid"]})[0], 200)
         err = self.paihuo("send", row["sid"], "again", code=1)[1]
         self.assertIn("会话已经结束，不能接着说，要重新派", err)
 
-    def test_why_a_target_is_missing_in_the_list(self):
-        self.mod.grokbot_desktop = None
-        self.mod.EXPERIMENTAL_LOAD_ERRORS["grokbot"] = "load failed: broken import"
-        out, err = self.paihuo("targets")
-        self.assertNotIn("grokbot", out)
-        self.assertIn("[注意] grokbot：load failed: broken import\n", err)
-        said = self.json("targets")
-        self.assertEqual(said["experimental"]["grokbot"], "load failed: broken import")
+    def test_a_session_from_before_its_target_became_a_plugin(self):
+        sid = "gemini-12345678-1234-1234-1234-123456789012"
+        entry = {"kind": "gemini", "activity": "done", "result": "fine", "at": "2026-12-20T00:00:00Z"}
+        self.mod.record_dispatch(sid, "gemini:web", "", dict(entry, expired=True, settled=True))
+        with self.mod.open_private(self.mod.acp_log_path(sid), os.O_TRUNC) as fh:
+            fh.write("RESULT: fine\n")
+        self.assertEqual(self.paihuo("wait", "gemini-1234")[0], "fine\n")
+        said = self.json("send", sid, "again", code=1)
+        self.assertEqual((said["code"], said["http_status"]), ("refused", 410))
+        self.assertIn("Start a new one", said["message"])
 
 
 if __name__ == "__main__":

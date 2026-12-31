@@ -14,6 +14,7 @@ import { expandUser } from "../os/paths.ts";
 import { strip } from "../os/text.ts";
 import { extractOf } from "./conclusion.ts";
 import { readConfig } from "./config-file.ts";
+import type { Tier } from "./manifest.ts";
 import { accessIn, tokenInFile } from "./remote.ts";
 import type { Access } from "./remote.ts";
 import type { Row } from "./session.ts";
@@ -186,8 +187,8 @@ export class Targets {
   }
 }
 
-export function rowFor(kind: string): (target: { readonly name: string }) => Row {
-  return ({ name }) => ({ id: `${kind}:${name}`, label: name, agent: kind, agentKey: kind, folder: null, tier: "standard" });
+export function rowFor(kind: string, tier: Tier = "standard"): (target: { readonly name: string }) => Row {
+  return ({ name }) => ({ id: `${kind}:${name}`, label: name, agent: kind, agentKey: kind, folder: null, tier });
 }
 
 function acpTarget(item: JsonObject, place: Place): AcpTarget | null {

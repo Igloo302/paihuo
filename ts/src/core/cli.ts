@@ -243,7 +243,7 @@ export class Cli {
     if (inboundTurns(entry).length > 0 && entry.get("session") !== session) entry = (await store.record(sid, "progress", { session })) ?? entry;
     const fields = {
       ...{ session, activity: "processing", expired: false, result: "", settled: false },
-      ...{ duration_sec: null, process_exit_code: null, files: [] },
+      ...{ duration_sec: null, process_exit_code: null },
       ...{ extract: target.extract, preview: firstCharacters(text, PREVIEW_MAX) },
     };
     await recordNextTurn(this.#parts, sid, entry, fields);

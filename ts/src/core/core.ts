@@ -27,7 +27,7 @@ import { listSessions, listTargets } from "./lists.ts";
 import type { FarTask, NodeSessions } from "./node-sessions.ts";
 import { SECOND_HOP } from "./nodes.ts";
 import { endAllIn } from "./places.ts";
-import { sessionOf, sidOf, sidProblem } from "./session.ts";
+import { kindOf, sidOf, sidProblem } from "./session.ts";
 import { settleSessions } from "./settle.ts";
 import { show } from "./show.ts";
 import type { ShowQuestion } from "./show.ts";
@@ -258,9 +258,9 @@ export class Core {
 
   /** Only sessions of Vibe Island have that, here or on a node. */
   resume(caller: Caller, command: "resume" | "restart", sid: string): Promise<Answer> {
-    return this.#about(caller, sid, (far, asked) => far.post(caller, `/${command}`, asked), async ({ store }, _full, asked) => {
-      const found = sessionOf(store, asked);
-      return found === null ? this.#tools.island.tell([command, asked]) : refusal(400, `${found.kind} session cannot resume or restart`);
+    return this.#about(caller, sid, (far, asked) => far.post(caller, `/${command}`, asked), async ({ store }, full, asked) => {
+      const kind = full === null ? null : kindOf(store.get(full));
+      return kind === null ? this.#tools.island.tell([command, asked]) : refusal(400, `${kind} session cannot resume or restart`);
     });
   }
 

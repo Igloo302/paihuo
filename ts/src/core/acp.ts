@@ -11,8 +11,8 @@ import { asNumber, isTruthy, pythonStr, writeJson } from "../os/json.ts";
 import { isLocked } from "../os/lock.ts";
 import type { Queue } from "../os/queue.ts";
 import { firstCharacters } from "../os/text.ts";
-import { entryAgain, entryFor, groupOf, jobFor, targetFor, unusedBy } from "./acp-jobs.ts";
-import type { AcpTask, Job, JobParts } from "./acp-jobs.ts";
+import { entryAgain, entryFor, groupOf, jobFor, sentOptions, targetFor, unusedBy } from "./acp-jobs.ts";
+import type { AcpTask, Job, JobParts, SendOptions } from "./acp-jobs.ts";
 import { LostError, REOPEN_MS, START_MS } from "./acp-opening.ts";
 import { AcpSession } from "./acp-session.ts";
 import type { SessionParts } from "./acp-session.ts";
@@ -90,28 +90,31 @@ export class Acp {
   }
 
   /** The next turn of a session. A refusal leaves all of the last one as it was. */
-  async send(sid: string, text: string): Promise<Answer> {
+  async send(sid: string, text: string, options: SendOptions = {}): Promise<Answer> {
     const { store, places } = this.#parts;
     if (store.get(sid)?.get("multi_turn") === false) return refusal(400, "acp session cannot send");
     await caughtUp(); // Its agent may be gone already, and then the message has to go to a new one.
     const session = places.get(sid);
     const claimed = session?.claim() ?? "ending";
     if (claimed === "busy") return refusal(409, BUSY);
-    if (session === undefined || claimed === "ending") return this.#reopened(sid, text, session);
+    if (session === undefined || claimed === "ending") return this.#reopened(sid, text, session, options);
+    const told = session.target === null ? {} : sentOptions(session.target, options);
     let refused: Answer | null = null;
     let hasBegun = false;
     try {
-      refused = await this.#recordNext(session, {});
+      refused = await this.#recordNext(session, told);
       hasBegun = refused === null;
     } finally {
       if (!hasBegun) session.rest(store.get(sid)?.get("activity") === "failed");
     }
-    return refused ?? this.#runNext(session, text);
+    return refused ?? this.#runNext(session, text, options, told);
   }
 
-  #runNext(session: AcpSession, text: string): Answer {
-    session.run(text);
-    return { status: 200, body: { ...DONE, sid: session.sid } };
+  #runNext(session: AcpSession, text: string, options: SendOptions, told: SendOptions): Answer {
+    session.run(text, false, told);
+    const unused = (["model", "effort"] as const).filter((key) => options[key] !== undefined && !(key in told));
+    const nulls = { model: options.model ?? null, effort: options.effort ?? null };
+    return withIgnored({ status: 200, body: { ...DONE, sid: session.sid } }, nulls, unused);
   }
 
   /** Records the next turn of a session, or says why there is none. */
@@ -133,12 +136,12 @@ export class Acp {
   }
 
   /** Opens a session that has ended again, for its next turn. `old` is its last process, if that is not gone yet. */
-  async #reopened(sid: string, text: string, old: AcpSession | undefined): Promise<Answer> {
+  async #reopened(sid: string, text: string, old: AcpSession | undefined, options: SendOptions): Promise<Answer> {
     const { store, places, folders, clock } = this.#parts;
     const end = clock.now() + START_MS + REOPEN_MS;
     const entry = store.get(sid);
     if (entry === undefined || !isTruthy(entry.get("session")) || isTruthy(entry.get("archived"))) return refusal(410, GONE);
-    const target = await targetFor(this.#parts, entry);
+    const target = await targetFor(this.#parts, entry, options);
     if ("status" in target) return target;
     const { folder, refusal: refused } = await folders.forNextTurn(entry.get("folder"));
     if (refused !== null) return refused;
@@ -150,13 +153,14 @@ export class Acp {
     const earlier = (asNumber(entry.get("reopened")) ?? 0) + 1;
     const session = new AcpSession(this.#parts, sid, { givesWay: entry.has("inbound"), earlier });
     const full = await places.take(session, { group: groupOf(target) });
-    return full ?? this.#goesOn(session, { target, folder }, text, end);
+    return full ?? this.#goesOn(session, { target, folder }, text, end, options);
   }
 
   /** The same with a place for it. If no turn begins, the entry stays as the last one has left it. */
-  async #goesOn(session: AcpSession, job: Job, text: string, end: number): Promise<Answer> {
+  async #goesOn(session: AcpSession, job: Job, text: string, end: number, options: SendOptions): Promise<Answer> {
     const { store, queue } = this.#parts;
     const { sid } = session;
+    const told = sentOptions(job.target, options);
     let callOff = (): void => undefined;
     let hasBegun = false;
     try {
@@ -171,14 +175,14 @@ export class Acp {
       const failure = await session.reopen(job, conversation, end).then(() => null, (error: unknown) => this.#whyNot(session, error));
       if (failure !== null) return failure;
       session.work();
-      const late = await this.#recordNext(session, entryAgain(job.target));
+      const late = await this.#recordNext(session, { ...entryAgain(job.target), ...told });
       if (late !== null) return late;
       hasBegun = true;
     } finally {
       if (!hasBegun) await session.giveUp();
       callOff();
     }
-    return this.#runNext(session, text);
+    return this.#runNext(session, text, options, told);
   }
 
   /** Why no turn has begun: somebody has ended the session, or what went wrong. */

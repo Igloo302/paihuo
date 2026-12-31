@@ -341,13 +341,9 @@ def tell(folder: str, status: str, server: str, **more: Any) -> int:
     missing = more["missing_targets"]
     if missing is None:
         cli.say("[!] 没能查到会少哪些目标，见 %s" % WHERE)
-    # The others may only be on a machine that has not answered just now, or in a Vibe Island that is slow.
-    bridges = [name for name in missing or () if name.partition(":")[0] in cli.EXPERIMENTAL_KINDS]
-    others = [name for name in missing or () if name not in bridges]
-    if bridges:
-        cli.say("[!] 这些目标新版还不支持：%s" % "、".join(bridges))
-    if others:
-        cli.say("[!] 这些目标这次没有列出来，可能是刚才没有回答：%s。过一会儿再看：paihuo scan" % "、".join(others))
+    # They may only be on a machine that has not answered just now, or in a Vibe Island that is slow.
+    if missing:
+        cli.say("[!] 这些目标这次没有列出来，可能是刚才没有回答：%s。过一会儿再看：paihuo scan" % "、".join(missing))
     if server == NEW_SERVER:
         cli.say("     换回来：paihuo server python。发现问题请告诉我们：%s" % ISSUES)
     return cli.EXIT_OK

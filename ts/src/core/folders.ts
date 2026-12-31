@@ -8,7 +8,7 @@
 
 import type { BigIntStats } from "node:fs";
 import { lstat, mkdir, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { JsonValue } from "../os/json.ts";
 import { expandUser, realPath } from "../os/paths.ts";
@@ -30,7 +30,7 @@ const RELATIVE = "folder must be an absolute path or begin with ~";
 const NOT_LISTED = "folder is not allowed: to allow it, list it in PAIHUO_FOLDERS and restart paihuo (see README)";
 const OURS =
   "folder is not allowed: paihuo starts nothing in its own folder, except in workspace/, " +
-  "in a bridge profile (gemini:web or doubao:desktop), or in a folder above one of them";
+  "in a browser profile (GEMINI_CHROME_PROFILE or DOUBAO_PROFILE), or in a folder above one of them";
 /** A browser keeps logins there. */
 const PROFILES = ["GEMINI_CHROME_PROFILE", "DOUBAO_PROFILE"];
 
@@ -110,8 +110,9 @@ export class Folders {
     if (BY_NUMBER.test(path)) return true; // It may be.
     const { base, environment } = this.#parts;
     for (const name of PROFILES) {
-      const profile = environment[name];
-      if (!profile) continue;
+      const raw = environment[name];
+      if (!raw) continue;
+      const profile = !isAbsolute(raw) ? join(base, raw) : raw;
       if ((await namesBelow(profile, path)) !== null || (await isAbove(path, resolve(profile)))) return true;
     }
     if (await isAbove(path, base)) return true;

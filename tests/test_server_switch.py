@@ -672,13 +672,12 @@ class SwitchTest(SwitchCase):
     def test_only_the_bridges_are_called_unsupported(self):
         kind = service_file.Launchd
         self.first_start(kind)
-        # A machine that is away just now, or a Vibe Island that is closed, has no targets in the list either.
+        # All built-in bridges are plugins now; missing targets may only be away or slow to answer.
         self.more = {"python": ("claude", "box/cli:codex", "gemini:web", "box/gemini:web")}
         said = self.server(kind, "ts", self.source, as_json=False).splitlines()
-        self.assertIn("[!] 这些目标新版还不支持：gemini:web", said)
         (others,) = [line for line in said if "box/cli:codex" in line]
-        self.assertIn("：python:only、claude、box/cli:codex、box/gemini:web。", others)
-        self.assertNotIn("不支持", others)
+        self.assertIn("这次没有列出来，可能是刚才没有回答：python:only、claude、box/cli:codex、gemini:web、box/gemini:web。", others)
+        self.assertNotIn("不支持", "\n".join(said))
         self.server(kind, "python")
         self.more = {}
         said = self.server(kind, "ts", as_json=False)
@@ -690,26 +689,17 @@ class SwitchTest(SwitchCase):
         nodes = [{"name": name, "url": "http://127.0.0.1:1/"} for name in ("tokyo", "oslo")]
         write(os.path.join(self.install_dir, "nodes.json"), json.dumps(nodes + [{"name": "bergen"}]))
         write(os.path.join(self.home, ".vibe-island", "bin", "island"), "")
-        health = {"status": "ok", "island": "missing", "targets": {"acp": 1, "nodes": 0, "gemini": 0}}
+        health = {"status": "ok", "island": "missing", "targets": {"acp": 1, "nodes": 0}}
 
         def found():
-            with mock.patch.dict(os.environ, GEMINI_CDP_WS_URL="ws://127.0.0.1:1/"):
-                write(os.path.join(self.install_dir, "gemini_web.py"), "")
-                rows = paihuo_cli.scan_all_targets(self.install_dir, 9301, {"owned": True, "health": health})["targets"]
+            rows = paihuo_cli.scan_all_targets(self.install_dir, 9301, {"owned": True, "health": health})["targets"]
             return {row["id"]: (row["status"], row["fix"]) for row in rows}
 
         before = found()
-        names = ("node:tokyo", "node:oslo", "island", "gemini:web", "node:bergen")
-        self.assertEqual([before[name][0] for name in names], ["ready"] * 4 + ["error"])
+        names = ("node:tokyo", "node:oslo", "island", "node:bergen")
+        self.assertEqual([before[name][0] for name in names], ["ready"] * 3 + ["error"])
         self.server(service_file.Launchd, "ts", self.source)
-        # It has other machines and Vibe Island. If it uses none of them, that has another reason.
-        after = found()
-        status, fix = after.pop("gemini:web")
-        self.assertEqual(status, "disabled")
-        self.assertIn("paihuo server python", fix)
-        self.assertEqual(after, {name: before[name] for name in before if name != "gemini:web"})
-        # It says so itself once it can do more.
-        health["targets"]["gemini"] = 1
+        # All built-in bridges are plugins now; switching to the new server leaves scanned targets unchanged.
         self.assertEqual(found(), before)
 
     def test_two_at_the_same_time(self):

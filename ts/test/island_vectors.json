@@ -2733,193 +2733,193 @@
      "said": 0,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 1, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 1, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
     },
     {
      "said": 1,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 2,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 3,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 5, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 5, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
     },
     {
      "said": 4,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 0, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 0, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
     },
     {
      "said": 5,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 6,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 7,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 8,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 9,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 10,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 11,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 12,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 13,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 14,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 15,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 16,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 17,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 18,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 19,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 20,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 1, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": 1, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"ok\", \"paused\": false}"
     },
     {
      "said": 21,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 22,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 23,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 24,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 25,
      "app": "unknown",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     },
     {
      "said": 6,
      "app": "closed",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
     },
     {
      "said": 23,
      "app": "closed",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
     },
     {
      "said": 28,
      "app": "closed",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
     },
     {
      "said": 9,
      "app": "closed",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
     },
     {
      "said": 7,
      "app": "closed",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"not_running\", \"paused\": false, \"hint\": \"Vibe Island \u6ca1\u6709\u6253\u5f00\uff0c\u6253\u5f00\u5b83\u5c31\u80fd\u7528\uff1b\u5176\u4ed6\u76ee\u6807\u4e0d\u53d7\u5f71\u54cd\u3002 / Vibe Island is not open. Open it to use its targets; all others work.\"}"
     },
     {
      "said": 6,
      "app": "open",
      "status": 200,
-     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"grokbot\": 0, \"gemini\": 0, \"doubao\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
+     "body": "{\"status\": \"ok\", \"version\": \"0.1.0\", \"targets\": {\"island\": null, \"acp\": 0, \"cli\": 0, \"a2a\": 0, \"plugins\": 0, \"nodes\": 0}, \"island\": \"error\", \"paused\": false}"
     }
    ]
   },

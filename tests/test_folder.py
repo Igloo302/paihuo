@@ -274,7 +274,9 @@ class ListedFolderTest(FolderCase):
         profile = self.at_home("code", "chrome")
         os.makedirs(os.path.join(profile, "Default"))
         os.symlink(profile, self.at_home("link"))
-        for value in (profile, self.at_home("link"), profile + "/../chrome/"):
+        # The plugin takes a path that is not absolute from the folder of paihuo.
+        relative = os.path.relpath(profile, self.dir)
+        for value in (profile, self.at_home("link"), profile + "/../chrome/", relative):
             with mock.patch.dict(os.environ, GEMINI_CHROME_PROFILE=value):
                 for folder in ("~/code", "~/code/chrome", "~/code/chrome/Default"):
                     error = self.assertForbidden(folder)
@@ -286,12 +288,27 @@ class ListedFolderTest(FolderCase):
         profile = self.at_home("code", "doubao")
         os.makedirs(os.path.join(profile, "Default"))
         os.symlink(profile, self.at_home("doubao-link"))
-        for value in (profile, self.at_home("doubao-link"), profile + "/../doubao/"):
+        relative = os.path.relpath(profile, self.dir)
+        for value in (profile, self.at_home("doubao-link"), profile + "/../doubao/", relative):
             with mock.patch.dict(os.environ, DOUBAO_PROFILE=value):
                 for folder in ("~/code", "~/code/doubao", "~/code/doubao/Default"):
                     error = self.assertForbidden(folder)
                     self.assertNotIn("PAIHUO_FOLDERS", error)
                 self.assertRunsIn("~/code/app", self.at_home("code", "app"))
+
+    def test_a_relative_doubao_profile_uses_base_dir(self):
+        self.allow("~")
+        in_base = os.path.join(self.mod.BASE_DIR, "workspace", "rel-doubao")
+        in_cwd = os.path.join(self.at_home("code"), "workspace", "rel-doubao")
+        os.makedirs(in_base)
+        os.makedirs(in_cwd)
+        old_cwd = os.getcwd()
+        os.chdir(self.at_home("code"))
+        self.addCleanup(os.chdir, old_cwd)
+        with mock.patch.dict(os.environ, DOUBAO_PROFILE="workspace/rel-doubao"):
+            error = self.assertForbidden(in_base)
+            self.assertNotIn("PAIHUO_FOLDERS", error)
+            self.assertRunsIn(in_cwd, in_cwd)
 
     def test_the_folder_above_paihuo_is_found_through_a_link(self):
         """And so is the one that has the link: the key is below both."""

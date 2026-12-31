@@ -11,9 +11,7 @@ import { cliVectors } from "./cli-help.ts";
 import { Pair } from "./side-cli-help.ts";
 
 /** The questions with other answers, and why. That of a log only the last 32 MB count is in ts/README.md. */
-const DIFFERENT: Readonly<Record<string, string>> = {
-  'POST /start {"target":"gemini:web","text":"x","run":"r"}': "the bridges come later; paihuo.py says that they are switched off",
-};
+const DIFFERENT: Readonly<Record<string, string>> = {};
 const QUICK = "echo silent half fail dies terminal reads where names leaves brief field json argv none slow".split(" ");
 const TALKS = ["ours", "theirs", "talks"];
 
