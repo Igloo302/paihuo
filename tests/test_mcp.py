@@ -201,7 +201,7 @@ class McpTest(McpCalls, ServerCase):
         is_err, targets = self.tool_json("targets")
         self.assertFalse(is_err)
         ids = {t["id"] for t in targets["targets"]}
-        for expected in ("acp:mock", "cli:echo", "gemini:web"):
+        for expected in ("acp:mock", "cli:echo"):
             self.assertIn(expected, ids)
 
         is_err, started = self.tool_json(

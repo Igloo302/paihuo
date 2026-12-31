@@ -117,6 +117,15 @@ class ShownTest(SessionTest):
 
 
 class SendTest(SessionTest):
+    def test_a_message_says_what_is_not_used(self):
+        stub = self.agent()
+        answers = [a_task("completed", "RESULT: %d" % n) for n in (1, 2)]
+        sid = self.dispatch(stub, *answers)
+        self.ends(sid)
+        body = {"sid": sid, "text": "two", "effort": "high"}
+        self.assertEqual(self.call("POST", "/send", body)[1]["ignored"], ["effort"])
+        self.ends(sid)
+
     def test_the_next_turn_continues_the_conversation(self):
         for version in ("1.0", "0.3"):
             stub = self.agent(version)

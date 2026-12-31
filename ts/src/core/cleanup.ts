@@ -25,7 +25,7 @@ const DAY_SEC = 86_400;
 /** So many sessions lose their files at the same time. */
 const SIDE_BY_SIDE = 32;
 /** The kinds that may take a message after the end. An ACP agent does so if it has a session. */
-const GOES_ON = ["a2a", "cli", "gemini"];
+const GOES_ON = ["a2a", "cli"];
 
 export interface CleanUpParts {
   readonly store: Store;

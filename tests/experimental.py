@@ -18,9 +18,24 @@ from tests.harness import ROOT, PluginCase
 from tests.stub_cdp import Dropped, PageError, StubDevTools
 
 FOLDER = os.path.join(ROOT, "experimental")
-MODULES = {"grokbot": "grokbot_desktop", "doubao": "doubao_desktop"}
+TARGETS = {"grokbot": "grokbot:desktop", "gemini": "gemini:web", "doubao": "doubao:desktop"}
+MODULES = {"grokbot": "grokbot_desktop", "gemini": "gemini_web", "doubao": "doubao_desktop"}
+APPS = {"grokbot": "GROKBOT_APP", "gemini": "GEMINI_CHROME_BIN", "doubao": "DOUBAO_APP"}
 # Waits that a test need not sit through. Doubao says itself when it is done.
-SHORT = {"grokbot": {"POLL_SEC": 0.05, "SETTLE_SEC": 0.2}, "doubao": {"POLL_SEC": 0.05}}
+SHORT = {
+    "grokbot": {"POLL_SEC": 0.05, "SETTLE_SEC": 0.2},
+    "gemini": {
+        "POLL_SEC": 0.05,
+        "SETTLE_SEC": 0.2,
+        "HISTORY_SETTLE_SEC": 0.5,
+        "READY_SETTLE_SEC": 0,
+        "PASTE_SETTLE_SEC": 0,
+        "IMG_DL_BTN_GRACE_SEC": 0,
+        "RETRY_DELAY_SEC": 0,
+        "DEVTOOLS_ACTIVE_PORT_PATHS": (),  # Not of the real Chrome.
+    },
+    "doubao": {"POLL_SEC": 0.05},
+}
 FAILED = "acp start failed"
 
 
@@ -30,23 +45,25 @@ def load_page(name):
     spec = importlib.util.spec_from_file_location(MODULES[name], path)
     page = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(page)
+    if name == "gemini":
+        page.DEVTOOLS_ACTIVE_PORT_PATHS = ()  # Not of the real Chrome.
     return page
 
 
 class ExperimentalCase(PluginCase):
-    """One of the two plugins, installed and enabled. `name` says which one."""
+    """One of the plugins, installed and enabled. `name` says which one."""
 
     name = ""
+    first = 1  # The number of the first answer: the stub counts the tabs, too.
 
     def setUp(self):
         super().setUp()
-        self.target = self.name + ":desktop"
+        self.target = TARGETS[self.name]
         self.mod.ACP_CANCEL_WAIT_SEC = 3  # As in paihuo: the page has to make do.
         env = mock.patch.dict(
             os.environ,
             PATH=self.stand_ins() + os.pathsep + os.environ["PATH"],
-            GROKBOT_APP=self.dir,  # Something that exists, and is no program.
-            DOUBAO_APP=self.dir,
+            **dict.fromkeys(APPS.values(), self.dir),  # It exists, and is no program.
         )
         env.start()
         self.addCleanup(env.stop)
@@ -111,7 +128,13 @@ class ExperimentalCase(PluginCase):
 
     @staticmethod
     def use_port(port):
-        os.environ.update(GROKBOT_CDP_PORT=str(port), DOUBAO_CDP_PORT=str(port))
+        for name in TARGETS:
+            os.environ[name.upper() + "_CDP_PORT"] = str(port)
+
+    def remove_app(self):
+        self.use_port(1)
+        os.environ[APPS[self.name]] = "/nonexistent/app"
+        del os.environ["GEMINI_CDP_PORT"]  # Whoever sets it has a browser there.
 
     def until_sent(self, count=1):
         self.until(lambda: len(self.stub.happened("SEND")) >= count, 15)
@@ -138,7 +161,7 @@ class ExperimentalCase(PluginCase):
 
 
 class PageTests(object):
-    """What both plugins have to do. The test cases of each inherit it.
+    """What every plugin has to do. The test cases of each inherit it.
 
     `done` of the case is the activity after a turn.
     """
@@ -147,8 +170,8 @@ class PageTests(object):
         sid = self.start(self.target, text='say "hi"\nin two lines')
         self.assertRegex(sid, "^acp-")
         activity, result, shown = self.ends(sid)
-        self.assertEqual((activity, result), (self.done, "ok 1"))
-        self.assertEqual(shown.strip(), "answer 1\nRESULT: ok 1")
+        self.assertEqual((activity, result), (self.done, "ok %d" % self.first))
+        self.assertEqual(shown.strip(), "answer %d\nRESULT: ok %d" % (self.first, self.first))
         log = self.stub.happened("SEND", "STOP", "DELETE")
         self.assertEqual(log, [("SEND", 'say "hi"\nin two lines')])
         self.assertEqual(self.opened(), [])
@@ -258,7 +281,8 @@ class PageTests(object):
         """The text comes only at the end, and paihuo does not wait for ever."""
         self.mod.ACP_TURN_SILENCE_SEC = 1
         self.new_stub(answer_sec=3)
-        self.assertEqual(self.ends(self.start(self.target))[:2], (self.done, "ok 1"))
+        ended = self.ends(self.start(self.target))[:2]
+        self.assertEqual(ended, (self.done, "ok %d" % self.first))
 
     def test_the_time_limit_of_the_user_stops_the_answer(self):
         self.enable(self.name, timeout=1)
@@ -322,6 +346,5 @@ class PageTests(object):
                 self.assertIn(variable, self.refused(), value)
 
     def test_an_app_that_is_not_installed(self):
-        self.use_port(1)
-        os.environ[self.name.upper() + "_APP"] = "/nonexistent/app"
+        self.remove_app()
         self.assertIn("not found: /nonexistent/app", self.refused())

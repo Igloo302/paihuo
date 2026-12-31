@@ -30,7 +30,7 @@ const RELATIVE = "folder must be an absolute path or begin with ~";
 const NOT_LISTED = "folder is not allowed: to allow it, list it in PAIHUO_FOLDERS and restart paihuo (see README)";
 const OURS =
   "folder is not allowed: paihuo starts nothing in its own folder, except in workspace/, " +
-  "in a bridge profile (gemini:web or doubao:desktop), or in a folder above one of them";
+  "in a browser profile (GEMINI_CHROME_PROFILE or DOUBAO_PROFILE), or in a folder above one of them";
 /** A browser keeps logins there. */
 const PROFILES = ["GEMINI_CHROME_PROFILE", "DOUBAO_PROFILE"];
 
@@ -112,7 +112,7 @@ export class Folders {
     for (const name of PROFILES) {
       const raw = environment[name];
       if (!raw) continue;
-      const profile = name === "DOUBAO_PROFILE" && !isAbsolute(raw) ? join(base, raw) : raw;
+      const profile = !isAbsolute(raw) ? join(base, raw) : raw;
       if ((await namesBelow(profile, path)) !== null || (await isAbove(path, resolve(profile)))) return true;
     }
     if (await isAbove(path, base)) return true;

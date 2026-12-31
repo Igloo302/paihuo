@@ -29,7 +29,8 @@ test("what runs a session", () => {
     [{ kind: "a2a", target: "cli:x" }, "cli"],
     [{ kind: "a2a" }, "a2a"],
     [{ target: "a2a:x" }, null], // The other version has never written that.
-    [{ target: "gemini:web" }, "gemini"],
+    [{ target: "gemini:web" }, null], // It is a plugin now; old sessions count by kind only.
+    [{ kind: "gemini", target: "gemini:web" }, "gemini"],
     [{ target: "acp" }, null],
     [{ kind: ["acp"], target: ["acp:x"] }, null],
     [{ target: "claude" }, null],

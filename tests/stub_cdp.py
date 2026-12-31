@@ -1,8 +1,7 @@
 """A DevTools port for the tests. It plays Grok Bot, Doubao Work or a Chrome with Gemini.
 
-No script is run here. The stub knows each script of gemini_web.py and of the
-plugins in experimental/ by a piece of its text and answers as the page would; an
-unknown script is an error.
+No script is run here. The stub knows each script of the plugins in experimental/
+by a piece of its text and answers as the page would; an unknown script is an error.
 """
 
 import base64
@@ -55,6 +54,7 @@ class StubDevTools(object):
         self.pages = {}  # id -> page, in the order of opening
         self.chats = {}  # address of a Gemini conversation -> its answers
         self.load_sec = 0  # until a new page can be used
+        self.close_sec = 0  # from the answer to Target.closeTarget until the tab is gone
         self.http = True  # False: no /json, as in a Chrome set in chrome://inspect
         self.open_sec = 0  # until Grok Bot has loaded a conversation
         self.key_sec = 0  # from the sending to the key that Grok Bot returns for it
@@ -63,7 +63,9 @@ class StubDevTools(object):
         self.answer_sec = 0  # None: it answers until it is stopped
         self.busy_after_sec = 0  # until an answer shows that it can be stopped
         self.reply = "answer %d\nRESULT: ok %d"
-        self.half = "half of it"  # what an answer shows until it is complete
+        # What an answer shows until it is complete. None: no word yet, and Gemini has
+        # no answer at all in the conversation if it is stopped then.
+        self.half = "half of it"
         self.stops = True  # False: there is no way to stop an answer
         self.sends = True  # False: a prompt gets lost
         self.types = True  # False: the editor takes no text
@@ -140,7 +142,7 @@ class StubDevTools(object):
         self.httpd.server_close()
 
     def hang(self):
-        """Hold a new connection until the pages are no longer frozen."""
+        """Hold a new connection or a message until the pages are no longer frozen."""
         end = time.monotonic() + 60
         while self.frozen and time.monotonic() < end:
             time.sleep(0.05)
@@ -193,6 +195,7 @@ class StubDevTools(object):
         lock = threading.Lock()
 
         def answer(message):
+            self.hang()  # A page that hangs reads this later.
             reply = {"id": message["id"]}
             try:
                 where = message.get("sessionId") or page_id
@@ -222,7 +225,7 @@ class StubDevTools(object):
                     for frame in frames:
                         handler.wfile.write(frame)
             except OSError:
-                pass  # The bridge has hung up.
+                pass  # The plugin has hung up.
 
         while True:
             try:
@@ -231,9 +234,8 @@ class StubDevTools(object):
                 return
             if message is None:
                 return
-            if not self.frozen:
-                # A script that waits does not hold up the ones after it.
-                threading.Thread(target=answer, args=(message,), daemon=True).start()
+            # A script that waits does not hold up the ones after it.
+            threading.Thread(target=answer, args=(message,), daemon=True).start()
 
     def do(self, where, method, params):
         if method == "Target.getTargets":
@@ -243,7 +245,10 @@ class StubDevTools(object):
             return {"targetId": self.open_tab(params["url"]).id}
         if method == "Target.closeTarget":
             tid = params.get("targetId")
-            self.pages.pop(tid, None)
+            if self.close_sec:
+                threading.Timer(self.close_sec, self.pages.pop, (tid, None)).start()
+            else:
+                self.pages.pop(tid, None)
             self.log.append(("CLOSE", tid or "", ""))
             return {"success": True}
         if method == "Target.attachToTarget":
@@ -398,7 +403,10 @@ class Page(object):
             if not self.stub.stops or not self.busy():
                 return False
             self.stub.log.append(("STOP", where, ""))
-            self.end("cut off")
+            if self.stub.half is None:
+                self.began = None
+            else:
+                self.end("cut off")
             return True
 
 
@@ -408,6 +416,7 @@ class GeminiTab(Page):
         bare = urlparse(url).path in ("", "/")
         self.url = GEMINI_START if bare else url  # Gemini goes there itself.
         self.draft = ""
+        self.front = False  # whether the user looks at it
         self.polls = 0  # since the first earlier message has shown up
         self.mode = "Neon"
         self.effort = "Low"
@@ -466,6 +475,8 @@ class GeminiTab(Page):
         if 'state: "loading"' in script:
             state = "ready" if self.ready() else "loading"
             return {"state": state, "href": self.url}
+        if script == "document.visibilityState":
+            return "visible" if self.front else "hidden"
         if "labelRe = /^(Acknowledge|" in script:
             return None
         if script.startswith('!!document.querySelector(\'button[data-test-id="bard-mode-menu-button"]'):
@@ -595,7 +606,7 @@ class GeminiTab(Page):
             for number, text in enumerate(self.answers())
             if self.polls > number * self.stub.history_polls
         ]
-        if busy:
+        if busy and self.stub.half is not None:
             shown.append(self.half())
         responses = []
         for idx, text in enumerate(shown):

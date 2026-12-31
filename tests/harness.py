@@ -28,7 +28,7 @@ os.environ.pop("PAIHUO_EXPERIMENTAL", None)  # Default experimental policy.
 os.environ.update(GROKBOT_APP="/nonexistent", GROKBOT_CDP_PORT="1")
 os.environ.update(GEMINI_CHROME_BIN="/nonexistent", GEMINI_CDP_PORT="1")
 os.environ.update(DOUBAO_APP="/nonexistent", DOUBAO_CDP_PORT="1")
-for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "DOUBAO_PROFILE"):
+for name in ("GEMINI_CDP_WS_URL", "GEMINI_CHROME_PROFILE", "GEMINI_WEB_URL", "GEMINI_IMAGES_DIR", "GEMINI_BRING_TO_FRONT", "GEMINI_IDLE_CLOSE_BROWSER_SEC", "DOUBAO_PROFILE"):
     os.environ.pop(name, None)
 # Apple's Python keeps below HOME what it has compiled, also its own modules. Many tests give a
 # program another HOME, and there each start would compile them anew.
@@ -89,10 +89,6 @@ MODES = (
 
 def write_state_dir(path):
     shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
-    for bridge in ("gemini_web.py", "gemini_web_images.py"):
-        src = os.path.join(ROOT, bridge)
-        if os.path.exists(src):
-            shutil.copy(src, path)
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(path, "examples"))
     targets = [
         {
@@ -167,12 +163,10 @@ def load_module(path):
     name = "paihuo_" + uuid.uuid4().hex
     spec = spec_of(name, os.path.join(path, "paihuo.py"))
     module = importlib.util.module_from_spec(spec)
-    # The bridges talk to this computer only. Newer Pythons read all certificates for each of them.
+    # The plugins talk to this computer only. Newer Pythons read all certificates for each of them.
     no_certificates = mock.patch.object(ssl.SSLContext, "load_default_certs", lambda *_args: None)
     with mock.patch.object(importlib.util, "spec_from_file_location", spec_of), no_certificates:
         spec.loader.exec_module(module)
-    if module.gemini_web is not None:
-        module.gemini_web.DEVTOOLS_ACTIVE_PORT_PATHS = ()  # Not of the real Chrome.
     return module
 
 

@@ -14,10 +14,10 @@ import unittest
 from unittest import mock
 
 import paihuo_cli
-from tests.experimental import FOLDER, ExperimentalCase
+from tests.experimental import FOLDER, TARGETS, ExperimentalCase
 from tests.harness import ROOT, load_module
 
-NAMES = ("doubao", "grokbot")
+NAMES = tuple(sorted(TARGETS))
 TARBALL = "https://github.com/Igloo302/paihuo/archive/main.tar.gz"
 
 
@@ -45,7 +45,8 @@ class FolderTest(unittest.TestCase):
             data, problems = mod.read_manifest(folder, name, name)
             self.assertEqual(problems, [])
             self.assertEqual(set(data) - set(mod.PLUGIN_FIELDS), set())
-            self.assertEqual((data["name"], data["targets"]), (name, ["desktop"]))
+            [target] = data["targets"]
+            self.assertEqual((data["name"], name + ":" + target), (name, TARGETS[name]))
             self.assertEqual((data["tier"], data["concurrent"]), ("experimental", 1))
             self.assertIn("README.md", os.listdir(folder))
 
@@ -97,17 +98,21 @@ class CheckTest(ExperimentalCase):
         return done.returncode, done.stdout.decode("utf-8")
 
     def test_the_check_says_what_is_missing_or_that_all_is_well(self):
-        for name, app in (("grokbot", "Grok Bot"), ("doubao", "Doubao Work")):
+        for name, words in (
+            ("grokbot", "Grok Bot app not found"),
+            ("gemini", "Chrome not found"),
+            ("doubao", "Doubao Work app not found"),
+        ):
             self.name = name
             self.copy()
             code, said = self.check(name, "--prompt", "hi")
             self.assertEqual(code, 0, said)
             self.assertRegex(said, r"RESULT: ok \d")
-            gone = {name.upper() + "_APP": "/nonexistent/app", name.upper() + "_CDP_PORT": "1"}
-            with mock.patch.dict(os.environ, gone):
+            with mock.patch.dict(os.environ):
+                self.remove_app()
                 code, said = self.check(name)
             self.assertEqual(code, 1, said)
-            self.assertIn(app + " app not found", said)
+            self.assertIn(words, said)
         self.assertEqual(self.opened(), [])
 
 
@@ -170,8 +175,10 @@ class ReadmeTest(unittest.TestCase):
         with tarfile.open(archive, "w:gz") as tar:
             tar.add(FOLDER, "paihuo-main/experimental")
         paihuo = os.path.join(self.home, ".paihuo")
-        plugins, profile = (os.path.join(paihuo, n) for n in ("plugins", "doubao-profile"))
-        os.makedirs(profile)
+        plugins = os.path.join(paihuo, "plugins")
+        profiles = [os.path.join(paihuo, name) for name in ("doubao-profile", "chrome-profile")]
+        for profile in profiles:
+            os.makedirs(profile)
         for shell in self.shells():
             for name in NAMES:
                 self.curl('cat "%s"' % archive)
@@ -184,7 +191,7 @@ class ReadmeTest(unittest.TestCase):
                 self.curl("exit 22")  # Without a network the old one stays.
                 self.download(shell, name)
                 self.assert_installed(name, plugins)
-        self.assertTrue(os.path.isdir(profile))
+        self.assertTrue(all(map(os.path.isdir, profiles)))
 
     def test_the_command_for_a_clone(self):
         clone = os.path.join(self.home, "clone")

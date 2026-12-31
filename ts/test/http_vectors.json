@@ -22,7 +22,7 @@
  "mcp_tools": [
   {
    "name": "targets",
-   "description": "List available paihuo execution targets grouped by stability tier (each row has tier: 'standard' for Vibe Island, ACP, CLI, A2A, and most plugins; 'experimental' for gemini:web and for plugins that drive a desktop app or web page and may break at any time), with supported models and reasoning efforts. A fault of gemini:web is reported inline under 'experimental', the state of each plugin under 'plugins'.",
+   "description": "List available paihuo execution targets grouped by stability tier (each row has tier: 'standard' for Vibe Island, ACP, CLI, A2A, and most plugins; 'experimental' for plugins that drive a desktop app or web page and may break at any time), with supported models and reasoning efforts. The state of each plugin is under 'plugins'.",
    "annotations": {
     "readOnlyHint": true
    },
@@ -44,7 +44,7 @@
     "properties": {
      "target": {
       "type": "string",
-      "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., gemini:web, <plugin>:...). <node>/<target> runs on another machine. Mutually exclusive with tasks."
+      "description": "Target name from targets (e.g. claude, codex, acp:..., cli:..., a2a:..., <plugin>:...). <node>/<target> runs on another machine. Mutually exclusive with tasks."
      },
      "text": {
       "type": "string",
@@ -246,11 +246,11 @@
      },
      "model": {
       "type": "string",
-      "description": "Optional model override for targets that support switching on send (e.g. gemini:web)."
+      "description": "Model from this turn on. Only some plugins take it; if the target of another local session does not, 'ignored' says so."
      },
      "effort": {
       "type": "string",
-      "description": "Optional thinking level override for targets that support switching on send (e.g. gemini:web)."
+      "description": "Thinking level from this turn on, see model."
      }
     },
     "required": [

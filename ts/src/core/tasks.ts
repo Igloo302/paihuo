@@ -80,8 +80,6 @@ export async function startTask(parts: TaskParts, question: StartQuestion, line:
       return withIgnored(await cli.start({ name, text, run, folder }, line), question, ["model", "effort"]);
     case "a2a": // The other side has its own folder, and nobody is told of ours.
       return withIgnored(await a2a.start({ name, text, run }, line), question, ["folder", "model", "effort"]);
-    case "gemini":
-      return refusal(400, `unknown ${kind} target`);
   }
   const route = await nodes.route(target);
   if (route !== null) return hop ? SECOND_HOP : far.start(route, { target, run, fields: fieldsOf(question) }, line);
@@ -106,9 +104,16 @@ function fieldsOf({ text, report, folder, model, effort }: StartQuestion): JsonO
 export async function sendText({ store, acp, cli, a2a, island }: TaskParts, { sid, text, more }: SendQuestion): Promise<Answer> {
   const found = sessionOf(store, sid);
   if (found === null) return sidProblem(store, sid) ?? island.send(sid, text, isYes(more?.get("steer")));
-  if (found.kind === "acp") return acp.send(found.sid, text);
-  if (found.kind === "a2a") return a2a.send(found.sid, text);
-  if (found.kind === "cli") return cli.send(found.sid, text);
+  const [model, effort] = [more?.get("model"), more?.get("effort")];
+  const options = {
+    ...(typeof model === "string" ? { model } : {}),
+    ...(typeof effort === "string" ? { effort } : {}),
+  };
+  if (found.kind === "acp") return acp.send(found.sid, text, options);
+  const unused = (["model", "effort"] as const).filter((key) => options[key] !== undefined);
+  const nulls = { model: options.model ?? null, effort: options.effort ?? null };
+  if (found.kind === "a2a") return withIgnored(await a2a.send(found.sid, text), nulls, unused);
+  if (found.kind === "cli") return withIgnored(await cli.send(found.sid, text), nulls, unused);
   return isMoved(found.kind) ? refusal(410, MOVED_SESSION) : laterAnswer(`/send for ${found.kind}: sessions`);
 }
 

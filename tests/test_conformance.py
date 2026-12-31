@@ -382,6 +382,8 @@ def peers_first(found):
 
 
 def experimental_first(found):
+    """A plugin that says it is experimental, before the standard targets."""
+    found = [dict(r, tier="experimental") if r["id"] == "echo:plain" else r for r in found]
     return sorted(found, key=lambda row: ("node" in row, row["tier"]))
 
 
@@ -594,7 +596,6 @@ def basic_rules(key):
         ("targets-tier", all_targets(lambda found: [without("tier")(found[0])] + found[1:])),
         ("targets-tier", all_targets(lambda found: found[:-1] + [dict(found[-1], tier="beta")])),
         ("targets-tier", all_targets(experimental_first)),
-        ("targets-tier", all_targets(with_tier("gemini:web", "standard"))),
         ("targets-tier", all_targets(with_tier("acp:mock", "experimental"))),
         ("targets-peers", rows("targets", peers_first)),
         ("targets-peers", rows("targets", wrong_node)),
@@ -650,7 +651,7 @@ def basic_rules(key):
         ("health-fields", edits(path("/health"), having(island="closed"))),
         ("health-counts", edits(path("/health"), having(targets={"acp": ["acp:mock"]}))),
         ("health-counts", edits(path("/health"), having(names=["acp:mock"]))),
-        ("health-counts", edits(path("/health"), counting("grokbot"))),  # A plugin now.
+        ("health-counts", edits(path("/health"), counting("gemini"))),  # A plugin now.
         ("hop-lists", asks(path("/targets"), no_header("x-paihuo-hop"))),
         ("hop-second", asks(path("/start"), no_header("x-paihuo-hop"))),
         ("peer-errors", edits(lambda c: b"box/cli:" in c.body and not hop(c), without("node"))),
@@ -1149,14 +1150,6 @@ class OtherServerTest(ConformanceCase):
 
     def test_a_plugin_may_be_of_either_tier(self):
         rule = all_targets(with_tier("echo:plain", "experimental"))
-        self.assertEqual(self.passes(url=self.through(rule)), NEED_TARGET - RUNNING)
-
-    def test_a_server_without_the_optional_bridge(self):
-        def fewer(data):
-            counts = {name: n for name, n in data["targets"].items() if name != "gemini"}
-            return dict(data, targets=counts)
-
-        rule = edits(lambda call: call.path == "/health", fewer)
         self.assertEqual(self.passes(url=self.through(rule)), NEED_TARGET - RUNNING)
 
 
