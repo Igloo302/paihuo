@@ -59,7 +59,7 @@ class ManifestTest(PluginCase):
             about="Sends back what it is told",
             accepts=["folder", "model", "effort"],
             accepts_on_send=["model"],
-            models=[{"id": "big", "label": "The big one"}, {"id": "small"}],
+            models=[{"id": "big", "label": "The big one", "extra": 1}, {"id": "small", "label": None}],
             efforts=[{"id": "high"}],
             multi_turn=True,
             concurrent=2,
@@ -70,6 +70,7 @@ class ManifestTest(PluginCase):
         self.assertEqual(self.states(), {"echo": "ok"})
         rows = {row["id"]: row for row in self.rows("/targets")[1]["targets"]}
         self.assertEqual(rows["echo:plain"]["models"][0], {"id": "big", "label": "The big one"})
+        self.assertEqual(rows["echo:plain"]["models"][1], {"id": "small"})
         self.assertEqual(rows["echo:loud"]["efforts"], [{"id": "high"}])
         self.assertNotIn("models", rows["acp:mock"])
         self.add(models=None, efforts=[])

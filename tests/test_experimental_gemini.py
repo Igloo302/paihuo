@@ -162,6 +162,73 @@ class TurnTest(GeminiCase):
             self.assertEqual(self.ends(self.start(self.target)), ("failed", result, ""))
             self.assertEqual(stub.happened("SEND"), [])
 
+    def test_unsent_prompt_rolls_back_and_closes_tab(self):
+        self.copy(SEND_CHECK_SEC=0.5)
+        stub = self.new_stub(sends=False)
+        sid = self.start(self.target)
+        activity, result, _text = self.ends(sid)
+        self.assertEqual(activity, "failed")
+        self.assertIn("the prompt was not sent: it is still in the editor", result)
+        self.assertEqual(self.conversation(sid), {})
+        self.assertEqual(len(stub.happened("CLOSE")), 1)
+        self.assertEqual(stub.happened("BROWSER_CLOSE"), [])
+        stub.sends = True
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok 3"))
+        self.assertEqual(self.tabs(), ["tab2"])
+        self.assertEqual(self.conversation(sid)["empty"], False)
+        self.assertIn("/chat-", self.conversation(sid)["url"])
+
+    def test_unsent_prompt_single_tab_clears_hidden_draft(self):
+        stub = self.new_stub(sends=False)
+        for name in ("grok", "doubao"):
+            del stub.pages[name]
+        page = load_page("gemini")
+        page.CDP_PORT = stub.port
+        page.SEND_CHECK_SEC = 0.5
+        page.READY_SETTLE_SEC = 0.0
+        page.PASTE_SETTLE_SEC = 0.0
+        page.POLL_SEC = 0.05
+        reverted = []
+        with self.assertRaises(page._PromptNotSent):
+            page.run_turn(
+                "hello draft",
+                on_started=lambda _info: None,
+                on_unsent=lambda: reverted.append(True),
+                port=stub.port,
+            )
+        self.assertEqual(reverted, [True])
+        self.assertEqual(stub.happened("CLOSE", "BROWSER_CLOSE"), [])
+        self.assertEqual(len(stub.pages), 1)
+        [tab] = list(stub.pages.values())
+        self.assertEqual(tab.draft, "")
+        self.assertIn(("DELETE", tab.id, "hello draft"), stub.log)
+
+    def test_unsent_prompt_preserves_previous_empty_state(self):
+        stub = self.new_stub(sends=False)
+        chat_url = GEMINI_START + "/chat-empty"
+        page = load_page("gemini")
+        page.CDP_PORT = stub.port
+        page.SEND_CHECK_SEC = 0.5
+        page.READY_SETTLE_SEC = 0.0
+        page.PASTE_SETTLE_SEC = 0.0
+        page.POLL_SEC = 0.05
+        state = {"target_id": "gone", "url": chat_url, "opened": True, "empty": True}
+        before = dict(state)
+        with self.assertRaises(page._PromptNotSent):
+            page.run_turn(
+                "retry prompt",
+                target_id=state["target_id"],
+                tab_url=state["url"],
+                opened=state["opened"],
+                empty=state["empty"],
+                on_started=lambda info: state.update(info),
+                on_unsent=lambda: (state.clear(), state.update(before)),
+                port=stub.port,
+            )
+        self.assertEqual(state, before)
+        self.assertEqual(len(stub.happened("CLOSE")), 1)
+
 
 class ConversationTest(GeminiCase):
     """/send, after something has happened to the plugin, to paihuo or to the tab."""
@@ -623,6 +690,43 @@ class TabTest(GeminiCase):
         out = subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout
         self.assertEqual(json.loads(out)["closed_tabs"], 1)
         self.assertEqual(len(stub.pages), 1)
+
+    def test_left_over_and_leave_skip_malformed_notes(self):
+        bracket_dir = os.path.join(self.dir, "dir[1]")
+        files_dir = os.path.join(bracket_dir, "logs", "files")
+        valid_note = {"target_id": "t1", "url": GEMINI_START + "/chat-1", "opened": True}
+        cases = {
+            "list": [],
+            "no-id": {"url": GEMINI_START + "/chat-2", "opened": True},
+            "bad-url": {"target_id": "t3", "url": 123, "opened": True},
+            "valid": valid_note,
+        }
+        for name, data in cases.items():
+            folder = os.path.join(files_dir, name)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "conversation.json"), "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+        page = load_page("gemini")
+        with mock.patch.object(page, "BASE_DIR", bracket_dir):
+            self.assertEqual(list(page._left_over()), [valid_note])
+        sys.path.insert(0, os.path.dirname(self.page_path))
+        try:
+            import plugin as gemini_plugin
+        finally:
+            del sys.path[0]
+        closed_tabs = []
+        closed_chrome = []
+        with mock.patch.object(
+            gemini_plugin.gemini_web, "close_tab", lambda tid, url: closed_tabs.append((tid, url))
+        ), mock.patch.object(
+            gemini_plugin.gemini_web, "close_chrome", lambda: closed_chrome.append(True)
+        ):
+            for name in ("list", "no-id", "bad-url"):
+                gemini_plugin.leave({"files": os.path.join(files_dir, name)})
+            gemini_plugin.leave({"files": os.path.join(files_dir, "missing")})
+            gemini_plugin.leave({"files": os.path.join(files_dir, "valid")})
+        self.assertEqual(closed_tabs, [("t1", valid_note["url"])])
+        self.assertEqual(len(closed_chrome), 5)
 
 
 class PictureTest(GeminiCase):

@@ -527,7 +527,7 @@ def _download_via_ui_button(
         browser_ws = (st.get("ws_url") or "").strip()
         if browser_ws:
             try:
-                bcdp = gw.CDP(gw._WS(browser_ws), stop_event=stop_event)
+                bcdp = gw.CDP(gw._WS(browser_ws, stop_event=stop_event), stop_event=stop_event)
                 bcdp.send(
                     "Browser.setDownloadBehavior",
                     {"behavior": "allow", "downloadPath": tmp_dir, "eventsEnabled": True},

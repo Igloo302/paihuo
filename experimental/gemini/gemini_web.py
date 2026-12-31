@@ -117,6 +117,10 @@ class Stopped(GeminiWebError):
     """The stop_event of the turn is set."""
 
 
+class _PromptNotSent(GeminiWebError):
+    """The prompt stayed in the editor and was not submitted."""
+
+
 def _pause(stop_event, seconds=0):
     """Sleep, but raise Stopped as soon as the turn is to end."""
     if stop_event is None:
@@ -1206,7 +1210,33 @@ def _submit_prompt(cdp, before_count, target_id, port):
                 timeout=10,
             )
         _pause(cdp.stop_event, 0.3)
-    raise GeminiWebError("the prompt was not sent: it is still in the editor")
+    raise _PromptNotSent("the prompt was not sent: it is still in the editor")
+
+
+def _clear_draft(cdp, draft):
+    """Clear our unsent prompt from a hidden editor so close_chrome() is not blocked."""
+    try:
+        if cdp.eval("document.visibilityState", CLOSE_SEC) != "hidden":
+            return
+        if _editor_text(cdp, CLOSE_SEC) != draft.strip():
+            return
+        if _snapshot_responses(cdp, CLOSE_SEC).get("busy"):
+            return
+        cdp.eval(
+            r"""(() => {
+              const ed = document.querySelector(
+                'rich-textarea .ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"], [role="textbox"][contenteditable="true"]'
+              );
+              if (ed) {
+                ed.focus();
+                document.execCommand("selectAll", false, null);
+                document.execCommand("delete", false, null);
+              }
+            })()""",
+            timeout=CLOSE_SEC,
+        )
+    except (GeminiWebError, OSError, KeyError, TypeError, AttributeError):
+        pass
 
 
 def _strip_report_suffix(prompt):
@@ -1692,6 +1722,7 @@ def _run_turn_once(
     settle=None,
     port=None,
     on_started=None,
+    on_unsent=None,
     stop_event=None,
     download_images=True,
     image_dir=None,
@@ -1762,6 +1793,7 @@ def _run_turn_once(
         _still(snap.get("url"), current_url)
         before_count = int(snap.get("count") or 0)
         _type_prompt(cdp, prompt)
+        prev_empty = empty
         empty = False  # An answer may come from now on.
         note()
         sent = True  # Before that, a tab of its own is closed again.
@@ -1855,6 +1887,29 @@ def _run_turn_once(
         if sent:
             empty = _stop_answer(cdp, real_target_id, current_url, port)
         return outcome("stopped")
+    except _PromptNotSent:
+        sent = False
+        empty = prev_empty
+        if on_unsent is not None:
+            on_unsent()
+        if cdp is not None and cdp.opened:
+            try:
+                pages = [
+                    t
+                    for t in list_targets(port) or []
+                    if isinstance(t, dict) and t.get("type") == "page"
+                ]
+                page = next((t for t in pages if t.get("id") == real_target_id), None)
+                if (
+                    len(pages) < 2
+                    and page is not None
+                    and _on_gemini(page.get("url"))
+                    and _conversation(page.get("url")) == _conversation(current_url)
+                ):
+                    _clear_draft(cdp, prompt)
+            except (GeminiWebError, OSError, KeyError, TypeError, AttributeError):
+                pass
+        raise
     except Exception:
         if sent:
             empty = _stop_answer(cdp, real_target_id, current_url, port)
@@ -1878,6 +1933,7 @@ def run_turn(
     settle=None,
     port=None,
     on_started=None,
+    on_unsent=None,
     stop_event=None,
     download_images=True,
     image_dir=None,
@@ -1905,6 +1961,7 @@ def run_turn(
             settle=settle,
             port=port,
             on_started=on_started,
+            on_unsent=on_unsent,
             stop_event=stop_event,
             download_images=download_images,
             image_dir=image_dir,
@@ -1933,13 +1990,21 @@ def run_turn(
 
 def _left_over():
     """What the sessions of paihuo have noted about their tabs, see plugin.py."""
-    for path in glob.glob(os.path.join(BASE_DIR, "logs", "files", "*", "conversation.json")):
+    pattern = os.path.join(glob.escape(BASE_DIR), "logs", "files", "*", "conversation.json")
+    for path in glob.glob(pattern):
         try:
             with open(path, encoding="utf-8") as fh:
                 note = json.load(fh)
         except (OSError, ValueError):
             continue
-        if note.get("opened") and _conversation(note.get("url")):
+        if (
+            isinstance(note, dict)
+            and note.get("opened")
+            and isinstance(note.get("target_id"), str)
+            and note["target_id"]
+            and isinstance(note.get("url"), str)
+            and _conversation(note["url"])
+        ):
             yield note
 
 

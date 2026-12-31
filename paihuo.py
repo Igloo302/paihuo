@@ -8279,8 +8279,17 @@ def are_choices(value):
         value,
         lambda item: isinstance(item, dict)
         and is_short_text(item.get("id"))
-        and is_text(item.get("label", "")),
+        and isinstance(item.get("label", ""), (str, type(None))),
     )
+
+
+def _clean_choices(items):
+    return [
+        {"id": item["id"], "label": item["label"]}
+        if item.get("label") is not None
+        else {"id": item["id"]}
+        for item in items
+    ]
 
 
 def manifest_problems(data, called=None):
@@ -8390,7 +8399,7 @@ def plugin_config(data, folder, permission, timeout):
         "targets": data["targets"],
         "accepts": data.get("accepts") or [],
         "accepts_on_send": data.get("accepts_on_send") or [],
-        "choices": {k: data[k] for k in ("models", "efforts") if data.get(k)},
+        "choices": {k: _clean_choices(data[k]) for k in ("models", "efforts") if data.get(k)},
         "multi_turn": not once,
         "concurrent": data.get("concurrent"),
         "env": data.get("env") or [],

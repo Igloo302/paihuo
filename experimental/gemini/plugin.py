@@ -45,12 +45,19 @@ def turn(prompt, stop, _session, told):
                 raise
             sys.stderr.write("gemini: %s\n" % exc)  # The answer is worth more.
 
+    def revert():
+        try:
+            remember(told, known)
+        except OSError as exc:
+            sys.stderr.write("gemini: %s\n" % exc)
+
     done = gemini_web.run_turn(
         prompt,
         target_id=known.get("target_id"),
         tab_url=known.get("url"),
         timeout=NO_LIMIT,
         on_started=note,
+        on_unsent=revert,
         stop_event=stop,
         image_dir=told["files"],
         model=told.get("model"),
@@ -70,8 +77,18 @@ def turn(prompt, stop, _session, told):
 
 def leave(told):
     """The conversation is at its address, so nobody needs the tab until a /send."""
-    known = recall(told)
-    if known.get("opened") and gemini_web._conversation(known.get("url")):
+    try:
+        known = recall(told)
+    except (OSError, ValueError):
+        known = None
+    if (
+        isinstance(known, dict)
+        and known.get("opened")
+        and isinstance(known.get("target_id"), str)
+        and known["target_id"]
+        and isinstance(known.get("url"), str)
+        and gemini_web._conversation(known["url"])
+    ):
         gemini_web.close_tab(known["target_id"], known["url"])
     gemini_web.close_chrome()
 

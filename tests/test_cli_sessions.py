@@ -303,9 +303,9 @@ class RefusalTest(SessionCase):
         sid = self.first()
         real = self.mod.begin_cli_turn
 
-        def begin(sid, **more):
+        def begin(sid, first=None, **more):
             self.mod.update_registry_session(sid, {"archived": True})
-            return real(sid, **more)
+            return real(sid, first, **more)
 
         self.mod.begin_cli_turn = begin
         before = self.raw(sid)
