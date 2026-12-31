@@ -293,6 +293,20 @@ class ListedFolderTest(FolderCase):
                     self.assertNotIn("PAIHUO_FOLDERS", error)
                 self.assertRunsIn("~/code/app", self.at_home("code", "app"))
 
+    def test_a_relative_doubao_profile_uses_base_dir(self):
+        self.allow("~")
+        in_base = os.path.join(self.mod.BASE_DIR, "workspace", "rel-doubao")
+        in_cwd = os.path.join(self.at_home("code"), "workspace", "rel-doubao")
+        os.makedirs(in_base)
+        os.makedirs(in_cwd)
+        old_cwd = os.getcwd()
+        os.chdir(self.at_home("code"))
+        self.addCleanup(os.chdir, old_cwd)
+        with mock.patch.dict(os.environ, DOUBAO_PROFILE="workspace/rel-doubao"):
+            error = self.assertForbidden(in_base)
+            self.assertNotIn("PAIHUO_FOLDERS", error)
+            self.assertRunsIn(in_cwd, in_cwd)
+
     def test_the_folder_above_paihuo_is_found_through_a_link(self):
         """And so is the one that has the link: the key is below both."""
         real = os.path.join(self.home, "code", "app", "paihuo")

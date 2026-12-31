@@ -33,7 +33,7 @@ class PageCase(ServerCase):
         self.gemini.PASTE_SETTLE_SEC = 0.0
         self.gemini.IMG_DL_BTN_GRACE_SEC = 0.0
         self.gemini.TRANSIENT_RETRY_DELAY_SEC = 0.0
-        for bridge in (self.grok, self.gemini, self.doubao):
+        for bridge in (self.gemini,):
             # A real page needs a moment after a click. This one has always done it already.
             pause = bridge._pause
             bridge._pause = lambda event, seconds=0, pause=pause: pause(event, min(seconds, 0.05))
@@ -124,6 +124,7 @@ class StopTest(PageCase):
             self.assertEqual(stub.happened("SEND", "TYPE"), [])
 
     def test_a_stop_before_the_answer_shows_that_it_can_be_stopped(self):
+        self.gemini.STOP_AGAIN_SEC = 0.3  # As for a user: seven tries take longer than that.
         stub = self.new_stub(busy_after_sec=0.8, answer_sec=None)
         sid = self.start(GEMINI)
         self.until_sent()

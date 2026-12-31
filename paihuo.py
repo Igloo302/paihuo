@@ -2830,8 +2830,11 @@ def exposes_paihuo(path):
         return True  # It may be.
     for env_name in ("GEMINI_CHROME_PROFILE", "DOUBAO_PROFILE"):
         profile = os.environ.get(env_name)
-        if profile and (names_below(profile, path) is not None or is_above(path, profile)):
-            return True
+        if profile:
+            if env_name == "DOUBAO_PROFILE":
+                profile = os.path.join(BASE_DIR, profile)
+            if names_below(profile, path) is not None or is_above(path, profile):
+                return True
     if is_above(path, BASE_DIR):
         return True
     names = names_below(BASE_DIR, path)
