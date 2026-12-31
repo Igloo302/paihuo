@@ -48,6 +48,7 @@ Run `paihuo scan` to see which of these are ready on this machine. These agents 
 | Claude Code | `acp:claude-acp` | ACP (`@agentclientprotocol/claude-agent-acp`) | Multi-turn ACP session |
 | Codex | `cli:codex` | CLI (`codex exec --json`) | Read-only by default, can continue a conversation |
 | Codex | `acp:codex-acp` | ACP (`@agentclientprotocol/codex-acp`) | Multi-turn ACP session |
+| CodeBuddy Code | `cli:codebuddy` | CLI (`codebuddy -p`) | Read-only by default, can continue a conversation |
 | DeepSeek Harness | `cli:dsh` | CLI (`dsh headless --json`) | Read-only, API key, can continue a conversation |
 | Grok CLI | `cli:grok` | CLI (`grok -p`) | Single turn |
 | OpenCode | `cli:opencode` | CLI (`opencode run`) | Free built-in model, no login required |
@@ -932,15 +933,15 @@ If the exit code is not 0, the result always begins with `FAIL`. A conclusion th
 
 ### 支持的 CLI / Supported CLIs
 
-示例配置里有下面几个。命令取自各自的 `--help`，`codebuddy` 的取自官方手册，还没有试过。都要先装好；除 OpenCode 外都要先登录，`dsh` 用的是 API key。
+示例配置里有下面几个。命令取自各自的 `--help`，`codebuddy` 已在 2.191.3 实测。都要先装好；除 OpenCode 外都要先登录，`dsh` 用的是 API key。
 
-These are in the example config. The commands come from each tool's `--help`; that of `codebuddy` comes from its manual and was not tried yet. Install the tool first, and log in to it, except for OpenCode; `dsh` takes an API key.
+These are in the example config. The commands come from each tool's `--help`; that of `codebuddy` was tried with 2.191.3. Install the tool first, and log in to it, except for OpenCode; `dsh` takes an API key.
 
 | `target` | 命令 / Command | 说明 / Notes |
 | --- | --- | --- |
 | `cli:claude` | `claude -p` | 能接着说，只读，见下文「能做什么，怎么放开」；`-p` 等同 `--print` / can go on, only reads, see "What it may do" below; `-p` is the same as `--print` |
 | `cli:codex` | `codex exec --json` | 能接着说，只读。`folder` 不在 Git 仓库里时它拒绝运行，在 `exec` 后面加 `--skip-git-repo-check` 才放行。不写 `folder` 也会这样：快速安装的 `workspace/` 不在仓库里 / can go on, only reads. It refuses to run if `folder` is not in a Git repository; `--skip-git-repo-check` after `exec` allows it. The same happens without `folder`: the `workspace/` of the quick install is not in a repository |
-| `cli:codebuddy` | `codebuddy -p` | CodeBuddy Code。能接着说，只读，**没有试过**，见下文「CodeBuddy Code」 / CodeBuddy Code. Can go on, only reads, **not tried**, see "CodeBuddy Code" below |
+| `cli:codebuddy` | `codebuddy -p` | CodeBuddy Code。能接着说，只读，已在 2.191.3 实测，见下文「CodeBuddy Code」 / CodeBuddy Code. Can go on, only reads, tried with 2.191.3, see "CodeBuddy Code" below |
 | `cli:dsh` | `dsh headless --json` | DeepSeek Harness。能接着说，只读，见下文「DeepSeek Harness」 / DeepSeek Harness. Can go on, only reads, see "DeepSeek Harness" below |
 | `cli:grok` | `grok -p` | 等同 `--single` / same as `--single` |
 | `cli:opencode` | `opencode run` | 不登录时用它自带的免费模型。默认不询问就改文件、跑命令 / uses its own free model without a login. By default it edits files and runs commands without asking |
@@ -1050,26 +1051,26 @@ To let them do more, change the arguments for the rights in `args`; they come be
 
 ### CodeBuddy Code
 
-`cli:codebuddy` 用的是腾讯 [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/headless) 官方的非交互模式 `codebuddy -p`。示例照 2.191.9 时的官方手册写成，**还没有用真实的程序试过**：先派一个小任务看看，再 `/send` 一句。它更新很快，选项可能会变。
+`cli:codebuddy` 用的是腾讯 [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/headless) 官方的非交互模式 `codebuddy -p`。示例照 2.191.9 时的官方手册写成，已在 2.191.3 上实测：能接着说，只读时改不了文件，`/stop` 后也能继续 `/send`。它更新很快，选项可能会变。
 
-`cli:codebuddy` uses `codebuddy -p`, the official non-interactive mode of [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/headless) by Tencent. The example follows the official manual as of 2.191.9 and was **not tried with the real program yet**: start with a small task, then `/send` one more message. New versions come often, so its options may change.
+`cli:codebuddy` uses `codebuddy -p`, the official non-interactive mode of [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/headless) by Tencent. The example follows the official manual as of 2.191.9 and was tried with the real 2.191.3: it goes on with a conversation, cannot change files while read-only, and continues with `/send` after `/stop`. New versions come often, so its options may change.
 
 - 官方的 npm 包叫 `@tencent-ai/codebuddy-code`，要 Node 18.20 以上；不装 Node 可以用 `brew install Tencent-CodeBuddy/tap/codebuddy-code`。npm 上叫 `codebuddy` 和 `codebuddy-code` 的包是别的程序，却也会装上 `codebuddy` 命令；Homebrew 的 cask `codebuddy` 是编辑器。`cmd` 不要写成简称 `cbc`：Homebrew 的 formula `cbc` 是一个数学求解器。`paihuo init` 只看有没有叫 `codebuddy` 的命令，所以自己确认一下：`codebuddy --version` 会打印版本号，例如 `2.191.9`。
 - The official npm package is `@tencent-ai/codebuddy-code`. It needs Node 18.20 or later; without Node, use `brew install Tencent-CodeBuddy/tap/codebuddy-code`. The packages `codebuddy` and `codebuddy-code` on npm are other programs, although they install a command `codebuddy` too; the Homebrew cask `codebuddy` is the editor. Do not write the short name `cbc` as `cmd`: the Homebrew formula `cbc` is a mathematical solver. `paihuo init` only looks for a command named `codebuddy`, so check it yourself: `codebuddy --version` prints a version, such as `2.191.9`.
 - 先在终端里运行一次 `codebuddy` 并登录；也可以用 `CODEBUDDY_API_KEY`，key 来自中国站时还要 `CODEBUDDY_INTERNET_ENVIRONMENT=internal`。作为服务运行的 paihuo 看不到只写在 `~/.zshrc` 里的变量，可以写进 `~/.codebuddy/settings.json` 的 `env`。
 - Run `codebuddy` once in a terminal and sign in. `CODEBUDDY_API_KEY` works too; a key of the Chinese site also needs `CODEBUDDY_INTERNET_ENVIRONMENT=internal`. When paihuo runs as a service, it does not see variables that are only in `~/.zshrc`; `env` in `~/.codebuddy/settings.json` is a place for them.
-- `paihuo scan` 只看登录文件在不在，不读它：macOS 上是 `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info`，Linux 上是 `~/.local/share` 下面的同一个文件；旁边有 `.logged-out` 就是退出了登录。手册说登录信息在系统钥匙串里，但几个公开的项目在真实的程序那里看到的都是这个文件，这里还没有确认。没有登录，但 `~/.codebuddy/settings.json` 里有 `env` 或 `apiKeyHelper`，或者有 `~/.codebuddy/models.json` 时，它报「可用」，并注明没有检查里面的 key。
-- `paihuo scan` only looks whether the file of the sign-in is there, and does not read it: `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info` on macOS, the same file below `~/.local/share` on Linux; a `.logged-out` next to it means that you have signed out. The manual says that the sign-in is in the keychain of the system, but several public projects found this file with the real program; it is not confirmed here yet. Without a sign-in, but with `env` or `apiKeyHelper` in `~/.codebuddy/settings.json`, or with a `~/.codebuddy/models.json`, it reports the target as ready and says that it did not check the key in there.
+- `paihuo scan` 只看登录文件在不在，不读它：macOS 上是 `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info`，Linux 上是 `~/.local/share` 下面的同一个文件；旁边有 `.logged-out` 就是退出了登录。手册说登录信息在系统钥匙串里，但几个公开的项目在真实的程序那里看到的都是这个文件，已在 macOS 2.191.3 上确认存在该登录文件。没有登录，但 `~/.codebuddy/settings.json` 里有 `env` 或 `apiKeyHelper`，或者有 `~/.codebuddy/models.json` 时，它报「可用」，并注明没有检查里面的 key。
+- `paihuo scan` only looks whether the file of the sign-in is there, and does not read it: `~/Library/Application Support/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info` on macOS, the same file below `~/.local/share` on Linux; a `.logged-out` next to it means that you have signed out. The manual says that the sign-in is in the keychain of the system, but several public projects found this file with the real program; confirmed on macOS with 2.191.3. Without a sign-in, but with `env` or `apiKeyHelper` in `~/.codebuddy/settings.json`, or with a `~/.codebuddy/models.json`, it reports the target as ready and says that it did not check the key in there.
 - 它只有 `Read`、`Grep`、`Glob` 三个工具。`--strict-mcp-config` 让它不启动 MCP 服务，你自己的和项目的都不启动；`mcp__*` 再把 MCP 工具全部禁用。按手册，`-p` 不问你是否信任这个项目，所以项目里的 hooks 仍可能运行。只把它派到你信任的项目里。
 - It has only the tools `Read`, `Grep` and `Glob`. `--strict-mcp-config` keeps it from starting MCP servers, yours as well as those of the project, and `mcp__*` denies every MCP tool on top of that. According to the manual, `-p` does not ask whether you trust a project, so the hooks of the project may still run. Send it only to projects that you trust.
 - 手册没有写失败时的退出码。按公开的实测记录，失败时通常也是 0，所以结果多半是 `FAIL extract`。原因在 `logs/<sid>.md` 最后一行的 `errors` 或 `error` 里；这个文件是空的，就在 `logs/<sid>.stderr.log` 里。没有登录时，原因里有 `Authentication required`；对话已经不在了，是 `No conversation found`，这时要重新 `/start`。
 - The manual does not say which exit code a failure has. According to public records of real runs it is usually 0 as well, so the result is mostly `FAIL extract`. The reason is in `errors` or `error` in the last line of `logs/<sid>.md` or, if that file is empty, in `logs/<sid>.stderr.log`. If you are not signed in, it has `Authentication required`. If the conversation is gone, it is `No conversation found`; then use `/start` again.
-- 按手册，重新打开对话时，它会把以前的内容再打印一遍。带着新问题时应当不会，但还没有试过。万一也会，而新的一轮又失败了，结果就是旧的回答。
-- According to the manual, it prints what came before once more when it opens a conversation again. With a new message it should not, but this was not tried. If it does, and the new turn fails, the result is the old answer.
+- 按手册，重新打开对话时，它会把以前的内容再打印一遍。已在 2.191.3 上实测：带着新问题 `--resume` 时只输出一条新的 `result`，不会重复旧回答。
+- According to the manual, it prints what came before once more when it opens a conversation again. Confirmed on 2.191.3: resuming with a new message prints only one new `result` line and does not replay earlier answers.
 - `/show` 只有最后的回答，运行时是空的。对话存在 `~/.codebuddy/projects`。
 - `/show` has only the final answer, and nothing while the command runs. The conversations are in `~/.codebuddy/projects`.
-- 按手册，它也能作为 ACP agent 运行，**没有试过**，所以不在示例配置里；要试就加进 `acp-targets.json`：`{"name": "codebuddy", "cmd": "codebuddy", "args": ["--acp", "--tools", "Read,Grep,Glob", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--permission-mode", "default"], "permission": "readonly"}`。
-- According to the manual it can also run as an ACP agent. This was **not tried**, so it is not in the example config; to try it, add this to `acp-targets.json`: `{"name": "codebuddy", "cmd": "codebuddy", "args": ["--acp", "--tools", "Read,Grep,Glob", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--permission-mode", "default"], "permission": "readonly"}`.
+- 按手册，它也能作为 ACP agent 运行，已在 2.191.3 上试过只读与重启后续聊，暂未放进示例配置；要试就加进 `acp-targets.json`：`{"name": "codebuddy", "cmd": "codebuddy", "args": ["--acp", "--tools", "Read,Grep,Glob", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--permission-mode", "default"], "permission": "readonly"}`。
+- According to the manual it can also run as an ACP agent. Tried on 2.191.3 (read-only and reload after restart worked), not in the example config yet; to try it, add this to `acp-targets.json`: `{"name": "codebuddy", "cmd": "codebuddy", "args": ["--acp", "--tools", "Read,Grep,Glob", "--disallowedTools", "mcp__*", "--strict-mcp-config", "--permission-mode", "default"], "permission": "readonly"}`.
 
 ### DeepSeek Harness
 

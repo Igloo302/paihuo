@@ -343,9 +343,10 @@ class ScanAndDoctorTest(CliAgentUxBase):
         def scan(kind="cli", **extra):
             env = _clean_env(self.home, extra)
             with mock.patch.dict(os.environ, env, clear=True):
-                res = paihuo_cli.scan_all_targets(
-                    self.install_dir, 8977, search_path=fake_bin, home=self.home
-                )
+                with mock.patch("paihuo_cli.build_service_path", return_value=fake_bin):
+                    res = paihuo_cli.scan_all_targets(
+                        self.install_dir, 8977, search_path=fake_bin, home=self.home
+                    )
             self.assertNotIn(secret, json.dumps(res, ensure_ascii=False))
             [row] = [row for row in res["targets"] if row["id"] == kind + ":codebuddy"]
             return row
