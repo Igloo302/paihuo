@@ -147,7 +147,63 @@ ACP_LIVE = {}
 ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
 STOPPING = threading.Event()
+DISPATCH_PAUSED = threading.Event()
+DISPATCH_GATE_COND = threading.Condition()
+EVENTS_COND = threading.Condition()
+EVENTS_SEQ = 0
+EVENTS_LAST_REASON = "snapshot"
+SSE_KEEPALIVE_SEC = 20.0
 FAIL_STOPPED = "FAIL stopped"
+
+
+def notify_events(reason="state"):
+    """Wake SSE subscribers after a local state or pause-gate transition."""
+    global EVENTS_SEQ, EVENTS_LAST_REASON
+    with EVENTS_COND:
+        EVENTS_SEQ += 1
+        EVENTS_LAST_REASON = str(reason or "state")
+        EVENTS_COND.notify_all()
+
+
+def set_dispatch_paused(paused):
+    with DISPATCH_GATE_COND:
+        if paused:
+            DISPATCH_PAUSED.set()
+        else:
+            DISPATCH_PAUSED.clear()
+        DISPATCH_GATE_COND.notify_all()
+    notify_events("pause")
+    return {"paused": DISPATCH_PAUSED.is_set()}
+
+
+def _sse_keepalive_sec():
+    raw = os.environ.get("PAIHUO_SSE_KEEPALIVE_SEC")
+    if raw is None:
+        return SSE_KEEPALIVE_SEC
+    try:
+        value = float(raw)
+        if 0.05 <= value <= 300.0:
+            return value
+    except ValueError:
+        pass
+    return SSE_KEEPALIVE_SEC
+
+
+def events_snapshot_payload(seq, reason):
+    """Lightweight local status snapshot for SSE clients (no raw logs or secrets)."""
+    rows = local_session_rows()
+    running = sum(1 for row in rows if row.get("activity") == "processing")
+    attention = sum(1 for row in rows if row.get("attention"))
+    failed = sum(1 for row in rows if row.get("activity") == "failed")
+    return {
+        "seq": seq,
+        "reason": reason,
+        "paused": DISPATCH_PAUSED.is_set(),
+        "running": running,
+        "attention": attention,
+        "failed": failed,
+        "ts": utc_now(),
+    }
 
 ADAPTER_TIER_STANDARD = "standard"
 ADAPTER_TIER_EXPERIMENTAL = "experimental"
@@ -574,6 +630,7 @@ def save_registry(data):
         os.fsync(fh.fileno())
     os.replace(tmp_path, REGISTRY_PATH)
     os.chmod(REGISTRY_PATH, 0o600)
+    notify_events("state")
 
 
 def with_registry(mutator):
@@ -2693,6 +2750,9 @@ def stop_all(reason):
     has a message on its way to a remote agent.
     """
     STOPPING.set()
+    with DISPATCH_GATE_COND:
+        DISPATCH_GATE_COND.notify_all()
+    notify_events("stopping")
     cancel_all_batches(reason)
     with ACP_LIVE_LOCK:
         clients = list(ACP_LIVE.values())
@@ -5389,6 +5449,8 @@ def with_dispatch(payload, sid, target, run, extra=None):
 def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC):
     if not isinstance(body, dict):
         return 400, {"error": "JSON object required"}
+    if DISPATCH_PAUSED.is_set():
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     if "tasks" in body:
         return exec_start_batch(body, hop=hop, wait_default=wait_default)
     target = body.get("target")
@@ -5924,6 +5986,18 @@ class BatchRun(object):
             if not self.cancel_reason:
                 self.cancel_reason = reason
         self.cancelled.set()
+        with DISPATCH_GATE_COND:
+            DISPATCH_GATE_COND.notify_all()
+
+    def _wait_while_paused(self):
+        """Hold queued batch tasks while local dispatch is paused."""
+        with DISPATCH_GATE_COND:
+            while (
+                DISPATCH_PAUSED.is_set()
+                and not self.cancelled.is_set()
+                and not STOPPING.is_set()
+            ):
+                DISPATCH_GATE_COND.wait()
 
     def keep_end(self, sid, state):
         """A session of ours begins its next turn, and this is how the last one has ended."""
@@ -6008,13 +6082,16 @@ class BatchRun(object):
                 self._finish_task(idx)
 
     def _start_with_backpressure(self, idx, body, timeout_cap):
-        admit_cap = timeout_cap if timeout_cap is not None else FANOUT_SLOT_WAIT_SEC
-        admit_deadline = time.monotonic() + admit_cap
+        admit_remaining = float(
+            timeout_cap if timeout_cap is not None else FANOUT_SLOT_WAIT_SEC
+        )
         while True:
+            self._wait_while_paused()
             if self.cancelled.is_set() or STOPPING.is_set():
                 reason = self.cancel_reason or "paihuo is stopping"
                 self._mark_failed(idx, reason)
                 return None
+            attempt_start = time.monotonic()
             try:
                 status, payload = exec_start(body, hop=self.hop, batch_yield=True)
             except NodeError as exc:
@@ -6035,11 +6112,28 @@ class BatchRun(object):
                     stderr=payload.get("stderr") or "",
                 )
                 return None
+            if (
+                status == 503
+                and payload.get("code") == "dispatch_paused"
+                and not payload.get("node")
+                and not self.cancelled.is_set()
+                and not STOPPING.is_set()
+            ):
+                continue
             if status == 429 and not self.cancelled.is_set() and not STOPPING.is_set():
-                left = admit_deadline - time.monotonic()
-                if left > 0:
+                admit_remaining -= max(0.0, time.monotonic() - attempt_start)
+                if admit_remaining > 0:
                     delay = NODE_RETRY_SEC if payload.get("node") else FANOUT_POLL_SEC
-                    self.cancelled.wait(min(delay, left))
+                    wait_for = min(delay, admit_remaining)
+                    wait_start = time.monotonic()
+                    with DISPATCH_GATE_COND:
+                        if (
+                            not DISPATCH_PAUSED.is_set()
+                            and not self.cancelled.is_set()
+                            and not STOPPING.is_set()
+                        ):
+                            DISPATCH_GATE_COND.wait(wait_for)
+                    admit_remaining -= max(0.0, time.monotonic() - wait_start)
                     continue
                 err = one_line(payload.get("error") or "concurrency limit")
                 reason = "concurrency limit timeout: %s" % err
@@ -6564,6 +6658,8 @@ def _validate_batch_spec(body, wait_default):
 def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
     if STOPPING.is_set():
         return 503, {"error": "paihuo is stopping"}
+    if DISPATCH_PAUSED.is_set():
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     parsed, refusal = _validate_batch_spec(body, wait_default)
     if refusal is not None:
         return refusal
@@ -7401,6 +7497,7 @@ def health_payload():
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
         "island": state,
+        "paused": DISPATCH_PAUSED.is_set(),
         **hint,
     }
 
@@ -7814,6 +7911,8 @@ def a2a_continue(sid, entry, text):
 
 
 def a2a_start(target, inbound, text, run, folder):
+    if DISPATCH_PAUSED.is_set():
+        raise a2a_failure({"error": "dispatch paused"})
     start = start_acp_session if target.startswith("acp:") else start_cli_session
     status, payload = start(target[4:], text, run, folder, dict(inbound, turns=[]))
     if status == 200:
@@ -10410,6 +10509,58 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._guard(self._route_post)
 
+    def _events_response(self, qs):
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host") or ""
+        if (
+            origin is not None
+            and not MCP_LOCAL_ORIGIN.fullmatch(origin)
+            and not (host and origin.lower() == "https://" + host.lower())
+        ):
+            self._send_json(403, {"error": "Origin not allowed"})
+            return
+        once = (qs.get("once") or [""])[0].strip() in ("1", "true", "yes")
+        keepalive = _sse_keepalive_sec()
+        self.close_connection = True
+        self._send_head(
+            200,
+            "text/event-stream; charset=utf-8",
+            {
+                "Cache-Control": "no-cache",
+                "Connection": "close",
+                "X-Accel-Buffering": "no",
+            },
+        )
+        try:
+            with EVENTS_COND:
+                last_seq = EVENTS_SEQ
+                reason = "snapshot"
+            payload = events_snapshot_payload(last_seq, reason)
+            self.wfile.write(b"event: status\ndata: " + json_bytes(payload) + b"\n\n")
+            self.wfile.flush()
+            if once:
+                return
+            while not STOPPING.is_set():
+                with EVENTS_COND:
+                    if EVENTS_SEQ == last_seq and not STOPPING.is_set():
+                        EVENTS_COND.wait(timeout=keepalive)
+                    if STOPPING.is_set():
+                        break
+                    cur_seq = EVENTS_SEQ
+                    cur_reason = EVENTS_LAST_REASON
+                if cur_seq > last_seq:
+                    last_seq = cur_seq
+                    payload = events_snapshot_payload(last_seq, cur_reason)
+                    self.wfile.write(
+                        b"event: status\ndata: " + json_bytes(payload) + b"\n\n"
+                    )
+                    self.wfile.flush()
+                else:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+
     def _route_get(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -10436,6 +10587,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/events":
+            self._events_response(qs)
+            return
         if path == "/sessions":
             self._send_json(*exec_sessions(self._from_node()))
             return
@@ -10639,6 +10793,24 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(status, payload)
             return
 
+        if path == "/pause":
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "JSON object required"})
+                return
+            if "paused" in body:
+                if not isinstance(body["paused"], bool):
+                    self._send_json(400, {"error": "paused must be a boolean"})
+                    return
+                paused = body["paused"]
+            else:
+                paused = True
+            self._send_json(200, set_dispatch_paused(paused))
+            return
+
+        if path == "/unpause":
+            self._send_json(200, set_dispatch_paused(False))
+            return
+
         if path in ("/resume", "/restart"):
             self._send_json(*exec_resume(path[1:], body, self._from_node()))
             return
@@ -10674,6 +10846,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     request_queue_size = 128  # With the default of 5, macOS refuses some of many.
+    daemon_threads = True
     ending = False
 
     def server_bind(self):
@@ -10692,6 +10865,10 @@ class Server(ThreadingHTTPServer):
 
     def end(self, _signum, _frame):
         self.ending = True
+        STOPPING.set()
+        with DISPATCH_GATE_COND:
+            DISPATCH_GATE_COND.notify_all()
+        notify_events("stopping")
 
 
 def listen_port():
