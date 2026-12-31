@@ -33,6 +33,11 @@ class PageCase(ServerCase):
         self.gemini.PASTE_SETTLE_SEC = 0.0
         self.gemini.IMG_DL_BTN_GRACE_SEC = 0.0
         self.gemini.TRANSIENT_RETRY_DELAY_SEC = 0.0
+        for bridge in (self.grok, self.gemini, self.doubao):
+            # A real page needs a moment after a click. This one has always done it already.
+            pause = bridge._pause
+            bridge._pause = lambda event, seconds=0, pause=pause: pause(event, min(seconds, 0.05))
+            bridge.STOP_AGAIN_SEC = 0.05
         self.gemini._MANAGED_TABS.clear()
         self.gemini._OWN_CHROME_LAUNCHED = False
         self.gemini._LAST_ACTIVITY = None

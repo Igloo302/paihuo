@@ -108,6 +108,22 @@ class BTest(ATest):
 class CTest(ATest):
     pass
 '''
+LONG = '''
+import unittest
+
+class ManyTest(unittest.TestCase):
+    def test_one(self):
+        pass
+
+    def test_two(self):
+        pass
+
+class LongTest(unittest.TestCase):
+    LONG = True
+
+    def test_alone(self):
+        pass
+'''
 
 
 class SideBySideTest(unittest.TestCase):
@@ -158,6 +174,11 @@ class SideBySideTest(unittest.TestCase):
         with mock.patch.dict(os.environ, TEST_JOBS="1"):
             _code, said = self.discover("-f", test_bad=BAD, test_slow=SLOW)
         self.assertIn("Ran 1 test in", said)
+
+    def test_a_long_class_does_not_begin_when_all_others_are_done(self):
+        with mock.patch.dict(os.environ, TEST_JOBS="1"):
+            _code, said = self.discover("-v", test_long=LONG)
+        self.assertEqual(re.findall(r"^test_(\w+) \(", said, re.M), ["alone", "one", "two"], said)
 
     def test_a_class_that_hangs_is_named(self):
         with mock.patch.dict(os.environ, TEST_LIMIT="0.5"):

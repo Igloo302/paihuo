@@ -63,6 +63,7 @@ class HealthTest(ServerCase):
                 "nodes": 0,
             },
             "island": state,
+            "paused": False,
         }
 
     def in_background(self, func):

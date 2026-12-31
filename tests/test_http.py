@@ -223,6 +223,19 @@ class HttpTest(ServerCase):
         payload = self.call("GET", "/find?q=x&timeout=999999999")[1]
         self.assertEqual(json.loads(payload["stdout"])[-1], "600")
 
+    def test_a_query_may_be_plain_utf8(self):
+        """As curl sends it. Python takes some of these bytes for spaces."""
+        self.fake_island("print(json.dumps(args))\n")
+        for asked, words in (("派活", "派活"), ("登入+删%E9%99%A4", "登入 删除")):
+            head = "GET /find?q=%s HTTP/1.1\r\nAuthorization: Bearer %s\r\n\r\n"
+            with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+                sock.sendall((head % (asked, self.mod.API_KEY)).encode("utf-8"))
+                with sock.makefile("rb") as answer:
+                    head, _blank, body = answer.read().partition(b"\r\n\r\n")
+            self.assertIn(b" 200 ", head.splitlines()[0])
+            args = json.loads(json.loads(body.decode("utf-8"))["stdout"])
+            self.assertEqual(args[:2], ["find", words])
+
     def test_nul_in_island_text_is_an_error_not_a_crash(self):
         self.fake_island("print('island was called')\n")
         body = {"target": "claude", "text": "a\0b"}

@@ -337,7 +337,7 @@ class StartupIsolationTest(ServerCase):
                 except OSError:
                     time.sleep(0.05)
             self.assertIsNotNone(health)
-            self.assertEqual(set(health.keys()), {"status", "version", "targets", "island"})
+            self.assertEqual(set(health.keys()), {"status", "version", "targets", "island", "paused"})
             self.assertEqual(health["status"], "ok")
             self.assertEqual(health["targets"]["gemini"], 0)
             self.assertNotIn("boom", json.dumps(health))
@@ -396,7 +396,7 @@ class ProbeIsolationTest(ServerCase):
             status, health = self.call("GET", "/health")
             self.assertEqual(status, 200)
             self.assertEqual(health["targets"]["gemini"], 0, label)
-            self.assertEqual(set(health.keys()), {"status", "version", "targets", "island"})
+            self.assertEqual(set(health.keys()), {"status", "version", "targets", "island", "paused"})
             s_code, _s_payload = self.call("POST", "/start", {"target": "gemini:web", "text": "hi"})
             self.assertEqual(s_code, 503, label)
 
@@ -470,7 +470,7 @@ class ProbeIsolationTest(ServerCase):
         status, health = self.call("GET", "/health")
         self.assertEqual(status, 200)
         self.assertEqual(health["targets"]["gemini"], 0)
-        self.assertEqual(set(health.keys()), {"status", "version", "targets", "island"})
+        self.assertEqual(set(health.keys()), {"status", "version", "targets", "island", "paused"})
 
         # Release and wait briefly for background probe threads to finish, then confirm recovery.
         release.set()

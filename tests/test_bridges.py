@@ -200,6 +200,29 @@ class BridgeHttpTest(ServerCase):
         self.assertEqual(self.call("POST", "/archive", {"sid": sid})[0], 200)
         self.assertNotIn(sid, self.listed_sessions())
 
+    def test_a_full_disk_loses_neither_the_end_nor_the_log(self):
+        done = {"status": "done", "text": "some words\nRESULT: kept", "result": "kept"}
+        self.mod.gemini_web.run_turn = lambda *_args, **_options: done
+        repair = self.full_disk()
+        sid = self.start("gemini:web")
+        self.assertEqual(self.wait(sid), "done")
+        repair()
+        self.mod.record_ends()
+        before = self.mod.registry_session(sid), self.show(sid)
+        self.assertEqual((before[0]["activity"], before[0]["result"]), ("done", "kept"))
+        with mock.patch.object(self.mod, "save_registry", side_effect=OSError("disk full")):
+            self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 500)
+        self.assertEqual((self.mod.registry_session(sid), self.show(sid)), before)
+        self.assertEqual(self.call("POST", "/send", {"sid": sid, "text": "x"})[0], 200)
+        self.assertEqual(self.wait(sid), "done")
+
+    def test_an_outcome_that_is_no_json_stops_nothing_else(self):
+        self.mod.gemini_web.run_turn = lambda *_a, **_kw: {"status": "done", "target_id": object(), "text": "x"}
+        sid = self.start("gemini:web")
+        self.assertEqual(self.wait(sid), "failed")
+        self.assertIn("JSON", self.result(sid)["result"])
+        self.assertEqual(self.wait(self.start("cli:echo")), "done")
+
     def test_unknown_ambiguous_sids_and_cleanup(self):
         self.fake_island("print('island was called')\n")
         for prefix, target in (
@@ -319,6 +342,8 @@ class GeminiTabTest(ServerCase):
 
         def open_tab(url):
             opened.append(url)
+            if not kwargs.get("create_new"):  # In this case it does not show up in the list, and nobody waits for ever.
+                rows.append({"type": "page", "id": "new", "url": url, "webSocketDebuggerUrl": socket_url})
             return "new"
 
         def send(_cdp, method, params=None, **_kwargs):

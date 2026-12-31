@@ -275,6 +275,14 @@ def unread(row):
     return over(row) and bool(row.get("error")) and not row.get("result")
 
 
+def overtaken(row):
+    """Another message came before the conclusion: only that of the latest turn is left.
+
+    For the row of a batch, which is about its task, it never comes any more.
+    """
+    return unread(row) and "that of the latest turn" in one_line(row["error"])
+
+
 def failed(row):
     return over(row) and row.get("status") != "ok" and not unread(row)
 
@@ -460,10 +468,14 @@ class Watch(object):
         pause, end = 1, time.monotonic() + UNREAD_SEC  # The service may refuse at once.
         if self.end is not None:
             end = min(end, self.end)
-        missing = list(filter(unread, self.rows)) if time.monotonic() < end else []
-        for row in missing:
+
+        def missing():
+            left = filter(unread, self.rows) if time.monotonic() < end else ()
+            return [row for row in left if not ("run" in self.query and overtaken(row))]
+
+        for row in missing():
             cli.err_say("[注意] %s：%s，还在试" % (name_of(row), why_unread(row)))
-        while any(map(unread, self.rows)) and time.monotonic() < end:
+        while missing():
             time.sleep(min(pause, max(0, end - time.monotonic())))
             pause = min(2 * pause, FETCH_SEC)
             self.ask(max(1, min(FETCH_SEC, math.ceil(end - time.monotonic()))))
@@ -610,6 +622,10 @@ def print_end(watch, done):
     gone = watch.forgotten()
     lost = ["有 %d 个任务没有开始过（paihuo 重启过，或者当时没派成），要重新派" % gone] if gone else []
     way = "接着等：" + watch.wait_again()
+    late = list(filter(unread, watch.rows))
+    if done and late and all(map(overtaken, late)):  # The label would say the same again.
+        sids = [row["sid"] if cli.JSON_MODE else short(row["sid"]) for row in late]
+        way = "最近一轮的结论：paihuo wait " + " ".join(sids)
     if not done:  # First: whoever reads "failed" would not wait any longer.
         end = EXIT_NO_RESULT, "still_running", "时间到了，" + watch.state(), [way]
     elif any(map(unread, watch.rows)):
