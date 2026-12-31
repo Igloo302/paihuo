@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -193,13 +194,16 @@ class OpenTest(Opens, SessionCase):
             self.write_targets(memory_targets(self.memory))
 
     def test_the_folder_is_checked_again(self):
-        folder = os.path.join(self.dir, "workspace", "app")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = os.path.realpath(temp.name)
+        folder = os.path.join(root, "app")
         os.makedirs(folder)
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         sid = self.first(folder=folder)
         self.mod.FOLDER_ROOTS = []
         self.assertEqual(self.open(sid)[0], 403)
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         os.rmdir(folder)
         self.assertEqual(self.open(sid)[0], 400)
         self.assertEqual(self.opened(), [])

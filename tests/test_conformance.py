@@ -753,7 +753,7 @@ def task_rules():
         ("a2a-card", edits(lambda c: "well-known" in c.path, having(supportedInterfaces=[]))),
         ("a2a-task", edits_result(a2a("GetTask"), having(id="another"))),
         ("a2a-old", edits_result(a2a("tasks/get"), having(status={"state": "COMPLETED"}))),
-        ("a2a-context", after("/a2a/acp:mock", lost(path("/archive")))),  # It just goes on.
+        ("a2a-context", after("/a2a/acp:mock", lost(first(path("/archive"))))),  # It just goes on.
         ("a2a-context", edits_result(a2a("SendMessage"), no_note)),
         ("a2a-errors", answers(a2a("CancelTask"), status=409)),
     )
