@@ -90,6 +90,7 @@ CLI_INSTALL_HINTS = {
     "grok": "安装 Grok CLI，完成后运行 paihuo init --refresh。",
     "opencode": "安装 OpenCode CLI，完成后运行 paihuo init --refresh。",
 }
+EXPERIMENTAL_KINDS = ("gemini",)
 EXPERIMENTAL_ENV_DISABLED = ("0", "false", "no", "off", "none")
 EXPERIMENTAL_ENV_ENABLED = ("1", "true", "yes", "on", "all")
 EXPERIMENTAL_OFF = "disabled by PAIHUO_EXPERIMENTAL"  # As paihuo.py says it.
