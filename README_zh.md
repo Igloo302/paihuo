@@ -114,6 +114,8 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 对外只有一个网址的服务，例如飞书 Aily、Dify、Coze、n8n、Make，或公司自己写的机器人，用插件 [`examples/webhook`](examples/webhook/README.md) 派活给它们，目标写成 `webhook:<名字>`。
 
+要让任务出现在 Antigravity 应用里，用 [`examples/antigravity`](examples/antigravity/README.md)：把它复制到应用的插件文件夹，在 `a2a-targets.json` 里加一项，目标就是 `a2a:antigravity`。paihuo 能看状态、拿答案、接着说、停止；权限问题在应用里回答。只用替身测过，还没有在真的应用上试过。
+
 ---
 
 ## 常用命令
