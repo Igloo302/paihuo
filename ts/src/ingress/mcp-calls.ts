@@ -112,6 +112,8 @@ async function answerOf(name: string, args: JsonObject, core: Core, caller: Call
         return await core.show(caller, { ...showQuestion(fields), isTool: true });
       case "archive":
         return await core.archive(caller, sidIn(fields));
+      case "open":
+        return await core.open(caller, sidIn(fields));
       case "resume":
       case "restart":
         return await core.resume(caller, name, sidIn(fields));

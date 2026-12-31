@@ -234,19 +234,19 @@
   {
    "kind": "cli",
    "text": "[{\"name\": \"a\", \"cmd\": \"b\", \"extract\": \"last-line\", \"args\": [\"{session}\"], \"resume\": [\"--resume\", \"{id}\"], \"new\": [\"--id\", \"{id}\"]}]",
-   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{session}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [\"--id\", \"{id}\"], \"resume\": [\"--resume\", \"{id}\"], \"session_path\": null, \"error_path\": null}]",
+   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{session}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [\"--id\", \"{id}\"], \"resume\": [\"--resume\", \"{id}\"], \"session_path\": null, \"error_path\": null, \"open\": []}]",
    "said": ""
   },
   {
    "kind": "cli",
    "text": "[{\"name\": \"a\", \"cmd\": \"b\", \"extract\": \"last-line\", \"args\": [\"{session}\"], \"resume\": [\"--resume\", \"{id}\"], \"session_id\": \"json-field:session\"}]",
-   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{session}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [], \"resume\": [\"--resume\", \"{id}\"], \"session_path\": \"session\", \"error_path\": null}]",
+   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{session}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [], \"resume\": [\"--resume\", \"{id}\"], \"session_path\": \"session\", \"error_path\": null, \"open\": []}]",
    "said": ""
   },
   {
    "kind": "cli",
    "text": "[{\"name\": \"a\", \"cmd\": \"b\", \"extract\": \"last-line\", \"args\": [\"{session}\"], \"resume\": [\"{id}\"], \"session_id\": \"json-field: a.b \", \"error\": \"json-field:err\", \"new\": []}]",
-   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{session}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [], \"resume\": [\"{id}\"], \"session_path\": \"a.b\", \"error_path\": \"err\"}]",
+   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{session}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [], \"resume\": [\"{id}\"], \"session_path\": \"a.b\", \"error_path\": \"err\", \"open\": []}]",
    "said": ""
   },
   {
@@ -342,7 +342,7 @@
   {
    "kind": "cli",
    "text": "[{\"name\": \"a\", \"cmd\": \"b\", \"extract\": \"last-line\", \"args\": [\"./a.py\", \"{session}\", \"{prompt}\"], \"resume\": [\"./r.sh\", \"{id}\"], \"new\": [\"~/n\", \"x{id}y\"]}]",
-   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{folder}/a.py\", \"{session}\", \"{prompt}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [\"/nonexistent/home/n\", \"x{id}y\"], \"resume\": [\"{folder}/r.sh\", \"{id}\"], \"session_path\": null, \"error_path\": null}]",
+   "found": "[{\"name\": \"a\", \"cmd\": \"b\", \"args\": [\"{folder}/a.py\", \"{session}\", \"{prompt}\"], \"extract\": \"last-line\", \"extract_kind\": \"last-line\", \"extract_path\": null, \"timeout\": 600, \"new\": [\"/nonexistent/home/n\", \"x{id}y\"], \"resume\": [\"{folder}/r.sh\", \"{id}\"], \"session_path\": null, \"error_path\": null, \"open\": []}]",
    "said": ""
   },
   {

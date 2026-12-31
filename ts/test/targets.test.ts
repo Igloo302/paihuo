@@ -22,8 +22,8 @@ function asPython(target: AcpTarget | CliTarget | A2aTarget): object {
   const extract = extractOf(target.extract);
   const more = { extract_kind: extract?.kind, extract_path: extract?.kind === "json-field" ? extract.path : null };
   if (conversation === null) return { ...rest, ...more };
-  const { first, later, idPath, errorPath } = conversation;
-  return { ...rest, ...more, new: first, resume: later, session_path: idPath, error_path: errorPath };
+  const { first, later, idPath, errorPath, open } = conversation;
+  return { ...rest, ...more, new: first, resume: later, session_path: idPath, error_path: errorPath, open };
 }
 
 describe("a config file", () => {

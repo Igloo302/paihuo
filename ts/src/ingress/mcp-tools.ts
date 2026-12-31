@@ -194,6 +194,17 @@ export const MCP_TOOLS: readonly Tool[] = [
     ["sid"],
   ),
   tool(
+    "open",
+    ACTS,
+    "Show the conversation of a finished CLI session in the desktop app of the agent, on the computer that has the " +
+      "session. Only when the user asks for it: it should bring the app to the front, and from then on the user goes " +
+      "on there and send is refused. exit_code 0 only says that the command worked: ask the user whether the app shows " +
+      "the conversation. After the error timeout the app may have it as well: ask the user. With any other exit_code " +
+      "it did not open: tell the user the reason in stderr; send works as it did before.",
+    SID,
+    ["sid"],
+  ),
+  tool(
     "resume",
     ACTS,
     "Resume a Vibe Island session. Sessions of any other kind are refused: continue them with send, or start a new " +

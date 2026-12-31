@@ -26,11 +26,11 @@ const PASS_WITH_PEERS = ["targets-peers", "hop-lists", "hop-second", "peer-error
 const PASS_WITH_TARGET = [
   "start-fields", "start-folder", "start", "start-ignored", "wait-running", "send-running", "wait", "wait-run", "wait-timeout",
   "wait-tool", "show", "short-sid", "show-pages", "show-size", "show-parameters", "show-tool", "show-result", "result-line",
-  "session-row", "send", "stop", "archive", "start-tool", "stop-running", "end-tools", "a2a-card", "a2a-task", "a2a-old", "a2a-errors", "wait-summary", "batch-taken", "batch-folder",
+  "session-row", "send", "stop", "archive", "open", "start-tool", "stop-running", "end-tools", "a2a-card", "a2a-task", "a2a-old", "a2a-context", "a2a-errors", "wait-summary", "batch-taken", "batch-folder",
   "batch-start", "batch-queue", "batch-wait", "batch-timeout", "batch-slots",
 ];
 /** A plugin may leave a field out that all others use, so these say nothing about one. And A2A clients cannot have it. */
-const NOT_FOR_PLUGINS = ["start-folder", "start-ignored", "batch-folder", "a2a-card", "a2a-task", "a2a-old", "a2a-errors"];
+const NOT_FOR_PLUGINS = ["start-folder", "start-ignored", "batch-folder", "a2a-card", "a2a-task", "a2a-old", "a2a-context", "a2a-errors"];
 /** It takes a moment, has two lines with a conclusion and repeats its task: each of them lets a check see more. */
 const COMMAND = talker("slow", 'sleep 2; echo "heard $3"; echo "RESULT: first"; echo "RESULT: $1 $3"');
 

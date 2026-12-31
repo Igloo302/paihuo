@@ -4,13 +4,14 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import { archive } from "../src/core/archive.ts";
-import { Cli } from "../src/core/cli.ts";
+import { Cli, OPENED } from "../src/core/cli.ts";
 import { Logs } from "../src/core/logs.ts";
 import { spentSeconds, systemClock } from "../src/os/clock.ts";
 import { replaceFile } from "../src/os/files.ts";
 import { Float } from "../src/os/json.ts";
 import type { JsonValue } from "../src/os/json.ts";
 import { lockLog } from "../src/os/lock.ts";
+import { runInTerminal } from "../src/os/terminal.ts";
 import { cliVectors, nobody, plain, runner, shell, talker, writeTargets } from "./cli-help.ts";
 import type { Runner } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
@@ -557,5 +558,57 @@ describe("the next message", () => {
     assert.deepEqual([Object.fromEntries(first as Map<string, JsonValue>), others], [turns[0], []]);
     const { state, result, size } = Object.fromEntries(second as Map<string, JsonValue>);
     assert.deepEqual([state, result, size], ["failed", "FAIL two", 17]);
+  });
+});
+
+describe("opening a conversation", () => {
+  test("marks the session opened, refuses later sends, suppresses stop note, and undoes on failure", async (t) => {
+    const place = await runner(t, [
+      talker("ok", 'echo "RESULT: $3"', { open: ["python3", "-c", "import sys; sys.exit(0)", "{id}"] }),
+      talker("bad", 'echo "RESULT: $3"', { open: ["python3", "-c", "import sys; sys.exit('nope')", "{id}"] }),
+      talker("silent-fail", 'echo "RESULT: $3"', { open: ["python3", "-c", "raise SystemExit(3)", "{id}"] }),
+      talker("missing", 'echo "RESULT: $3"', { open: ["/nonexistent/open", "{id}"] }),
+    ]);
+    const okSid = await place.start("ok", "one");
+    await place.over(okSid);
+    assert.deepEqual(await place.cli.stop(okSid), { status: 200, body: { ...FINE, note: STAYS } });
+    assert.deepEqual(await place.cli.open(okSid), { status: 200, body: FINE });
+    assert.equal(place.field(okSid, "opened"), true);
+    assert.deepEqual(await place.cli.send(okSid, "two"), { status: 410, body: { error: OPENED } });
+    assert.deepEqual(await place.cli.stop(okSid), { status: 200, body: FINE });
+    // Opening again is allowed.
+    assert.deepEqual(await place.cli.open(okSid), { status: 200, body: FINE });
+
+    const badSid = await place.start("bad", "one");
+    await place.over(badSid);
+    assert.deepEqual(await place.cli.open(badSid), { status: 200, body: { exit_code: 1, stdout: "", stderr: "nope\n" } });
+    assert.equal(place.field(badSid, "opened"), undefined);
+    assert.equal((await place.cli.send(badSid, "two")).status, 200);
+
+    const silentSid = await place.start("silent-fail", "one");
+    await place.over(silentSid);
+    const silentMsg = "`open` ended with exit code 3 and said nothing";
+    assert.deepEqual(await place.cli.open(silentSid), { status: 200, body: { exit_code: 3, stdout: "", stderr: silentMsg } });
+    assert.equal(place.field(silentSid, "opened"), undefined);
+
+    const missSid = await place.start("missing", "one");
+    await place.over(missSid);
+    const miss = await place.cli.open(missSid);
+    assert.equal(miss.status, 200);
+    assert.equal(miss.body["exit_code"], 127);
+    assert.match(String(miss.body["stderr"]), /`open` in cli-targets\.json cannot start:.*No such file or directory: '\/nonexistent\/open'/);
+    assert.equal(place.field(missSid, "opened"), undefined);
+  });
+
+  test("runInTerminal handles escape codes, timeouts, closing fds, and full output", async (t) => {
+    const cwd = folder(t);
+    const run = (code: string, timeoutSec = 10) =>
+      runInTerminal(["python3", "-c", code], { cwd, env: { PATH: process.env["PATH"] }, timeoutSec, stopSec: 1 });
+    const stripped = await run("print('\\x1b[?25l\\x1b[1;31mnot\\x1b[0m found\\x1b[K')");
+    assert.deepEqual(stripped, { kind: "exit", code: 0, output: "not found\n" });
+    const closed = await run("import os, time\nfor fd in range(3): os.close(fd)\ntime.sleep(0.2)\nos._exit(7)");
+    assert.deepEqual(closed, { kind: "exit", code: 7, output: "" });
+    const timed = await run("while True: print('x' * 99)", 0.4);
+    assert.equal(timed.kind, "timeout");
   });
 });

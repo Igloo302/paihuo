@@ -61,6 +61,7 @@ export interface Conversation {
   readonly later: readonly string[];
   readonly idPath: string | null;
   readonly errorPath: string | null;
+  readonly open: readonly string[];
 }
 
 export interface A2aTarget extends Access {
@@ -228,8 +229,13 @@ function conversationIn(item: JsonObject, args: readonly string[], place: Place)
   if (!args.includes("{session}") || args.join("\n").split("{session}").length !== 2) return null;
   const isOurs = first.some((word) => word.includes("{id}"));
   if (isOurs === item.has("session_id") || !later.some((word) => word.includes("{id}"))) return null;
+  const opener = item.has("open") ? item.get("open") : [];
+  if (!isTexts(opener)) return null;
+  if (item.has("open") && !opener.slice(1).some((word) => word.includes("{id}"))) return null;
   const words = (list: readonly string[]): string[] => list.map((word) => cliWord(word, place));
-  return { first: words(first), later: words(later), idPath, errorPath };
+  // Only the command may be a path: codex://threads/{id} looks like one.
+  const open = opener.length === 0 ? [] : [cliWord(opener[0] ?? "", place), ...opener.slice(1)];
+  return { first: words(first), later: words(later), idPath, errorPath, open };
 }
 
 /** The path of a field, null if none is named, undefined if that is wrong. */

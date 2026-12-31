@@ -228,7 +228,7 @@ describe("a tool", () => {
     await same("wait", '{"sid": "a2a-1", "timeout": 1}', "GET", "/wait?sid=a2a-1");
     await same("wait", '{"sids": ["acp-1", "a2a-1", "acp-none"]}', "GET", "/wait?sids=acp-1,a2a-1,acp-none");
     await same("wait", '{"sid": "acp-none"}', "GET", "/wait?sid=acp-none");
-    for (const name of ["resume", "restart", "archive"]) {
+    for (const name of ["open", "resume", "restart", "archive"]) {
       for (const sid of ["{}", '{"sid": 5}', '{"sid": "\\ud83d "}', '{"sid": "acp-none"}', '{"sid": " acp-1 "}']) {
         await same(name, sid, "POST", `/${name}`, sid);
       }
@@ -324,10 +324,12 @@ describe("a tool", () => {
     assert.deepEqual(await told("send", { sid, text: "more", steer: true }), [false, { ...done, sid }]);
     const [, { sessions, nodes }] = await told("sessions", {});
     assert.deepEqual([(sessions as { sid: string }[]).at(-1)?.sid, nodes], [sid, { box: "ok" }]);
-    for (const name of ["stop", "resume", "restart", "archive"]) {
+    for (const name of ["stop", "open", "resume", "restart", "archive"]) {
       box.script(`/${name}`, null, said(400, { error: "no" }));
       assert.deepEqual([await told(name, { sid }), await told(name, { sid })], [[false, done], [true, { error: "no", node: "box" }]]);
     }
+    box.script("/open", said(404, { error: "not found" }));
+    assert.deepEqual(await told("open", { sid }), [true, { error: "node has no /open: update paihuo there", node: "box" }]);
   });
 
   test("gives a list that is nested beyond all sense as text, like Python", async (t) => {

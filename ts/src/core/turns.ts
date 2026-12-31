@@ -28,6 +28,11 @@ export class Turns {
     this.#places = new Places({ kind, most, clock });
   }
 
+  /** Whether paihuo is stopping and takes no more turns. */
+  get isClosed(): boolean {
+    return this.#places.isClosed;
+  }
+
   get(sid: string): Turn | undefined {
     return this.#places.get(sid);
   }

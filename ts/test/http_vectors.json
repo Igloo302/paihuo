@@ -303,6 +303,27 @@
    }
   },
   {
+   "name": "open",
+   "description": "Show the conversation of a finished CLI session in the desktop app of the agent, on the computer that has the session. Only when the user asks for it: it should bring the app to the front, and from then on the user goes on there and send is refused. exit_code 0 only says that the command worked: ask the user whether the app shows the conversation. After the error timeout the app may have it as well: ask the user. With any other exit_code it did not open: tell the user the reason in stderr; send works as it did before.",
+   "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": true
+   },
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sid": {
+      "type": "string",
+      "description": "Session id."
+     }
+    },
+    "required": [
+     "sid"
+    ],
+    "additionalProperties": false
+   }
+  },
+  {
    "name": "resume",
    "description": "Resume a Vibe Island session. Sessions of any other kind are refused: continue them with send, or start a new one.",
    "annotations": {

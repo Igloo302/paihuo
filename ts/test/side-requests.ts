@@ -134,7 +134,7 @@ function odd(auth: string): Question[] {
   const pages = httpVectors.pages.map(({ origin, host }) => {
     return get("/mcp", auth + (origin === null ? "" : `Origin: ${origin}\r\n`) + (host === null ? "" : `Host: ${host}\r\n`));
   });
-  const posts = ["/start", "/send", "/stop", "/archive", "/resume", "/restart", "/none", "/mcp"].flatMap((path) => {
+  const posts = ["/start", "/send", "/stop", "/archive", "/open", "/resume", "/restart", "/none", "/mcp"].flatMap((path) => {
     return [...BODIES.map((body) => post(path, body, auth)), post(path, "{}", "")];
   });
   return [
