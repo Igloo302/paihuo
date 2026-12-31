@@ -57,6 +57,40 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 ---
 
+## 已支持的 Agent
+
+运行 `paihuo scan` 可以看到本机哪些目标已经就绪。下面这些 Agent 都在示例配置里带好了可用条目；安装对应 CLI 并登录（或配好 API key）后即可派活。
+
+| Agent | 目标 ID | 方式 | 说明 |
+| --- | --- | --- | --- |
+| Claude Code | `cli:claude` | CLI（`claude -p`） | 默认只读，支持续聊 |
+| Claude Code | `acp:claude-acp` | ACP（`@agentclientprotocol/claude-agent-acp`） | 多轮 ACP 会话 |
+| Codex | `cli:codex` | CLI（`codex exec --json`） | 默认只读，支持续聊 |
+| Codex | `acp:codex-acp` | ACP（`@agentclientprotocol/codex-acp`） | 多轮 ACP 会话 |
+| DeepSeek Harness | `cli:dsh` | CLI（`dsh headless --json`） | 只读，使用 API key，支持续聊 |
+| Grok CLI | `cli:grok` | CLI（`grok -p`） | 单轮 |
+| OpenCode | `cli:opencode` | CLI（`opencode run`） | 自带免费模型，无需登录 |
+| OpenCode 1.19.6 | `acp:<自定义名>` | ACP（`opencode acp`） | 已实测会话续聊；需自行在 `acp-targets.json` 添加条目 |
+
+**通过可选桥接与开放协议**
+
+- **Vibe Island**（`island` 桥接）：可选，暴露本机 Island 已接入的 Agent（如 `auto-claude`、`auto-codex`、`antigravity-launch`、Hermes）。不是必需的，见完整文档「不用 Vibe Island」。
+- **A2A Agent**：任何 A2A 1.0 / 0.3 服务都可写进 `a2a-targets.json`（示例含 `a2a:hermes`）；已用官方 `a2a-sdk` 1.4.1 服务与 `paihuo` 自身的 A2A 入口验证。
+- **ACP 下的 Hermes / Antigravity**：`acp:hermes`（`hermes acp`）与 `acp:antigravity`（`agy acp`，需 1.6.1+）已按文档写出，但尚未实测，见「不用 Vibe Island」。
+- **自定义 CLI、插件与其它机器**：任何单次运行并把结果打印到 stdout 的 CLI、`plugins/<name>/` 下的插件、`nodes.json` 里的其它 `paihuo` 实例，分别以 `cli:`、`<plugin>:`、`<node>/<target>` 派活。
+
+**实验性 CDP 桥接**（可选，仅本机回环调试端口，并发 1）
+
+| Agent | 目标 ID | 说明 |
+| --- | --- | --- |
+| Grok Bot 桌面端 | `grokbot:desktop` | 支持续聊；必要时带调试端口启动应用 |
+| Gemini 网页版 | `gemini:web` | `gemini.google.com`，支持续聊与下载生成的图片 |
+| 豆包工作 / 桌面端 | `doubao:desktop` | 单轮一问一答，不保证长期维护 |
+
+`acp:mock` 是仅用标准库写的 ACP 自测桩，不是真实 Agent。
+
+---
+
 ## 支持的目标
 
 标准目标走稳定协议或本地 CLI；实验性目标依赖第三方桌面端或网页界面，按需使用。
