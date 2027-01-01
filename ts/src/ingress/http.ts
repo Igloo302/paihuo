@@ -123,7 +123,7 @@ function events(core: Core, request: Request, fields: Fields): Reply {
     stream: async (write, gone) => {
       if (!(await core.awaitOpened()) || gone.aborted) return;
       const send = async (chunk: string): Promise<boolean> => Promise.resolve(write(chunk));
-      let lastSeq = core.eventSeq;
+      let lastSeq = 0;
       let wake: (() => void) | null = null;
       const pending: { event: { readonly seq: number; readonly reason: string } | null } = { event: null };
       const unlisten = core.onControlEvent((seq, reason) => {
@@ -133,11 +133,15 @@ function events(core: Core, request: Request, fields: Fields): Reply {
       const onAbort = (): void => { wake?.(); };
       gone.addEventListener("abort", onAbort, { once: true });
       core.ending.addEventListener("abort", onAbort, { once: true });
-      const pushStatus = async (reason: string): Promise<boolean> =>
-        send(`event: status\ndata: ${writeJson(statusSnapshotWritable(core.eventsSnapshot(reason)))}\n\n`);
+      const pushStatus = async (reason: string): Promise<number | null> => {
+        const snapshot = core.eventsSnapshot(reason);
+        if (!(await send(`event: status\ndata: ${writeJson(statusSnapshotWritable(snapshot))}\n\n`))) return null;
+        return snapshot.seq;
+      };
       try {
-        if (!(await pushStatus("snapshot"))) return;
-        lastSeq = Math.max(lastSeq, core.eventSeq);
+        const snapshotSeq = await pushStatus("snapshot");
+        if (snapshotSeq === null) return;
+        lastSeq = snapshotSeq;
         if (once) return;
         while (!gone.aborted && !core.ending.aborted) {
           if (pending.event === null) {
@@ -152,7 +156,7 @@ function events(core: Core, request: Request, fields: Fields): Reply {
           if (next !== null) {
             if (next.seq > lastSeq) {
               lastSeq = next.seq;
-              if (!(await pushStatus(next.reason))) break;
+              if ((await pushStatus(next.reason)) === null) break;
             }
           } else if (!(await send(": keepalive\n\n"))) break;
         }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { Answer } from "../src/core/answer.ts";
+import { ControlPlane } from "../src/core/control-plane.ts";
 import { Places } from "../src/core/places.ts";
 import type { Group, Wish } from "../src/core/places.ts";
 import { HandClock } from "../src/os/clock.ts";
@@ -54,6 +55,26 @@ test("so many places, one for each session, and each is free again at once", asy
 });
 
 describe("the line", () => {
+  test("a pause-gated waiter is not served while paused, even when a place frees", async () => {
+    const control = new ControlPlane();
+    const { places, wants } = placesFor(1);
+    const a = wants("a");
+    await turn();
+    const asked = { one: { sid: "b" }, answer: undefined as Answer | null | undefined };
+    void places
+      .take(asked.one, { line: { ms: 60_000, joined: () => undefined, pause: control } })
+      .then((answer) => (asked.answer = answer));
+    await turn();
+    assert.equal(asked.answer, undefined);
+    control.setPaused(true);
+    places.free(a.one);
+    await turn();
+    assert.deepEqual([asked.answer, places.get("b")], [undefined, undefined]);
+    control.setPaused(false);
+    await turn();
+    assert.deepEqual([asked.answer, places.get("b")], [null, asked.one]);
+  });
+
   test("a place that gets free goes to the first one, in the same moment", async () => {
     const { places, wants, waits } = placesFor(1);
     const [a, b, c] = [wants("a"), waits("b"), waits("c")];

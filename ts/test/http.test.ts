@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import type { Caller, Core } from "../src/core/core.ts";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { Core } from "../src/core/core.ts";
+import type { Caller } from "../src/core/core.ts";
 import { writeJson } from "../src/os/json.ts";
+import { installation } from "./core-help.ts";
 import { httpVectors } from "./http-help.ts";
 import { Box, said, writeNodes } from "./node-help.ts";
 import { enable, writePlugin } from "./plugin-help.ts";
@@ -218,4 +223,44 @@ describe("a body", () => {
     const kind = await refusal(ask("POST", "/resume", { body: '{"sid": "acp-1"}' }));
     assert.deepEqual(kind, [400, "acp session cannot resume or restart"]);
   });
+});
+
+test("/events keeps pause that occurs during the initial snapshot", async (t) => {
+  const { folder, clock, say } = installation(t, null);
+  writeFileSync(join(folder, "acp-targets.json"), JSON.stringify(httpVectors.a2a.acp));
+  writeFileSync(join(folder, "cli-targets.json"), JSON.stringify(httpVectors.a2a.cli));
+  const core = await Core.prepare({ folder, home: "/nonexistent", keepDays: 0, clock, say, environment: process.env });
+  await core.begin();
+  t.after(async () => {
+    await core.stopAgents();
+    await core.end();
+  });
+  const me: Caller = { hop: false, may: "all", gone: new AbortController().signal };
+  const snapshot = core.eventsSnapshot.bind(core);
+  let hooked = false;
+  core.eventsSnapshot = (reason?: string) => {
+    const snap = snapshot(reason);
+    if (reason === "snapshot" && !hooked) {
+      hooked = true;
+      core.setPaused(me, true);
+    }
+    return snap;
+  };
+  const handler = routesOf(core);
+  const gone = new AbortController();
+  const frames: Record<string, unknown>[] = [];
+  const reply = await handler(
+    request("GET", "/events", { key: `Bearer ${KEY}`, headers: { Origin: "http://127.0.0.1:8977" }, gone: gone.signal }),
+  );
+  await reply.stream!((chunk) => {
+    for (const block of chunk.split("\n\n")) {
+      if (!block.includes("data:")) continue;
+      const dataLine = block.split("\n").find((line) => line.startsWith("data:"));
+      if (dataLine !== undefined) frames.push(JSON.parse(dataLine.slice(5).trim()) as Record<string, unknown>);
+    }
+    if (frames.some((frame) => frame["reason"] === "pause" && frame["paused"] === true)) gone.abort();
+    return true;
+  }, gone.signal);
+  assert.ok(frames.some((frame) => frame["reason"] === "snapshot"));
+  assert.ok(frames.some((frame) => frame["reason"] === "pause" && frame["paused"] === true));
 });

@@ -60,6 +60,7 @@ interface Waiting<T> {
   readonly one: T;
   readonly group: Group | null;
   readonly tell: (answer: Promise<Answer | null>) => void;
+  readonly pause?: ControlPlane;
 }
 
 /** What became of a wish: the name of the limit that is full, or a place, and who has to go for it. */
@@ -209,10 +210,12 @@ export class Places<T extends { readonly sid: string }> {
       abort.abort();
       callOff?.();
       offPause?.();
+      offUnpause?.();
       resolve(answer);
     };
     const offPause = pause?.onPause(freezeIfPaused);
-    const waiting: Waiting<T> = { one, group, tell };
+    const offUnpause = pause?.onUnpause(() => this.#serve());
+    const waiting: Waiting<T> = pause === undefined ? { one, group, tell } : { one, group, tell, pause };
     this.#line = [...this.#line, waiting];
     joined();
     arm();
@@ -222,6 +225,7 @@ export class Places<T extends { readonly sid: string }> {
   /** Gives the first ones in line what is free now. One whose group is full keeps no other waiting. */
   #serve(): void {
     for (const waiting of this.#line) {
+      if (waiting.pause?.paused) continue;
       const given = this.#give(waiting.one, waiting.group);
       if (given.full !== null) continue;
       this.#line = this.#line.filter((other) => other !== waiting);

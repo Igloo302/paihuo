@@ -263,10 +263,13 @@ test("GET /events delivers pause events after listener registration", async (t) 
   });
   req.end();
   await until("initial snapshot", () => frames.length >= 1, 3000);
+  const snapshotSeq = Number(frames[0]?.data["seq"]);
   await askRaw(server.port, "POST", "/pause", auth, {});
   await gotPause;
   req.destroy();
-  assert.ok(frames.some((f) => f.data["reason"] === "pause" && f.data["paused"] === true));
+  const pause = frames.find((f) => f.data["reason"] === "pause" && f.data["paused"] === true);
+  assert.ok(pause);
+  assert.ok(Number(pause?.data["seq"]) > snapshotSeq);
 });
 
 test("batch slot-wait budget freezes while dispatch is paused", async (t) => {
@@ -310,6 +313,49 @@ test("batch slot-wait budget freezes while dispatch is paused", async (t) => {
   };
   assert.equal(done.timed_out, false);
   assert.deepEqual(done.sessions.map((s) => s.status), ["ok"]);
+});
+
+test("queued batch in places line stays queued when a cli slot frees during pause", async (t) => {
+  const { server, auth } = await setupServer(t);
+  const holds = await Promise.all(
+    Array.from({ length: 4 }, async (_, index) => {
+      const res = await askRaw(server.port, "POST", "/start", auth, { target: "cli:sleep", text: `hold-${index}` });
+      return JSON.parse(res.text) as { sid: string };
+    }),
+  );
+
+  const started = JSON.parse(
+    (
+      await askRaw(server.port, "POST", "/start", auth, {
+        wait: false,
+        tasks: [{ id: "t1", target: "cli:echo", text: "queued" }],
+      })
+    ).text,
+  ) as { run: string };
+
+  await until("batch task is queued for a cli slot", async () => {
+    const res = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
+      sessions: { status: string }[];
+    };
+    return res.sessions[0]?.status === "queued";
+  }, 5000);
+
+  await askRaw(server.port, "POST", "/pause", auth, {});
+  await askRaw(server.port, "POST", "/stop", auth, { sid: holds[0]?.sid });
+
+  const duringPause = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
+    sessions: { status: string }[];
+  };
+  assert.equal(duringPause.sessions[0]?.status, "queued");
+
+  await askRaw(server.port, "POST", "/unpause", auth, {});
+  const done = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=10`, auth)).text) as {
+    timed_out: boolean;
+    sessions: { status: string; result?: string }[];
+  };
+  assert.equal(done.timed_out, false);
+  assert.deepEqual(done.sessions.map((s) => s.status), ["ok"]);
+  assert.match(String(done.sessions[0]?.result), /echo/);
 });
 
 test("accepted batch holds queued tasks while paused and resumes on unpause", async (t) => {
