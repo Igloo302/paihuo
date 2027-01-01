@@ -391,7 +391,7 @@ def so_far(steps):
                 if text and not step.get("tool_calls") and "RUNNING" not in status
                 else "open"
             )
-        elif stands == "waiting" or "RUNNING" in status:
+        elif stands == "waiting" or (stands == "final" and "RUNNING" in status):
             stands = "open"
     return said, stands, why
 

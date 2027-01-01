@@ -238,6 +238,8 @@ class ControlPlaneApiTest(ServerCase):
             deadline = time.monotonic() + timeout
             with cond:
                 while not predicate():
+                    if errors:
+                        self.fail(f"SSE reader error while waiting ({msg}): {errors!r}")
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         self.fail(f"{msg} (received={received}, errors={errors})")
@@ -280,13 +282,12 @@ class ControlPlaneApiTest(ServerCase):
         reader = threading.Thread(target=read_stream, daemon=True)
         reader.start()
         try:
-            wait_for(lambda: bool(received) or bool(errors), "did not receive initial SSE snapshot")
-            self.assertEqual(errors, [])
+            wait_for(lambda: bool(received), "did not receive initial SSE snapshot")
 
             status, _ = http_json(self.port, "POST", "/pause", {"paused": True}, key=self.mod.API_KEY)
             self.assertEqual(status, 200)
             wait_for(
-                lambda: any(e.get("paused") is True and e.get("reason") == "pause" for e in received) or bool(errors),
+                lambda: any(e.get("paused") is True and e.get("reason") == "pause" for e in received),
                 "did not receive SSE pause=True event",
             )
             with cond:
@@ -300,8 +301,7 @@ class ControlPlaneApiTest(ServerCase):
                 lambda: any(
                     e.get("seq", -1) > paused_seq and e.get("paused") is False and e.get("reason") == "pause"
                     for e in received
-                )
-                or bool(errors),
+                ),
                 "did not receive SSE pause=False event",
             )
 
@@ -317,7 +317,7 @@ class ControlPlaneApiTest(ServerCase):
             http_json(self.port, "GET", f"/wait?sid={sid}&timeout=5", key=self.mod.API_KEY)
 
             wait_for(
-                lambda: any(e.get("reason") == "state" for e in received) or bool(errors),
+                lambda: any(e.get("reason") == "state" for e in received),
                 "did not receive SSE state event",
             )
         finally:

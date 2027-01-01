@@ -468,6 +468,18 @@ class TranscriptTest(SidecarCase):
                 self.app.says(cid, "RESULT: ok", state)
                 self.assertEqual(self.ends(sid)[1], "ok")
 
+    def test_so_far_running_transitions(self):
+        so_far = self.side.so_far
+        planner = {"type": "PLANNER_RESPONSE", "status": "RUNNING", "content": "working"}
+        self.assertEqual(so_far([planner]), ("working", "open", ""))
+        final = {"type": "PLANNER_RESPONSE", "status": "DONE", "content": "I will run."}
+        running = {"type": "RUN_COMMAND", "status": "RUNNING", "content": "ls"}
+        self.assertEqual(so_far([final, running]), ("I will run.", "open", ""))
+        canceled = {"type": "PLANNER_RESPONSE", "status": "CANCELED", "content": ""}
+        self.assertEqual(so_far([canceled, running]), ("", "canceled", ""))
+        errored = {"type": "ERROR_MESSAGE", "status": "DONE", "error": "boom"}
+        self.assertEqual(so_far([errored, running]), ("", "error", "boom"))
+
     def test_an_app_without_a_run_state(self):
         """The transcript decides then; the task is in the app already."""
         self.side.UNSURE_SEC = 0.1
