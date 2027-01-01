@@ -9,12 +9,12 @@ import { join } from "node:path";
 
 import { createPrivate } from "../os/files.ts";
 import { isJsonList, isJsonObject } from "../os/json.ts";
-import type { JsonObject, JsonValue } from "../os/json.ts";
+import type { JsonObject, JsonValue, Writable } from "../os/json.ts";
 import { strip } from "../os/text.ts";
 import type { Answer } from "./answer.ts";
 import { isThere, readConfig } from "./config-file.ts";
 import { NAME_RULE, isPluginName, readManifest } from "./manifest.ts";
-import type { Manifest } from "./manifest.ts";
+import type { Choice, Choices, Manifest } from "./manifest.ts";
 import type { Row } from "./session.ts";
 import { TIMEOUT_MAX_SEC, commandWord, nameIn, permissionIn, rowFor, timeoutIn } from "./targets.ts";
 import type { AcpTarget, Place } from "./targets.ts";
@@ -161,9 +161,20 @@ export function refusalFor({ problem }: BadPlugin): Answer {
   return { status: 400, body: { error: "plugin cannot be used", stderr: problem } };
 }
 
+function choiceWritable(choice: Choice): Writable {
+  return choice.label === undefined ? { id: choice.id } : { id: choice.id, label: choice.label };
+}
+
+function choicesWritable(choices: Choices): { readonly [name: string]: Writable | undefined } {
+  return {
+    ...(choices.models !== undefined ? { models: choices.models.map(choiceWritable) } : {}),
+    ...(choices.efforts !== undefined ? { efforts: choices.efforts.map(choiceWritable) } : {}),
+  };
+}
+
 export function rowsOfPlugins(plugins: readonly Listed[]): Row[] {
   return plugins.filter(isUsable).flatMap(({ name, targets, tier, choices }) =>
-    targets.map((target) => ({ ...rowFor(name, tier)({ name: target }), ...choices })),
+    targets.map((target) => ({ ...rowFor(name, tier)({ name: target }), ...choicesWritable(choices) })),
   );
 }
 

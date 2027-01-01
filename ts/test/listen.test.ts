@@ -717,6 +717,38 @@ describe("the end", () => {
   });
 });
 
+test("SSE survives write backpressure until drain", async (t) => {
+  let frames = 0;
+  const server = await serve(t, async () => ({
+    status: 200,
+    headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+    text: null,
+    stream: async (write) => {
+      for (let n = 0; n < 3; n += 1) {
+        if (!(await Promise.resolve(write(`event: status\ndata: ${JSON.stringify({ n })}\n\n`)))) return;
+        frames = n + 1;
+      }
+    },
+  }));
+  const socket = open(t, server.port);
+  let buffer = "";
+  const sawLast = new Promise<void>((resolve, reject) => {
+    socket.on("data", (piece: Buffer) => {
+      buffer += piece.toString();
+      if (buffer.includes('"n":2')) resolve();
+    });
+    socket.on("error", reject);
+  });
+  socket.write(`GET /stream ${HEAD}\r\n`);
+  await until("response headers", () => buffer.includes("200 OK"), 3000);
+  socket.pause();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  socket.resume();
+  await sawLast;
+  socket.end();
+  assert.equal(frames, 3);
+});
+
 test("a port that is taken is named", async (t) => {
   const other = createServer();
   await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));

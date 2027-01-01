@@ -16,7 +16,7 @@ import http.client
 import json
 import sys
 
-from . import basics, tasks, batches  # noqa: F401 - They fill CHECKS, in this order.
+from . import basics, control_plane, tasks, batches  # noqa: F401 - They fill CHECKS, in this order.
 from .client import CHECKS, HELLO_SEC, Client, Skip, Stop, Visit, Wrong, brief, is_health
 
 LINE_MAX = 400

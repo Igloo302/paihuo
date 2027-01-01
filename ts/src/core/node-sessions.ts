@@ -115,12 +115,12 @@ export class NodeSessions {
    */
   start(route: Route, task: FarTask, line: Line | null = null): Promise<Answer> {
     line?.joined(); // They go out in their order. Which one is there first is for the network to say.
-    return this.#untilAnswered(this.#start(route, task, line?.ms ?? 0));
+    return this.#untilAnswered(this.#start(route, task, line));
   }
 
-  async #start(route: Route, { target, run, fields }: FarTask, patience: number): Promise<Answer> {
+  async #start(route: Route, { target, run, fields }: FarTask, line: Line | null): Promise<Answer> {
     const { node, name } = route;
-    const told = await this.#taken(route, new Map([...fields, ["target", name]]), patience);
+    const told = await this.#taken(route, new Map([...fields, ["target", name]]), line);
     if (told === null) return STOPPING;
     const { status, body } = passOn(node, told);
     const sid = body["sid"] as JsonValue | undefined;
@@ -130,14 +130,34 @@ export class NodeSessions {
   }
 
   /** Null if paihuo ends before the node has a place. */
-  async #taken(route: Route, body: JsonObject, patience: number): Promise<Told | null> {
+  async #taken(route: Route, body: JsonObject, line: Line | null): Promise<Told | null> {
     const { clock } = this.#parts;
-    const end = clock.now() + patience;
+    const pause = line?.pause;
+    let endsAt = clock.now() + (line?.ms ?? 0);
     while (!this.#closing.signal.aborted) {
+      if (pause?.paused) {
+        const frozenAt = clock.now();
+        await pause.waitWhilePaused(this.#closing.signal);
+        if (this.#closing.signal.aborted) return null;
+        endsAt += clock.now() - frozenAt;
+      }
+      if (this.#closing.signal.aborted) return null;
       const told = await this.#tell(route, "/start", body);
-      const left = end - clock.now();
+      const left = endsAt - clock.now();
       if (told.status !== 429 || left <= 0) return told;
-      await sleep(clock, Math.min(this.pace.retryMs, left), this.#closing.signal);
+      const delay = Math.min(this.pace.retryMs, left);
+      if (delay <= 0) return told;
+      if (pause?.paused) continue;
+      const halt = endForAll();
+      const { signal, drop } = firstOf(this.#closing.signal, halt.signal);
+      const off = pause?.onPause(() => halt.abort());
+      try {
+        await sleep(clock, delay, signal);
+      } finally {
+        drop();
+        off?.();
+      }
+      if (this.#closing.signal.aborted) return null;
     }
     return null;
   }

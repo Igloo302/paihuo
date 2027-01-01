@@ -15,12 +15,33 @@ const MOST_MAX = 16;
 const SECONDS_MAX = 86_400;
 const ID_MAX = 64;
 
+const DISPATCH_PAUSED: Answer = { status: 503, body: { error: "dispatch paused", code: "dispatch_paused" } };
+
 /** `usual` is the time of a wait, in seconds, if the batch wants one and names none. */
 export async function start(core: Core, caller: Caller, fields: Fields, usual: number): Promise<Answer> {
-  if (fields("tasks") !== undefined) return core.startBatch(caller, batchQuestion(fields, usual));
+  const paused = core.isPaused === true;
+  if (fields("tasks") !== undefined) {
+    const batch = batchQuestion(fields, usual);
+    if (paused) return DISPATCH_PAUSED;
+    return core.startBatch(caller, batch);
+  }
+  const { target, question } = await singleValidated(core, fields, paused);
+  if (paused) return DISPATCH_PAUSED;
   // The machine that has the target checks a task: it may know more than this one.
   const task = () => ({ run: runIn(fields), fields: givenIn(fields, ["text", "report", "folder", "model", "effort"]) });
-  return (await core.startFar(caller, targetIn(fields), task)) ?? core.start(caller, startQuestion(fields));
+  const far = await core.startFar(caller, target, task);
+  if (far !== null) return far;
+  return core.start(caller, question ?? startQuestion(fields));
+}
+
+/** What must be right before pause or dispatch; another machine checks the task fields itself. */
+async function singleValidated(core: Core, fields: Fields, paused: boolean): Promise<{ target: string; question: StartQuestion | null }> {
+  const target = targetIn(fields);
+  if (await core.nodeRoute(target)) {
+    if (paused) startQuestion(fields);
+    return { target, question: null };
+  }
+  return { target, question: startQuestion(fields) };
 }
 
 function targetIn(fields: Fields): string {

@@ -15,6 +15,7 @@ import type { AcpSession } from "./acp-session.ts";
 import { Batches } from "./batches.ts";
 import { Cli } from "./cli.ts";
 import { ClientTasks } from "./client-tasks.ts";
+import { ControlPlane } from "./control-plane.ts";
 import type { Programs } from "./conversations.ts";
 import { Folders } from "./folders.ts";
 import { Handoffs } from "./handoffs.ts";
@@ -88,6 +89,7 @@ export interface Tools {
   /** The turns with a2a: targets. */
   readonly remotes: Places<A2aTurn>;
   readonly batches: Batches;
+  readonly control: ControlPlane;
   /** One request after the other for each session. */
   readonly queue: Queue;
 }
@@ -104,7 +106,7 @@ export function toolsFor(parts: CoreParts): Tools {
     transcripts: new Transcripts({ logs, targets, plugins, handoffs, programs, clock }),
     folders: new Folders({ base: folder, home, roots, environment }),
     island: new Island(island, clock),
-    ...{ agents, batches: new Batches(), queue: new Queue(), turns: new Turns("cli", COMMANDS_MAX, clock) },
+    ...{ agents, batches: new Batches(), control: new ControlPlane(environment), queue: new Queue(), turns: new Turns("cli", COMMANDS_MAX, clock) },
     places: new Places({ kind: "acp", most: SESSIONS_MAX, clock, say }),
     remotes: new Places({ kind: "a2a", most: REMOTES_MAX, clock, say }),
   };

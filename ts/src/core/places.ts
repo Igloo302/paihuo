@@ -11,6 +11,7 @@
 
 import type { Clock } from "../os/clock.ts";
 import { traceOf } from "../os/errors.ts";
+import type { ControlPlane } from "./control-plane.ts";
 import { refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
 import { sayOnStderr } from "./store.ts";
@@ -28,6 +29,8 @@ export interface Line {
   readonly ms: number;
   /** Called at once if there is a place, or as soon as it stands in line: what comes later is behind it. */
   readonly joined: () => void;
+  /** While paused its slot-wait budget does not run down (SPEC §2.6). */
+  readonly pause?: ControlPlane;
 }
 
 export interface Wish {
@@ -57,6 +60,7 @@ interface Waiting<T> {
   readonly one: T;
   readonly group: Group | null;
   readonly tell: (answer: Promise<Answer | null>) => void;
+  readonly pause?: ControlPlane;
 }
 
 /** What became of a wish: the name of the limit that is full, or a place, and who has to go for it. */
@@ -79,6 +83,8 @@ export class Places<T extends { readonly sid: string }> {
   readonly #say: (line: string) => void;
   /** By sid. One that is leaving is still here, so that nobody opens its session before it has ended. */
   readonly #held = new Map<string, Held<T>>();
+  /** Aborted in close(): wakes pause waits in take(). */
+  readonly #shut = new AbortController();
   #line: readonly Waiting<T>[] = [];
   #offers = 0;
   #isClosed = false;
@@ -106,6 +112,9 @@ export class Places<T extends { readonly sid: string }> {
   /** Null if it has a place, else why not. If there is one, it is taken before this returns. */
   async take(one: T, { group = null, line = null }: Wish = {}): Promise<Answer | null> {
     if (this.#held.has(one.sid)) return refusal(409, `${this.#kind} turn in progress`);
+    if (this.#isClosed) return refusal(503, "paihuo is stopping");
+    const pause = line?.pause;
+    while (pause?.paused && !this.#isClosed) await pause.waitWhilePaused(this.#shut.signal);
     if (this.#isClosed) return refusal(503, "paihuo is stopping");
     const given = this.#give(one, group);
     if (given.full !== null) return line === null ? isFull(given.full) : this.#inLine(one, group, line);
@@ -140,6 +149,7 @@ export class Places<T extends { readonly sid: string }> {
   /** Nobody gets a place any more. Those who have one keep it until they have ended. */
   close(): void {
     this.#isClosed = true;
+    this.#shut.abort();
     const line = this.#line;
     this.#line = [];
     for (const { tell } of line) tell(Promise.resolve(refusal(503, "paihuo is stopping")));
@@ -165,25 +175,79 @@ export class Places<T extends { readonly sid: string }> {
     return held.length < this.#most ? null : { name: this.#kind, held };
   }
 
-  #inLine(one: T, group: Group | null, { ms, joined }: Line): Promise<Answer | null> {
+  #inLine(one: T, group: Group | null, { ms, joined, pause }: Line): Promise<Answer | null> {
     const { promise, resolve } = Promise.withResolvers<Answer | null>();
-    const callOff = this.#clock.after(ms, () => {
-      this.#line = this.#line.filter((other) => other !== waiting);
-      resolve(isFull(this.#limitFor(group)?.name ?? this.#kind));
-    });
-    const tell = (answer: Promise<Answer | null>): void => {
-      callOff();
+    const abort = new AbortController();
+    let endsAt = this.#clock.now() + ms;
+    let callOff: (() => void) | undefined;
+    let offPause: (() => void) | undefined;
+    let offUnpause: (() => void) | undefined;
+    let freezing = false;
+    let waiting!: Waiting<T>;
+    const drop = (answer: Answer | null): void => {
+      abort.abort();
+      callOff?.();
+      offPause?.();
+      offUnpause?.();
       resolve(answer);
     };
-    const waiting: Waiting<T> = { one, group, tell };
+    const onTime = (): void => {
+      if (pause?.paused) {
+        if (freezing) return;
+        freezing = true;
+        const frozenAt = this.#clock.now();
+        void pause.waitWhilePaused(abort.signal).then(() => {
+          freezing = false;
+          if (abort.signal.aborted) return;
+          endsAt += this.#clock.now() - frozenAt;
+          onTime();
+        });
+        return;
+      }
+      if (this.#clock.now() < endsAt) {
+        callOff = this.#clock.after(endsAt - this.#clock.now(), onTime);
+        return;
+      }
+      this.#line = this.#line.filter((other) => other !== waiting);
+      drop(isFull(this.#limitFor(group)?.name ?? this.#kind));
+    };
+    const freezeIfPaused = (): void => {
+      if (!pause?.paused || freezing) return;
+      freezing = true;
+      callOff?.();
+      const frozenAt = this.#clock.now();
+      void pause.waitWhilePaused(abort.signal).then(() => {
+        freezing = false;
+        if (abort.signal.aborted) return;
+        endsAt += this.#clock.now() - frozenAt;
+        arm();
+      });
+    };
+    const arm = (): void => {
+      callOff?.();
+      if (pause?.paused) return freezeIfPaused();
+      onTime();
+    };
+    const tell = (answer: Promise<Answer | null>): void => {
+      abort.abort();
+      callOff?.();
+      offPause?.();
+      offUnpause?.();
+      void answer.then(resolve);
+    };
+    offPause = pause?.onPause(freezeIfPaused);
+    offUnpause = pause?.onUnpause(() => this.#serve());
+    waiting = pause === undefined ? { one, group, tell } : { one, group, tell, pause };
     this.#line = [...this.#line, waiting];
     joined();
+    arm();
     return promise;
   }
 
   /** Gives the first ones in line what is free now. One whose group is full keeps no other waiting. */
   #serve(): void {
     for (const waiting of this.#line) {
+      if (waiting.pause?.paused) continue;
       const given = this.#give(waiting.one, waiting.group);
       if (given.full !== null) continue;
       this.#line = this.#line.filter((other) => other !== waiting);

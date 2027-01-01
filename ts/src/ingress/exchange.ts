@@ -11,6 +11,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 
+import { once } from "node:events";
+
 import { sleep, systemClock, within } from "../os/clock.ts";
 import { Room } from "../os/output.ts";
 import { VERSION } from "../version.ts";
@@ -162,6 +164,7 @@ export class Exchange implements Request {
 
   /** Sends the answer, and ends the connection as soon as the client can have it. */
   async answer(reply: Reply): Promise<void> {
+    if (reply.stream !== undefined) return this.#answerStream(reply, reply.stream);
     if (reply.later !== undefined) return this.#answerSlowly(reply, reply.later);
     [this.#hasBegun, this.#hasAnswered] = [true, true];
     const { socket, complete } = this.#request;
@@ -175,6 +178,35 @@ export class Exchange implements Request {
     this.#response.flushHeaders();
     if (reply.text !== null && this.method !== "HEAD") this.#response.write(reply.text);
     leave(socket, this.#limits);
+  }
+
+  /** Writes one SSE chunk; waits for drain on backpressure, not on a slow reader disconnect. */
+  async #writeStreamChunk(chunk: string, gone: AbortSignal): Promise<boolean> {
+    if (gone.aborted || this.#response.destroyed) return false;
+    if (this.#response.write(chunk)) return true;
+    const drained = once(this.#response, "drain").then(() => true).catch(() => false);
+    const left = new Promise<boolean>((resolve) => {
+      if (gone.aborted || this.#response.destroyed) resolve(false);
+      else {
+        const onGone = (): void => resolve(false);
+        gone.addEventListener("abort", onGone, { once: true });
+        void drained.finally(() => gone.removeEventListener("abort", onGone));
+      }
+    });
+    return Promise.race([drained, left]);
+  }
+
+  /** Streams chunks until the handler finishes or the client disconnects (used by SSE /events). */
+  async #answerStream(reply: Reply, stream: NonNullable<Reply["stream"]>): Promise<void> {
+    this.#hasBegun = true;
+    this.#response.writeHead(reply.status, headersOf({ status: reply.status, headers: reply.headers, text: null }));
+    this.#response.flushHeaders();
+    try {
+      await stream((chunk) => this.#writeStreamChunk(chunk, this.gone), this.gone);
+    } finally {
+      this.#hasAnswered = true;
+      if (!this.#response.destroyed) this.#response.end();
+    }
   }
 
   /** Its length is not known yet, so it goes out in pieces: if the last one is missing, the client can tell. */

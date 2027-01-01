@@ -8,6 +8,7 @@ import type { TestContext } from "node:test";
 
 import { Batch } from "../src/core/batch.ts";
 import type { BatchParts } from "../src/core/batch.ts";
+import { ControlPlane } from "../src/core/control-plane.ts";
 import { Core } from "../src/core/core.ts";
 import type { Answer, BatchQuestion, Caller, StartQuestion } from "../src/core/core.ts";
 import type { Line } from "../src/core/places.ts";
@@ -161,7 +162,7 @@ describe("a batch", () => {
       return new Promise((resolve) => void tried.push({ text, joined, end: () => resolve({ status: 400, body: { error: text } }) }));
     };
     const tasks = ["one", "two", "three", "four"].map((text) => ({ id: text, task: { ...TASK, text }, limit: null }));
-    const batch = new Batch({ store, clock, say, cli: { start } } as unknown as BatchParts, "r", 2, tasks);
+    const batch = new Batch({ store, clock, say, cli: { start }, control: new ControlPlane() } as unknown as BatchParts, "r", 2, tasks);
     /** Those that have begun once everybody has done what he can. No time passes. */
     const names = async (): Promise<string> => {
       await clock.advance(0);
@@ -192,7 +193,7 @@ describe("a batch", () => {
       // Such as a folder on a server that does not answer.
       return text === "hangs" ? new Promise(() => undefined) : Promise.resolve({ status: 400, body: { error: text } });
     };
-    const parts = { store, clock, say, cli: { start } } as unknown as BatchParts;
+    const parts = { store, clock, say, cli: { start }, control: new ControlPlane() } as unknown as BatchParts;
     const tasks = ["one", "hangs", "two", "three"].map((text) => ({ id: text, task: { ...TASK, text }, limit: null }));
     const batch = new Batch(parts, "r", 2, tasks);
     await clock.advance(999);
