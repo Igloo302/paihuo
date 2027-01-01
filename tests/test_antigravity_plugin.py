@@ -383,8 +383,8 @@ class FilesTest(ProgramCase):
         with open(os.path.join(home, ".paihuo", "api-key.txt"), "w") as fh:
             fh.write(self.mod.API_KEY + "\n")
         sid = json.loads(self.bash(attempt, home))["sid"]
-        self.until(lambda: self.app.states)
-        [cid] = self.app.states
+        self.until(lambda: self.entry(sid)["remote"]["task"])
+        cid = self.entry(sid)["remote"]["context"]
         self.app.says(cid, "RESULT: ok")
         self.assertEqual(self.ends(sid)[1], "ok")
 

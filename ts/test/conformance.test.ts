@@ -32,9 +32,9 @@ const PASS_WITH_TARGET = [
 /** A plugin may leave a field out that all others use, so these say nothing about one. And A2A clients cannot have it. */
 const NOT_FOR_PLUGINS = ["start-folder", "start-ignored", "batch-folder", "a2a-card", "a2a-task", "a2a-old", "a2a-context", "a2a-errors"];
 /** It takes a moment, has two lines with a conclusion and repeats its task: each of them lets a check see more. */
-const COMMAND = talker("slow", 'sleep 2; echo "heard $3"; echo "RESULT: first"; echo "RESULT: $1 $3"');
+const COMMAND = talker("slow", 'sleep 3; echo "heard $3"; echo "RESULT: first"; echo "RESULT: $1 $3"');
 
-const AGENT = 'open; n=1; while :; do sleep 2; t=${line#*\'"text": "\'}; t=${t%\'"}]}}\'}; say "heard $t\\nRESULT: first\\nRESULT: $n $t"; over; n=$((n+1)); hear; done';
+const AGENT = 'open; n=1; while :; do sleep 3; t=${line#*\'"text": "\'}; t=${t%\'"}]}}\'}; say "heard $t\\nRESULT: first\\nRESULT: $n $t"; over; n=$((n+1)); hear; done';
 
 interface Row {
   readonly check: string;

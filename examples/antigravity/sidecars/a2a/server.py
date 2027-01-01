@@ -386,8 +386,12 @@ def so_far(steps):
             stands = "open"
         elif kind == "PLANNER_RESPONSE":
             said = text or said
-            stands = "final" if text and not step.get("tool_calls") else "open"
-        elif stands == "waiting":
+            stands = (
+                "final"
+                if text and not step.get("tool_calls") and "RUNNING" not in status
+                else "open"
+            )
+        elif stands == "waiting" or "RUNNING" in status:
             stands = "open"
     return said, stands, why
 

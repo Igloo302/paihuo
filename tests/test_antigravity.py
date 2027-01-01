@@ -461,9 +461,10 @@ class TranscriptTest(SidecarCase):
                 self.side.UNSURE_SEC = 30
                 sid, cid = self.begin()
                 self.app.says(cid, "I will run the tests now.", state)
-                self.app.step(cid, "RUN_COMMAND", "make test", "RUNNING")
                 self.goes_on(sid)
+                self.app.step(cid, "RUN_COMMAND", "make test", "RUNNING")
                 self.side.UNSURE_SEC = 0.1
+                self.goes_on(sid, 0.2)
                 self.app.says(cid, "RESULT: ok", state)
                 self.assertEqual(self.ends(sid)[1], "ok")
 

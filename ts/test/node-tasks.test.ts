@@ -139,8 +139,8 @@ describe("a batch with tasks for nodes", () => {
     const { box, batch, wait } = await begun(t);
     for (const n of [1, 2]) box.change(`cli-stub-${n}`, { activity: "processing", attention: "question" });
     const go = Promise.withResolvers<null>();
-    box.script("/start", { sid: "cli-stub-1" }, { sid: "cli-stub-2" }).script("/stop", async () => go.promise);
-    await batch([{ limit: 1 }, { limit: 60 }], { timeout: null });
+    box.script("/start", async ({ body }) => ({ sid: (JSON.parse(body) as { text: string }).text })).script("/stop", async () => go.promise);
+    await batch([{ text: "cli-stub-1", limit: 1 }, { text: "cli-stub-2", limit: 60 }], { timeout: null });
     await until("it is asked to stop", () => box.asked("/stop").length === 1);
     const early = rowsOf(await wait(0)).map((row) => [row["status"], row["activity"], row["attention"], row["duration_sec"] instanceof Float]);
     assert.deepEqual(early, [["running", "processing", "question", true], ["running", "processing", undefined, true]]); // Of the second one the node has said nothing yet.

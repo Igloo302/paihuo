@@ -188,8 +188,8 @@ class StubApp(object):
         return self.asked("agentapi")
 
     def begin(self, cid, kind, text):
-        self.states[cid] = IDLE if self.late else RUNNING
         self.step(cid, kind, text)
+        self.states[cid] = IDLE if self.late else RUNNING
 
     def folder(self, cid):
         path = os.path.join(self.home, "brain", cid, ".system_generated", "logs")
