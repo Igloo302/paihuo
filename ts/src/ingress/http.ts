@@ -1,12 +1,12 @@
 /** The routes: which request asks the Core for what, and what is wrong with the others. */
 
 import type { Answer, Caller, Core } from "../core/core.ts";
-import { isJsonObject, wellFormed } from "../os/json.ts";
+import { isJsonObject, wellFormed, writeJson } from "../os/json.ts";
 import type { JsonObject } from "../os/json.ts";
 import { pythonRepr, strip } from "../os/text.ts";
 import { queryFields, splitTarget } from "../os/url.ts";
 import { a2aCall, a2aCard } from "./a2a-server.ts";
-import { callerOf } from "./admit.ts";
+import { callerOf, isOwnPage } from "./admit.ts";
 import type { Key } from "./admit.ts";
 import { health } from "./health.ts";
 import { MCP_PATHS, mcpDelete, mcpGet, mcpPost } from "./mcp.ts";
@@ -35,6 +35,12 @@ const POSTS: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["/open", (core, caller, fields) => core.open(caller, sidIn(fields))],
   ["/resume", (core, caller, fields) => core.resume(caller, "resume", sidIn(fields))],
   ["/restart", (core, caller, fields) => core.resume(caller, "restart", sidIn(fields))],
+  ["/pause", async (core, caller, fields) => {
+    const paused = fields("paused");
+    if (paused !== undefined && typeof paused !== "boolean") return { status: 400, body: { error: "paused must be a boolean" } };
+    return core.setPaused(caller, paused ?? true);
+  }],
+  ["/unpause", async (core, caller) => core.setPaused(caller, false)],
 ]);
 
 /** `say` takes a line for stderr. */
@@ -87,6 +93,7 @@ async function get(core: Core, request: Request, path: string, query: string): P
     const first = all.get(name)?.[0] ?? "";
     return name === "q" ? first : strip(first); // What somebody searches for may begin with a space.
   };
+  if (path === "/events") return events(core, request, fields);
   return answerTo(async () => {
     const route = GETS.get(path);
     if (route !== undefined) return route(core, callerOf(request), fields, query);
@@ -94,6 +101,64 @@ async function get(core: Core, request: Request, path: string, query: string): P
     if (question !== null) return core.island(callerOf(request), question);
     return { status: 404, body: { error: "not found" } };
   });
+}
+
+function events(core: Core, request: Request, fields: Fields): Reply {
+  if (!isOwnPage(request.header("Origin"), request.header("Host"))) return refuse(403, "Origin not allowed");
+  const caller = callerOf(request);
+  if (caller.may !== "all") return refuse(403, "not allowed");
+  const onceValue = fields("once");
+  const once = typeof onceValue === "string" && ["1", "true", "yes"].includes(onceValue.toLowerCase());
+  const headers = {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache",
+    "Connection": "close",
+    "X-Accel-Buffering": "no",
+  };
+  return {
+    status: 200,
+    headers,
+    text: null,
+    stream: async (write, gone) => {
+      let lastSeq = core.eventSeq;
+      if (!write(`event: status\ndata: ${writeJson(core.eventsSnapshot("snapshot"))}\n\n`)) return;
+      if (once) return;
+      let wake: (() => void) | null = null;
+      let pending: { readonly seq: number; readonly reason: string } | null = null;
+      const unlisten = core.onControlEvent((seq, reason) => {
+        pending = { seq, reason };
+        wake?.();
+      });
+      const onAbort = (): void => { wake?.(); };
+      gone.addEventListener("abort", onAbort, { once: true });
+      core.ending.addEventListener("abort", onAbort, { once: true });
+      try {
+        while (!gone.aborted && !core.ending.aborted) {
+          if (pending === null) {
+            await new Promise<void>((resolve) => {
+              const timer = setTimeout(() => { wake = null; resolve(); }, core.sseKeepaliveMs);
+              wake = () => { clearTimeout(timer); wake = null; resolve(); };
+            });
+          }
+          if (gone.aborted || core.ending.aborted) break;
+          if (pending !== null) {
+            const next = pending;
+            pending = null;
+            if (next.seq > lastSeq) {
+              lastSeq = next.seq;
+              if (!write(`event: status\ndata: ${writeJson(core.eventsSnapshot(next.reason))}\n\n`)) break;
+            }
+          } else if (!write(": keepalive\n\n")) {
+            break;
+          }
+        }
+      } finally {
+        unlisten();
+        gone.removeEventListener("abort", onAbort);
+        core.ending.removeEventListener("abort", onAbort);
+      }
+    },
+  };
 }
 
 async function post(core: Core, request: Request, path: string, query: string, say: (line: string) => void): Promise<Reply> {

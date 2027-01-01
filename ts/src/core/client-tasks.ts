@@ -16,6 +16,7 @@ import type { Acp } from "./acp.ts";
 import type { Answer, Caller } from "./answer.ts";
 import type { Cli } from "./cli.ts";
 import { withReport } from "./cli-words.ts";
+import type { ControlPlane } from "./control-plane.ts";
 import type { Entry } from "./frozen.ts";
 import { contextOf, inboundText, inboundTurn, inboundTurns } from "./inbound.ts";
 import type { InboundText, InboundTurn } from "./inbound.ts";
@@ -94,6 +95,7 @@ export interface ClientTaskParts {
   readonly ending: AbortSignal;
   readonly acp: Acp;
   readonly cli: Cli;
+  readonly control: ControlPlane;
 }
 
 /** A task and the entry of its session, both of one moment. */
@@ -196,7 +198,9 @@ export class ClientTasks {
       const text = question.report ? withReport(question.text) : question.text;
       const last = this.#sessions(target).find(([, entry]) => contextOf(entry)?.context === context);
       const next = last === undefined ? null : await this.#goOn(last[0], last[1], target, text);
-      return next ?? (await this.#begin({ ...question, text }, context, last === undefined ? null : FORGOTTEN));
+      if (next !== null) return next;
+      if (this.#parts.control.paused) throw new A2aError("INTERNAL_ERROR", "dispatch paused");
+      return await this.#begin({ ...question, text }, context, last === undefined ? null : FORGOTTEN);
     } finally {
       this.#starting.delete(key);
     }

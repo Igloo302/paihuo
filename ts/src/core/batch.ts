@@ -16,6 +16,7 @@ import { firstCharacters, oneLine } from "../os/text.ts";
 import { WORDS_MAX, refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
 import { concluded } from "./elsewhere.ts";
+import type { ControlPlane } from "./control-plane.ts";
 import type { FarTurn } from "./elsewhere.ts";
 import { frozen } from "./frozen.ts";
 import { followInIsland } from "./island-turn.ts";
@@ -44,6 +45,8 @@ export interface BatchTask {
 
 export interface BatchParts extends TaskParts {
   readonly clock: Clock;
+  readonly control: ControlPlane;
+  readonly ending: AbortSignal;
   readonly say: (line: string) => void;
 }
 
@@ -148,6 +151,10 @@ export class Batch {
   }
 
   async #start({ task, limit }: BatchTask, joined: () => void): Promise<Answer> {
+    while (this.#parts.control.paused && this.#ended === null && !this.#parts.ending.aborted) {
+      const stop = AbortSignal.any([this.#ending.signal, this.#parts.ending]);
+      await this.#parts.control.waitWhilePaused(stop);
+    }
     if (this.#ended !== null) return refusal(503, this.#ended);
     return startTask(this.#parts, { ...task, run: this.run }, { ms: (limit ?? LINE_SEC) * 1000, joined }, this.#hop);
   }

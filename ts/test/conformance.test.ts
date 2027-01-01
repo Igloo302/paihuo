@@ -17,7 +17,7 @@ const PASS = [
   "mcp-notification", "mcp-array", "mcp-version", "mcp-initialize", "mcp-methods", "mcp-origin", "mcp-host", "mcp-errors",
   "tool-list", "tool-hints", "tool-arguments", "tool-result", "tool-refusal", "tool-parity", "session-lists",
   "targets-list", "targets-tier", "targets-inline", "targets-tool", "start-refusals", "start-unknown", "wait-refusals",
-  "show-refusals", "sid-refusals", "health-fields", "health-counts", "batch-refusals", "batch", "batch-tool", "batch-run",
+  "show-refusals", "sid-refusals", "health-fields", "health-counts", "control-gate", "control-events", "batch-refusals", "batch", "batch-tool", "batch-run",
   "batch-again", "batch-long", "wait-sids", "wait-island", "content-type",
 ];
 /** With other machines too: this one itself, and one that is not there. */

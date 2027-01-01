@@ -17,6 +17,7 @@ const ID_MAX = 64;
 
 /** `usual` is the time of a wait, in seconds, if the batch wants one and names none. */
 export async function start(core: Core, caller: Caller, fields: Fields, usual: number): Promise<Answer> {
+  if (core.isPaused === true) return { status: 503, body: { error: "dispatch paused", code: "dispatch_paused" } };
   if (fields("tasks") !== undefined) return core.startBatch(caller, batchQuestion(fields, usual));
   // The machine that has the target checks a task: it may know more than this one.
   const task = () => ({ run: runIn(fields), fields: givenIn(fields, ["text", "report", "folder", "model", "effort"]) });

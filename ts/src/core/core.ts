@@ -93,6 +93,7 @@ export class Core {
       this.#cleanUp = new CleanUp({ ...this.#tools, store, keepDays });
       await this.#cleanUp.begin();
       const opened = openedFor(this.#tools, store, this.#ending.signal);
+      store.on(() => this.#tools.control.notify("state"));
       this.#opened = opened;
       this.#begun.resolve(opened);
     } catch (error) {
@@ -122,6 +123,7 @@ export class Core {
   giveUp(): void {
     this.#cleanUp?.end();
     this.#ending.abort();
+    this.#tools.control.notify("stopping");
     this.#begun.resolve(null);
   }
 
@@ -130,6 +132,36 @@ export class Core {
     this.giveUp();
     const opened = await this.#begun.promise.catch(() => null); // begin() has told its caller why.
     await opened?.store.end();
+  }
+
+  /** Whether the local dispatch gate currently blocks new starts. */
+  get isPaused(): boolean {
+    return this.#tools.control.paused;
+  }
+
+  get sseKeepaliveMs(): number {
+    return this.#tools.control.keepaliveMs;
+  }
+
+  get ending(): AbortSignal {
+    return this.#ending.signal;
+  }
+
+  get eventSeq(): number {
+    return this.#tools.control.seq;
+  }
+
+  setPaused(caller: Caller, paused: boolean): Answer {
+    if (caller.may !== "all") return refusal(403, "not allowed");
+    return { status: 200, body: this.#tools.control.setPaused(paused) };
+  }
+
+  eventsSnapshot(reason?: string) {
+    return this.#tools.control.snapshot(this.#opened?.store ?? null, this.#tools.clock, reason);
+  }
+
+  onControlEvent(listener: (seq: number, reason: string) => void): () => void {
+    return this.#tools.control.onEvent(listener);
   }
 
   /** How many targets the config files have. It needs no key, so it says nothing else. */

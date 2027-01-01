@@ -162,6 +162,7 @@ export class Exchange implements Request {
 
   /** Sends the answer, and ends the connection as soon as the client can have it. */
   async answer(reply: Reply): Promise<void> {
+    if (reply.stream !== undefined) return this.#answerStream(reply, reply.stream);
     if (reply.later !== undefined) return this.#answerSlowly(reply, reply.later);
     [this.#hasBegun, this.#hasAnswered] = [true, true];
     const { socket, complete } = this.#request;
@@ -175,6 +176,19 @@ export class Exchange implements Request {
     this.#response.flushHeaders();
     if (reply.text !== null && this.method !== "HEAD") this.#response.write(reply.text);
     leave(socket, this.#limits);
+  }
+
+  /** Streams chunks until the handler finishes or the client disconnects (used by SSE /events). */
+  async #answerStream(reply: Reply, stream: NonNullable<Reply["stream"]>): Promise<void> {
+    this.#hasBegun = true;
+    this.#response.writeHead(reply.status, headersOf({ status: reply.status, headers: reply.headers, text: null }));
+    this.#response.flushHeaders();
+    try {
+      await stream((chunk) => !this.gone.aborted && !this.#response.destroyed && this.#response.write(chunk), this.gone);
+    } finally {
+      this.#hasAnswered = true;
+      if (!this.#response.destroyed) this.#response.end();
+    }
   }
 
   /** Its length is not known yet, so it goes out in pieces: if the last one is missing, the client can tell. */

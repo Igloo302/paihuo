@@ -41,6 +41,8 @@ export interface Reply {
    * seconds, and there may be white space before JSON.
    */
   readonly later?: Promise<string>;
+  /** Optional long-lived response stream (used by GET /events SSE). */
+  readonly stream?: (write: (chunk: string) => boolean, gone: AbortSignal) => Promise<void>;
 }
 
 export type Handler = (request: Request) => Promise<Reply>;

@@ -1,0 +1,271 @@
+/** Tests for the TS control-plane gate (/pause, /unpause) and SSE stream (/events). */
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { writeSpeakers } from "./acp-help.ts";
+import { talker, writeTargets } from "./cli-help.ts";
+import { folder, until } from "./help.ts";
+import { httpVectors, served } from "./http-help.ts";
+
+interface SSEFrame {
+  readonly event: string;
+  readonly data: Record<string, unknown>;
+}
+
+function parseSSEBlock(block: string): SSEFrame | null {
+  let event = "message";
+  const dataLines: string[] = [];
+  for (const raw of block.split(/\r?\n/)) {
+    if (!raw || raw.startsWith(":")) continue;
+    if (raw.startsWith("event:")) event = raw.slice(6).trim();
+    else if (raw.startsWith("data:")) dataLines.push(raw.slice(5).trim());
+  }
+  if (dataLines.length === 0) return null;
+  return { event, data: JSON.parse(dataLines.join("\n")) as Record<string, unknown> };
+}
+
+function askRaw(
+  port: number,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body?: unknown,
+): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }> {
+  return new Promise((resolve, reject) => {
+    const raw = body === undefined ? undefined : JSON.stringify(body);
+    const req = httpRequest(
+      {
+        host: "127.0.0.1",
+        port,
+        method,
+        path,
+        headers: raw === undefined ? headers : { "Content-Type": "application/json", ...headers },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            text: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (raw !== undefined) req.write(raw);
+    req.end();
+  });
+}
+
+async function setupServer(t: Parameters<Parameters<typeof test>[1]>[0]) {
+  const place = folder(t);
+  writeSpeakers(place, { ok: 'open; while :; do say "RESULT: ok $line"; over; hear; done' }, httpVectors.a2a.acp as object[]);
+  writeTargets(place, [
+    talker("echo", 'echo "RESULT: echo $3"'),
+    talker("sleep", 'sleep 10; echo "RESULT: slept"'),
+    talker("hold", 'sleep 0.25; echo "RESULT: held"'),
+  ]);
+  const server = await served(t, { folder: place, env: { PAIHUO_SSE_KEEPALIVE_SEC: "0.1" } });
+  const key = readFileSync(join(place, "api-key.txt"), "utf8").trim();
+  const auth = { Authorization: `Bearer ${key}` };
+  return { server, place, key, auth };
+}
+
+test("pause gate validates auth/input, updates /health, blocks new starts, and keeps reads/stops working", async (t) => {
+  const { server, auth } = await setupServer(t);
+
+  assert.equal((await askRaw(server.port, "POST", "/pause", {})).status, 401);
+  assert.equal((await askRaw(server.port, "POST", "/unpause", { Authorization: "Bearer wrong" })).status, 401);
+
+  const h0 = JSON.parse((await askRaw(server.port, "GET", "/health", {})).text) as { paused: boolean };
+  assert.equal(h0.paused, false);
+
+  const bad = await askRaw(server.port, "POST", "/pause", auth, { paused: "yes" });
+  assert.equal(bad.status, 400);
+
+  const slow = JSON.parse((await askRaw(server.port, "POST", "/start", auth, { target: "cli:sleep", text: "wait" })).text) as { sid: string };
+  assert.ok(slow.sid);
+
+  const p1 = await askRaw(server.port, "POST", "/pause", auth, {});
+  assert.deepEqual([p1.status, JSON.parse(p1.text)], [200, { paused: true }]);
+  assert.equal((JSON.parse((await askRaw(server.port, "GET", "/health", {})).text) as { paused: boolean }).paused, true);
+
+  const blocked = await askRaw(server.port, "POST", "/start", auth, { target: "cli:echo", text: "blocked" });
+  assert.equal(blocked.status, 503);
+  assert.equal((JSON.parse(blocked.text) as { code: string }).code, "dispatch_paused");
+
+  const blockedBatch = await askRaw(server.port, "POST", "/start", auth, { tasks: [{ target: "cli:echo", text: "b" }] });
+  assert.equal(blockedBatch.status, 503);
+  assert.equal((JSON.parse(blockedBatch.text) as { code: string }).code, "dispatch_paused");
+
+  const mcpStart = await askRaw(server.port, "POST", "/mcp", auth, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "start", arguments: { target: "cli:echo", text: "blocked-mcp" } },
+  });
+  const mcpStartResult = JSON.parse(mcpStart.text) as { result: { isError: boolean; content: [{ text: string }] } };
+  assert.equal(mcpStartResult.result.isError, true);
+  assert.equal((JSON.parse(mcpStartResult.result.content[0].text) as { code: string }).code, "dispatch_paused");
+
+  // Reads and /stop stay available while paused.
+  assert.equal((await askRaw(server.port, "GET", "/sessions", auth)).status, 200);
+  assert.equal((await askRaw(server.port, "POST", "/stop", auth, { sid: slow.sid })).status, 200);
+
+  const u1 = await askRaw(server.port, "POST", "/unpause", auth, {});
+  assert.deepEqual([u1.status, JSON.parse(u1.text)], [200, { paused: false }]);
+  const ok = await askRaw(server.port, "POST", "/start", auth, { target: "cli:echo", text: "after" });
+  assert.equal(ok.status, 200);
+});
+
+test("GET /events enforces auth/Origin and streams snapshot, pause transitions, state updates, and keepalives", async (t) => {
+  const { server, auth } = await setupServer(t);
+
+  assert.equal((await askRaw(server.port, "GET", "/events?once=1", {})).status, 401);
+  assert.equal((await askRaw(server.port, "GET", "/events?once=1", { ...auth, Origin: "https://evil.example" })).status, 403);
+
+  const once = await askRaw(server.port, "GET", "/events?once=1", { ...auth, Origin: `http://127.0.0.1:${server.port}` });
+  assert.equal(once.status, 200);
+  assert.match(String(once.headers["content-type"]), /^text\/event-stream/);
+  const first = parseSSEBlock(once.text);
+  assert.equal(first?.event, "status");
+  assert.equal(first?.data["reason"], "snapshot");
+  assert.equal(first?.data["paused"], false);
+  assert.deepEqual(
+    new Set(Object.keys(first?.data ?? {})),
+    new Set(["seq", "reason", "paused", "running", "attention", "failed", "ts"]),
+  );
+
+  const frames: SSEFrame[] = [];
+  let sawKeepalive = false;
+  let buffer = "";
+  const req = httpRequest({ host: "127.0.0.1", port: server.port, method: "GET", path: "/events", headers: auth });
+  const closed = new Promise<void>((resolve) => req.on("close", resolve));
+  req.on("response", (res) => {
+    assert.equal(res.statusCode, 200);
+    res.setEncoding("utf8");
+    res.on("data", (chunk: string) => {
+      buffer += chunk;
+      let idx = buffer.indexOf("\n\n");
+      while (idx >= 0) {
+        const block = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        if (block.includes(": keepalive")) sawKeepalive = true;
+        const parsed = parseSSEBlock(block);
+        if (parsed !== null) frames.push(parsed);
+        idx = buffer.indexOf("\n\n");
+      }
+    });
+  });
+  req.end();
+  t.after(() => {
+    req.destroy();
+  });
+
+  await until("initial snapshot", () => frames.length >= 1, 3000);
+  await until("keepalive comment", () => sawKeepalive, 3000);
+  await askRaw(server.port, "POST", "/pause", auth, { paused: true });
+  await until("pause=true event", () => frames.some((f) => f.data["reason"] === "pause" && f.data["paused"] === true), 3000);
+  await askRaw(server.port, "POST", "/unpause", auth, {});
+  await until("pause=false event", () => frames.some((f) => f.data["reason"] === "pause" && f.data["paused"] === false), 3000);
+  const started = JSON.parse((await askRaw(server.port, "POST", "/start", auth, { target: "cli:echo", text: "sse" })).text) as { sid: string };
+  await askRaw(server.port, "GET", `/wait?sid=${started.sid}&timeout=5`, auth);
+  await until("state event", () => frames.some((f) => f.data["reason"] === "state"), 3000);
+
+  req.destroy();
+  await closed;
+  assert.equal(frames[0]?.data["reason"], "snapshot");
+});
+
+test("accepted batch holds queued tasks while paused and resumes on unpause", async (t) => {
+  const { server, auth } = await setupServer(t);
+  const started = JSON.parse(
+    (
+      await askRaw(server.port, "POST", "/start", auth, {
+        max_concurrent: 1,
+        wait: false,
+        tasks: [
+          { id: "t1", target: "cli:hold", text: "first" },
+          { id: "t2", target: "cli:echo", text: "second" },
+        ],
+      })
+    ).text,
+  ) as { run: string };
+
+  await askRaw(server.port, "POST", "/pause", auth, {});
+  await until("first task finished while paused", async () => {
+    const res = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
+      sessions: { status: string }[];
+    };
+    return res.sessions[0]?.status === "ok";
+  }, 5000);
+
+  const mid = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
+    sessions: { status: string }[];
+  };
+  assert.equal(mid.sessions[0]?.status, "ok");
+  assert.equal(mid.sessions[1]?.status, "queued");
+
+  await askRaw(server.port, "POST", "/unpause", auth, {});
+  const done = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=10`, auth)).text) as {
+    timed_out: boolean;
+    sessions: { status: string }[];
+  };
+  assert.equal(done.timed_out, false);
+  assert.deepEqual(done.sessions.map((s) => s.status), ["ok", "ok"]);
+});
+
+test("A2A blocks new sessions when paused while allowing follow-ups on existing context", async (t) => {
+  const { server, auth } = await setupServer(t);
+  const first = await askRaw(server.port, "POST", "/a2a/acp:ok/", auth, {
+    jsonrpc: "2.0",
+    id: "1",
+    method: "SendMessage",
+    params: {
+      message: { messageId: "m1", contextId: "ctx-keep", role: "ROLE_USER", parts: [{ text: "turn one" }] },
+      configuration: { returnImmediately: false },
+    },
+  });
+  assert.equal(first.status, 200);
+  assert.equal((JSON.parse(first.text) as { error?: unknown }).error, undefined);
+
+  await askRaw(server.port, "POST", "/pause", auth, {});
+
+  const blocked = JSON.parse(
+    (
+      await askRaw(server.port, "POST", "/a2a/cli:echo/", auth, {
+        jsonrpc: "2.0",
+        id: "2",
+        method: "message/send",
+        params: {
+          message: { kind: "message", messageId: "m2", role: "user", parts: [{ kind: "text", text: "blocked" }] },
+          configuration: { blocking: true },
+        },
+      })
+    ).text,
+  ) as { error: { code: number; message: string } };
+  assert.equal(blocked.error.code, -32603);
+  assert.match(blocked.error.message, /dispatch paused/);
+
+  const continued = JSON.parse(
+    (
+      await askRaw(server.port, "POST", "/a2a/acp:ok/", auth, {
+        jsonrpc: "2.0",
+        id: "3",
+        method: "SendMessage",
+        params: {
+          message: { messageId: "m3", contextId: "ctx-keep", role: "ROLE_USER", parts: [{ text: "turn two" }] },
+          configuration: { returnImmediately: false },
+        },
+      })
+    ).text,
+  ) as { error?: unknown; result: { task: { id: string } } };
+  assert.equal(continued.error, undefined);
+  assert.ok(continued.result.task.id.endsWith(".2"));
+});
