@@ -470,6 +470,7 @@ describe("the end of an agent", () => {
     // The command is only a wrapper. Without somebody who reads, the last words of the child would end it.
     const script = `
 import os, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
 if os.fork() == 0:
     def save(*_):
         time.sleep(1.2)
@@ -480,8 +481,6 @@ if os.fork() == 0:
         os._exit(0)
     signal.signal(signal.SIGINT, save)
     print("ready", flush=True)
-else:
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
 time.sleep(30)`;
     const said = lines();
     const saved = join(folder(t), "saved");

@@ -643,6 +643,7 @@ class IslandTest(ErrorCase):
                     self.mod.running_programs = lambda programs=programs: programs
                     self.answers = [trouble]
                     done = self.start("cli:echo")
+                    self.wait(done)
                     answer, rows = self.ask("sids=%s,%s" % (ISLAND, done), timeout=1)
                     self.assertTrue(answer["timed_out"])
                     self.assertRow(rows[0], sid=ISLAND, activity=None, status="failed", result="")

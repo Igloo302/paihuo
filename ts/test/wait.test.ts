@@ -14,6 +14,7 @@ import { endForAll } from "../src/os/clock.ts";
 import type { Clock } from "../src/os/clock.ts";
 import { Float, writeJson } from "../src/os/json.ts";
 import { Queue } from "../src/os/queue.ts";
+import { until } from "./help.ts";
 import { HandCommand } from "./island-help.ts";
 import { full, handStore, turn } from "./store-help.ts";
 
@@ -184,8 +185,9 @@ describe("the end of the time", () => {
   test("comes for a session on a node that is gone, whatever else happens", async (t) => {
     const far = { target: "box/cli:x", node: "box", run: "r" };
     const runs = { r: [{ sid: "box/cli-1" }, { sid: "cli-1" }] };
-    const { store, clock, disk, ask, leave } = await waiting(t, { runs, sessions: { "box/cli-1": far, "cli-1": { ...RUNS, ...OVER, duration_sec: 1 } } });
+    const { store, clock, disk, count, ask, leave } = await waiting(t, { runs, sessions: { "box/cli-1": far, "cli-1": { ...RUNS, ...OVER, duration_sec: 1 } } });
     const asked = ask({ run: "r", timeout: 5, summary: null });
+    await until("the wait has begun", () => count.timers === 1);
     await clock.advance(4000);
     store.change("cli-1", "archive", { archived: true });
     await disk.end();

@@ -230,9 +230,20 @@ class ControlPlaneApiTest(ServerCase):
 
         # Streaming mode pushes pause and state transitions
         received: list[dict] = []
-        ready = threading.Event()
+        cond = threading.Condition()
         stop_reader = threading.Event()
         errors: list[BaseException] = []
+
+        def wait_for(predicate, msg: str, timeout: float = 3.0) -> None:
+            deadline = time.monotonic() + timeout
+            with cond:
+                while not predicate():
+                    if errors:
+                        self.fail(f"SSE reader error while waiting ({msg}): {errors!r}")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        self.fail(f"{msg} (received={received}, errors={errors})")
+                    cond.wait(timeout=remaining)
 
         def read_stream() -> None:
             client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -255,45 +266,64 @@ class ControlPlaneApiTest(ServerCase):
                         ev_name, payload = _parse_sse_frame(buf)
                         buf = []
                         if ev_name == "status" and payload is not None:
-                            received.append(payload)
-                            ready.set()
-                            if len(received) >= 4:
-                                break
+                            with cond:
+                                received.append(payload)
+                                cond.notify_all()
                     else:
                         buf.append(line)
             except BaseException as exc:  # pragma: no cover - surfaced in main thread
                 if not stop_reader.is_set():
-                    errors.append(exc)
+                    with cond:
+                        errors.append(exc)
+                        cond.notify_all()
             finally:
                 client.close()
 
         reader = threading.Thread(target=read_stream, daemon=True)
         reader.start()
-        self.assertTrue(ready.wait(timeout=3), "did not receive initial SSE snapshot")
+        try:
+            wait_for(lambda: bool(received), "did not receive initial SSE snapshot")
 
-        status, _ = http_json(self.port, "POST", "/pause", {"paused": True}, key=self.mod.API_KEY)
-        self.assertEqual(status, 200)
-        status, _ = http_json(self.port, "POST", "/unpause", {}, key=self.mod.API_KEY)
-        self.assertEqual(status, 200)
-        status, started = http_json(
-            self.port,
-            "POST",
-            "/start",
-            {"target": "cli:echo", "text": "sse-test"},
-            key=self.mod.API_KEY,
-        )
-        self.assertEqual(status, 200)
-        sid = started["sid"]
-        http_json(self.port, "GET", f"/wait?sid={sid}&timeout=5", key=self.mod.API_KEY)
+            status, _ = http_json(self.port, "POST", "/pause", {"paused": True}, key=self.mod.API_KEY)
+            self.assertEqual(status, 200)
+            wait_for(
+                lambda: any(e.get("paused") is True and e.get("reason") == "pause" for e in received),
+                "did not receive SSE pause=True event",
+            )
+            with cond:
+                paused_seq = max(
+                    e["seq"] for e in received if e.get("paused") is True and e.get("reason") == "pause"
+                )
 
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not any(e.get("paused") is True for e in received):
-            time.sleep(0.05)
-        while time.monotonic() < deadline and not any(e.get("reason") == "state" for e in received):
-            time.sleep(0.05)
+            status, _ = http_json(self.port, "POST", "/unpause", {}, key=self.mod.API_KEY)
+            self.assertEqual(status, 200)
+            wait_for(
+                lambda: any(
+                    e.get("seq", -1) > paused_seq and e.get("paused") is False and e.get("reason") == "pause"
+                    for e in received
+                ),
+                "did not receive SSE pause=False event",
+            )
 
-        stop_reader.set()
-        reader.join(timeout=2)
+            status, started = http_json(
+                self.port,
+                "POST",
+                "/start",
+                {"target": "cli:echo", "text": "sse-test"},
+                key=self.mod.API_KEY,
+            )
+            self.assertEqual(status, 200)
+            sid = started["sid"]
+            http_json(self.port, "GET", f"/wait?sid={sid}&timeout=5", key=self.mod.API_KEY)
+
+            wait_for(
+                lambda: any(e.get("reason") == "state" for e in received),
+                "did not receive SSE state event",
+            )
+        finally:
+            stop_reader.set()
+            reader.join(timeout=2)
+
         self.assertEqual(errors, [])
         self.assertEqual(received[0]["reason"], "snapshot")
         self.assertTrue(any(e.get("paused") is True and e.get("reason") == "pause" for e in received))

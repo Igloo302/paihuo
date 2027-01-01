@@ -238,7 +238,7 @@ test("no turn leaves a file open", async (t) => {
 
 describe("a stop", () => {
   test("ends the command with all that it has started, and has taken effect when it returns", async (t) => {
-    const place = await runner(t, [shell("child", `sh -c 'echo $$; ${HANGS}' & wait`), talker("talks", HANGS)]);
+    const place = await runner(t, [shell("child", `sh -c 'echo $$; ${HANGS}' & wait`), talker("talks", "echo up; exec sleep 60")]);
     for (const [name, exit, note] of [["child", -15, {}], ["talks", -2, { note: STAYS }]] as const) {
       const sid = await place.start(name);
       const [first = ""] = await said(place, sid);
