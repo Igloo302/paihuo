@@ -26,7 +26,11 @@ function placesFor(most: number) {
     return asked;
   };
   /** One that stands in line if it has to. */
-  const waits = (sid: string, ms = 60_000, group: Group | null = null) => wants(sid, { group, line: { ms, joined: () => undefined } });
+  const waits = (sid: string, ms = 60_000, group: Group | null = null, pause?: ControlPlane) =>
+    wants(sid, {
+      group,
+      line: pause === undefined ? { ms, joined: () => undefined } : { ms, joined: () => undefined, pause },
+    });
   /** Offers the place of an idle session. What `ended` has are the sids in the order in which they had to go. */
   const ended: string[] = [];
   const offers = (one: One, comesBack = false): void => {
@@ -55,6 +59,18 @@ test("so many places, one for each session, and each is free again at once", asy
 });
 
 describe("the line", () => {
+  test("a free place is not taken while dispatch is paused", async () => {
+    const control = new ControlPlane();
+    control.setPaused(true);
+    const { places, wants } = placesFor(2);
+    const asked = wants("a", { line: { ms: 60_000, joined: () => undefined, pause: control } });
+    await turn();
+    assert.deepEqual([asked.answer, places.get("a")], [undefined, undefined]);
+    control.setPaused(false);
+    await turn();
+    assert.deepEqual([asked.answer, places.get("a")], [null, asked.one]);
+  });
+
   test("a pause-gated waiter is not served while paused, even when a place frees", async () => {
     const control = new ControlPlane();
     const { places, wants } = placesFor(1);
@@ -88,6 +104,40 @@ describe("the line", () => {
     places.free(b.one);
     await turn();
     assert.deepEqual([c.answer, places.all()], [null, [c.one]]);
+  });
+
+  test("repeated pause does not extend slot-wait budget", async () => {
+    const control = new ControlPlane();
+    const { clock, wants, waits } = placesFor(1);
+    wants("a");
+    await turn();
+    const asked = waits("b", 1000, null, control);
+    await turn();
+    control.setPaused(true);
+    control.setPaused(true);
+    await clock.advance(5000);
+    control.setPaused(true);
+    await clock.advance(5000);
+    control.setPaused(false);
+    await clock.advance(999);
+    assert.equal(asked.answer, undefined);
+    await clock.advance(1);
+    await turn();
+    assert.deepEqual(asked.answer, FULL);
+  });
+
+  test("a timed-out line waiter unregisters pause hooks", async () => {
+    const control = new ControlPlane();
+    const { clock, wants, waits } = placesFor(1);
+    wants("a");
+    await turn();
+    waits("b", 500, null, control);
+    await clock.advance(500);
+    await turn();
+    const before = control.listenerCounts();
+    control.setPaused(true);
+    control.setPaused(true);
+    assert.deepEqual(control.listenerCounts(), before);
   });
 
   test("whoever has waited long enough is refused, and keeps no place from anybody", async () => {

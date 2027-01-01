@@ -187,7 +187,11 @@ export class Exchange implements Request {
     const drained = once(this.#response, "drain").then(() => true).catch(() => false);
     const left = new Promise<boolean>((resolve) => {
       if (gone.aborted || this.#response.destroyed) resolve(false);
-      else gone.addEventListener("abort", () => resolve(false), { once: true });
+      else {
+        const onGone = (): void => resolve(false);
+        gone.addEventListener("abort", onGone, { once: true });
+        void drained.finally(() => gone.removeEventListener("abort", onGone));
+      }
     });
     return Promise.race([drained, left]);
   }

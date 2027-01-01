@@ -6,6 +6,7 @@ import { request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { ControlPlane } from "../src/core/control-plane.ts";
 import { writeSpeakers } from "./acp-help.ts";
 import { talker, writeTargets } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
@@ -77,6 +78,22 @@ async function setupServer(t: TestContext) {
   const auth = { Authorization: `Bearer ${key}` };
   return { server, place, key, auth };
 }
+
+test("setPaused does not re-notify listeners when already in that state", () => {
+  const control = new ControlPlane();
+  let pauseCalls = 0;
+  control.onPause(() => (pauseCalls += 1));
+  control.setPaused(true);
+  assert.equal(pauseCalls, 1);
+  control.setPaused(true);
+  assert.equal(pauseCalls, 1);
+  let unpauseCalls = 0;
+  control.onUnpause(() => (unpauseCalls += 1));
+  control.setPaused(false);
+  assert.equal(unpauseCalls, 1);
+  control.setPaused(false);
+  assert.equal(unpauseCalls, 1);
+});
 
 test("node-prefixed /start validates locally while paused", async (t) => {
   const { server, place, auth } = await setupServer(t);
@@ -366,34 +383,39 @@ test("accepted batch holds queued tasks while paused and resumes on unpause", as
         max_concurrent: 1,
         wait: false,
         tasks: [
-          { id: "t1", target: "cli:hold", text: "first" },
+          { id: "t1", target: "cli:sleep", text: "first" },
           { id: "t2", target: "cli:echo", text: "second" },
         ],
       })
     ).text,
   ) as { run: string };
 
-  await askRaw(server.port, "POST", "/pause", auth, {});
-  await until("first task finished while paused", async () => {
+  const runRows = async (): Promise<{ sid?: string | null; status: string; activity?: string }[]> => {
     const res = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
-      sessions: { status: string }[];
+      sessions: { sid?: string | null; status: string; activity?: string }[];
     };
-    return res.sessions[0]?.status === "ok";
+    return res.sessions;
+  };
+
+  await until("first task has begun", async () => {
+    const sid = (await runRows())[0]?.sid;
+    return typeof sid === "string" && sid !== "";
   }, 5000);
 
-  const mid = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
-    sessions: { status: string }[];
-  };
-  assert.equal(mid.sessions[0]?.status, "ok");
-  assert.equal(mid.sessions[1]?.status, "queued");
+  await askRaw(server.port, "POST", "/pause", auth, {});
+  const mid = await runRows();
+  assert.equal(mid[1]?.status, "queued");
+  assert.ok(mid[0]?.status === "running" || mid[0]?.activity === "processing");
 
   await askRaw(server.port, "POST", "/unpause", auth, {});
+  await askRaw(server.port, "POST", "/stop", auth, { sid: mid[0]?.sid });
   const done = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=10`, auth)).text) as {
     timed_out: boolean;
     sessions: { status: string }[];
   };
   assert.equal(done.timed_out, false);
-  assert.deepEqual(done.sessions.map((s) => s.status), ["ok", "ok"]);
+  assert.equal(done.sessions[1]?.status, "ok");
+  assert.ok(done.sessions[0]?.status === "ok" || done.sessions[0]?.status === "failed");
 });
 
 test("A2A blocks new sessions when paused while allowing follow-ups on existing context", async (t) => {

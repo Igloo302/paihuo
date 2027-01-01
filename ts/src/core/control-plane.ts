@@ -74,6 +74,7 @@ export class ControlPlane {
   }
 
   setPaused(paused: boolean): { readonly paused: boolean } {
+    if (this.#paused === paused) return { paused: this.#paused };
     this.#paused = paused;
     this.#seq += 1;
     this.#lastReason = "pause";
@@ -101,6 +102,11 @@ export class ControlPlane {
     return () => {
       this.#pauseListeners.delete(listener);
     };
+  }
+
+  /** How many pause/unpause hooks are registered (tests only). */
+  listenerCounts(): { readonly pause: number; readonly unpause: number } {
+    return { pause: this.#pauseListeners.size, unpause: this.#unpauseListeners.size };
   }
 
   onEvent(listener: ControlEventListener): () => void {

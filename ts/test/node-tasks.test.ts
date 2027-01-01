@@ -25,8 +25,9 @@ const TASK = { target: "box/cli:stub", text: "x", report: false, folder: null, m
 type Task = Partial<StartQuestion> & { readonly limit?: number };
 type Row = Readonly<Record<string, unknown>>;
 
-async function begun(t: TestContext, options: FarOptions = {}) {
-  const runner = await farRunner(t, { ...options, pace: { retryMs: 50, ...options.pace } });
+async function begun(t: TestContext, options: FarOptions & { control?: ControlPlane } = {}) {
+  const { control = new ControlPlane(), ...farOptions } = options;
+  const runner = await farRunner(t, { ...farOptions, pace: { retryMs: 50, ...farOptions.pace } });
   const { store, far, nodes, parts } = runner;
   const box = await Box.listening(t);
   runner.config({ box });
@@ -34,7 +35,7 @@ async function begun(t: TestContext, options: FarOptions = {}) {
   const none = (): never => assert.fail("a task has gone elsewhere");
   // Only nodes get tasks here.
   const others = { acp: none, cli: none, a2a: none, plugins: { find: async () => undefined }, queue: parts.queue } as unknown as Pick<Parameters<typeof startBatch>[0], "acp" | "cli" | "a2a" | "plugins" | "queue">;
-  const all = { ...others, store, far, nodes, batches, clock: parts.clock, say: parts.say, ending: parts.ending, island: new Island(new HandCommand(), parts.clock), control: new ControlPlane() };
+  const all = { ...others, store, far, nodes, batches, clock: parts.clock, say: parts.say, ending: parts.ending, island: new Island(new HandCommand(), parts.clock), control };
   t.after(() => batches.end("test over"));
   const batch = (tasks: readonly Task[], more: Partial<BatchQuestion> = {}, caller: Caller = me): Promise<Answer> => {
     return startBatch(all, caller, { run: "r", most: 4, timeout: 60, tasks: tasks.map(({ limit = null, ...task }, n) => ({ id: `t${n + 1}`, limit, task: { ...TASK, ...task } })), ...more });
@@ -42,7 +43,7 @@ async function begun(t: TestContext, options: FarOptions = {}) {
   const wait = (timeout = 60, run = "r"): Promise<Answer> => {
     return waitForBatch(all, me, batches.get(run) ?? assert.fail("there is no batch"), { run, timeout, summary: null });
   };
-  return { ...runner, box, batches, batch, wait };
+  return { ...runner, box, batches, batch, wait, control };
 }
 
 function rowsOf({ status, body }: Answer): Row[] {
@@ -117,6 +118,21 @@ describe("a batch with tasks for nodes", () => {
     await until("all eight have gone out", () => box.asked("/start").length === 8);
     go.resolve(null);
     assert.deepEqual(rowsOf(await all).map(({ status }) => status), Array(8).fill("ok"));
+  });
+
+  test("429 retry waits while paused and sends no extra /start until unpaused", async (t) => {
+    const { box, batch, control } = await begun(t);
+    const full = said(429, { error: "cli concurrency limit" });
+    box.script("/start", full);
+    const run = batch([{ limit: 10 }], { run: "pause-retry" });
+    await until("first /start", () => box.asked("/start").length >= 1);
+    control.setPaused(true);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(box.asked("/start").length, 1);
+    box.script("/start", null);
+    control.setPaused(false);
+    assert.deepEqual(told(await run), [["ok", "box/cli-stub-1", "fine"]]);
+    assert.ok(box.asked("/start").length >= 2);
   });
 
   test("asks again if there is no free place, for as long as a task may stand in line", async (t) => {

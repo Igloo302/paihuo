@@ -31,8 +31,7 @@ export async function start(core: Core, caller: Caller, fields: Fields, usual: n
   const task = () => ({ run: runIn(fields), fields: givenIn(fields, ["text", "report", "folder", "model", "effort"]) });
   const far = await core.startFar(caller, target, task);
   if (far !== null) return far;
-  if (question === null) throw new Error("singleValidated promised a local question");
-  return core.start(caller, question);
+  return core.start(caller, question ?? startQuestion(fields));
 }
 
 /** What must be right before pause or dispatch; another machine checks the task fields itself. */

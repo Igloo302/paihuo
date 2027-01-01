@@ -83,6 +83,8 @@ export class Places<T extends { readonly sid: string }> {
   readonly #say: (line: string) => void;
   /** By sid. One that is leaving is still here, so that nobody opens its session before it has ended. */
   readonly #held = new Map<string, Held<T>>();
+  /** Aborted in close(): wakes pause waits in take(). */
+  readonly #shut = new AbortController();
   #line: readonly Waiting<T>[] = [];
   #offers = 0;
   #isClosed = false;
@@ -110,6 +112,9 @@ export class Places<T extends { readonly sid: string }> {
   /** Null if it has a place, else why not. If there is one, it is taken before this returns. */
   async take(one: T, { group = null, line = null }: Wish = {}): Promise<Answer | null> {
     if (this.#held.has(one.sid)) return refusal(409, `${this.#kind} turn in progress`);
+    if (this.#isClosed) return refusal(503, "paihuo is stopping");
+    const pause = line?.pause;
+    while (pause?.paused && !this.#isClosed) await pause.waitWhilePaused(this.#shut.signal);
     if (this.#isClosed) return refusal(503, "paihuo is stopping");
     const given = this.#give(one, group);
     if (given.full !== null) return line === null ? isFull(given.full) : this.#inLine(one, group, line);
@@ -144,6 +149,7 @@ export class Places<T extends { readonly sid: string }> {
   /** Nobody gets a place any more. Those who have one keep it until they have ended. */
   close(): void {
     this.#isClosed = true;
+    this.#shut.abort();
     const line = this.#line;
     this.#line = [];
     for (const { tell } of line) tell(Promise.resolve(refusal(503, "paihuo is stopping")));
@@ -174,10 +180,24 @@ export class Places<T extends { readonly sid: string }> {
     const abort = new AbortController();
     let endsAt = this.#clock.now() + ms;
     let callOff: (() => void) | undefined;
+    let offPause: (() => void) | undefined;
+    let offUnpause: (() => void) | undefined;
+    let freezing = false;
+    let waiting!: Waiting<T>;
+    const drop = (answer: Answer | null): void => {
+      abort.abort();
+      callOff?.();
+      offPause?.();
+      offUnpause?.();
+      resolve(answer);
+    };
     const onTime = (): void => {
       if (pause?.paused) {
+        if (freezing) return;
+        freezing = true;
         const frozenAt = this.#clock.now();
         void pause.waitWhilePaused(abort.signal).then(() => {
+          freezing = false;
           if (abort.signal.aborted) return;
           endsAt += this.#clock.now() - frozenAt;
           onTime();
@@ -189,13 +209,15 @@ export class Places<T extends { readonly sid: string }> {
         return;
       }
       this.#line = this.#line.filter((other) => other !== waiting);
-      resolve(isFull(this.#limitFor(group)?.name ?? this.#kind));
+      drop(isFull(this.#limitFor(group)?.name ?? this.#kind));
     };
     const freezeIfPaused = (): void => {
-      if (!pause?.paused) return;
+      if (!pause?.paused || freezing) return;
+      freezing = true;
       callOff?.();
       const frozenAt = this.#clock.now();
       void pause.waitWhilePaused(abort.signal).then(() => {
+        freezing = false;
         if (abort.signal.aborted) return;
         endsAt += this.#clock.now() - frozenAt;
         arm();
@@ -207,15 +229,11 @@ export class Places<T extends { readonly sid: string }> {
       onTime();
     };
     const tell = (answer: Promise<Answer | null>): void => {
-      abort.abort();
-      callOff?.();
-      offPause?.();
-      offUnpause?.();
-      resolve(answer);
+      void answer.then(drop);
     };
-    const offPause = pause?.onPause(freezeIfPaused);
-    const offUnpause = pause?.onUnpause(() => this.#serve());
-    const waiting: Waiting<T> = pause === undefined ? { one, group, tell } : { one, group, tell, pause };
+    offPause = pause?.onPause(freezeIfPaused);
+    offUnpause = pause?.onUnpause(() => this.#serve());
+    waiting = pause === undefined ? { one, group, tell } : { one, group, tell, pause };
     this.#line = [...this.#line, waiting];
     joined();
     arm();
