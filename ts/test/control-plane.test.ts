@@ -124,6 +124,26 @@ test("pause gate validates auth/input, updates /health, blocks new starts, and k
   assert.equal(ok.status, 200);
 });
 
+test("invalid /start payloads return 400 while dispatch is paused", async (t) => {
+  const { server, auth } = await setupServer(t);
+
+  const p = await askRaw(server.port, "POST", "/pause", auth, {});
+  assert.equal(p.status, 200);
+
+  for (const body of [{}, { target: "cli:echo" }, { target: "cli:echo", text: "x", model: 123 }, { tasks: [] }]) {
+    const res = await askRaw(server.port, "POST", "/start", auth, body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+
+  const single = await askRaw(server.port, "POST", "/start", auth, { target: "cli:echo", text: "ok" });
+  assert.equal(single.status, 503);
+  assert.equal((JSON.parse(single.text) as { code: string }).code, "dispatch_paused");
+
+  const batch = await askRaw(server.port, "POST", "/start", auth, { tasks: [{ target: "cli:echo", text: "ok" }] });
+  assert.equal(batch.status, 503);
+  assert.equal((JSON.parse(batch.text) as { code: string }).code, "dispatch_paused");
+});
+
 test("GET /events enforces auth/Origin and streams snapshot, pause transitions, state updates, and keepalives", async (t) => {
   const { server, auth } = await setupServer(t);
 

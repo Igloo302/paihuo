@@ -189,6 +189,11 @@ export class Core extends CoreControl {
     return this.#with(caller, (opened) => startTask(this.partsFrom(opened), question, null, caller.hop));
   }
 
+  /** Null when the target is handled on this machine. */
+  nodeRoute(target: string): Promise<Awaited<ReturnType<Core["tools"]["nodes"]["route"]>>> {
+    return this.tools.nodes.route(target);
+  }
+
   /**
    * The same for the target of another machine, which checks all but the run. Null if it is none:
    * then nobody has asked for the `task`.
