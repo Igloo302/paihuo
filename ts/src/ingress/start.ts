@@ -38,16 +38,10 @@ export async function start(core: Core, caller: Caller, fields: Fields, usual: n
 async function singleValidated(core: Core, fields: Fields, paused: boolean): Promise<{ target: string; question: StartQuestion | null }> {
   const target = targetIn(fields);
   if (await core.nodeRoute(target)) {
-    if (paused) nodeTaskFieldsIn(fields);
+    if (paused) startQuestion(fields);
     return { target, question: null };
   }
   return { target, question: startQuestion(fields) };
-}
-
-/** What this machine checks before it tells a node the task is paused. */
-function nodeTaskFieldsIn(fields: Fields): void {
-  wordsIn(fields);
-  runIn(fields);
 }
 
 function targetIn(fields: Fields): string {

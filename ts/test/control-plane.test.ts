@@ -108,6 +108,10 @@ test("node-prefixed /start validates locally while paused", async (t) => {
     (await askRaw(server.port, "POST", "/start", auth, { target: "box/cli:echo", text: "x", run: "" })).status,
     400,
   );
+  assert.equal(
+    (await askRaw(server.port, "POST", "/start", auth, { target: "box/cli:echo", text: "x", model: 123 })).status,
+    400,
+  );
 
   const ok = await askRaw(server.port, "POST", "/start", auth, { target: "box/cli:echo", text: "ok" });
   assert.equal(ok.status, 503);
