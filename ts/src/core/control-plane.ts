@@ -58,6 +58,7 @@ export class ControlPlane {
   #seq = 0;
   #lastReason = "snapshot";
   readonly #unpauseListeners = new Set<() => void>();
+  readonly #pauseListeners = new Set<() => void>();
   readonly #eventListeners = new Set<ControlEventListener>();
 
   constructor(environment: Readonly<Record<string, string | undefined>> = {}) {
@@ -76,9 +77,8 @@ export class ControlPlane {
     this.#paused = paused;
     this.#seq += 1;
     this.#lastReason = "pause";
-    if (!paused) {
-      for (const listener of [...this.#unpauseListeners]) listener();
-    }
+    const listeners = paused ? this.#pauseListeners : this.#unpauseListeners;
+    for (const listener of [...listeners]) listener();
     this.#emit(this.#seq, "pause");
     return { paused: this.#paused };
   }
@@ -93,6 +93,13 @@ export class ControlPlane {
     this.#unpauseListeners.add(listener);
     return () => {
       this.#unpauseListeners.delete(listener);
+    };
+  }
+
+  onPause(listener: () => void): () => void {
+    this.#pauseListeners.add(listener);
+    return () => {
+      this.#pauseListeners.delete(listener);
     };
   }
 

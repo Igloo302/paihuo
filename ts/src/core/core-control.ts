@@ -13,10 +13,12 @@ export abstract class CoreControl {
   readonly #tools: Tools;
   readonly #ending = endForAll();
   #opened: Opened | null = null;
+  readonly #openedWhen: () => Promise<Opened | null>;
 
-  protected constructor(parts: CoreParts) {
+  protected constructor(parts: CoreParts, openedWhen: () => Promise<Opened | null>) {
     this.#parts = parts;
     this.#tools = toolsFor(parts);
+    this.#openedWhen = openedWhen;
   }
 
   protected get tools(): Tools {
@@ -71,5 +73,10 @@ export abstract class CoreControl {
 
   onControlEvent(listener: (seq: number, reason: string) => void): () => void {
     return this.#tools.control.onEvent(listener);
+  }
+
+  /** True after begin() has opened the store (GET /events waits for this). */
+  async awaitOpened(): Promise<boolean> {
+    return (await this.#openedWhen()) !== null;
   }
 }

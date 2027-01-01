@@ -156,7 +156,12 @@ export class Batch {
       await this.#parts.control.waitWhilePaused(stop);
     }
     if (this.#ended !== null) return refusal(503, this.#ended);
-    return startTask(this.#parts, { ...task, run: this.run }, { ms: (limit ?? LINE_SEC) * 1000, joined }, this.#hop);
+    return startTask(
+      this.#parts,
+      { ...task, run: this.run },
+      { ms: (limit ?? LINE_SEC) * 1000, joined, pause: this.#parts.control },
+      this.#hop,
+    );
   }
 
   /** For a task that has no session. That is no reason to refuse the batch. */

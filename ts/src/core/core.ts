@@ -70,7 +70,7 @@ export class Core extends CoreControl {
   }
 
   private constructor(parts: CoreParts) {
-    super(parts);
+    super(parts, () => this.#begun.promise);
     this.#begun.promise.catch(() => undefined); // begin() tells it to its caller.
   }
 

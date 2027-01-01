@@ -11,6 +11,7 @@
 
 import type { Clock } from "../os/clock.ts";
 import { traceOf } from "../os/errors.ts";
+import type { ControlPlane } from "./control-plane.ts";
 import { refusal } from "./answer.ts";
 import type { Answer } from "./answer.ts";
 import { sayOnStderr } from "./store.ts";
@@ -28,6 +29,8 @@ export interface Line {
   readonly ms: number;
   /** Called at once if there is a place, or as soon as it stands in line: what comes later is behind it. */
   readonly joined: () => void;
+  /** While paused its slot-wait budget does not run down (SPEC §2.6). */
+  readonly pause?: ControlPlane;
 }
 
 export interface Wish {
@@ -165,19 +168,54 @@ export class Places<T extends { readonly sid: string }> {
     return held.length < this.#most ? null : { name: this.#kind, held };
   }
 
-  #inLine(one: T, group: Group | null, { ms, joined }: Line): Promise<Answer | null> {
+  #inLine(one: T, group: Group | null, { ms, joined, pause }: Line): Promise<Answer | null> {
     const { promise, resolve } = Promise.withResolvers<Answer | null>();
-    const callOff = this.#clock.after(ms, () => {
+    const abort = new AbortController();
+    let endsAt = this.#clock.now() + ms;
+    let callOff: (() => void) | undefined;
+    const onTime = (): void => {
+      if (pause?.paused) {
+        const frozenAt = this.#clock.now();
+        void pause.waitWhilePaused(abort.signal).then(() => {
+          if (abort.signal.aborted) return;
+          endsAt += this.#clock.now() - frozenAt;
+          onTime();
+        });
+        return;
+      }
+      if (this.#clock.now() < endsAt) {
+        callOff = this.#clock.after(endsAt - this.#clock.now(), onTime);
+        return;
+      }
       this.#line = this.#line.filter((other) => other !== waiting);
       resolve(isFull(this.#limitFor(group)?.name ?? this.#kind));
-    });
+    };
+    const freezeIfPaused = (): void => {
+      if (!pause?.paused) return;
+      callOff?.();
+      const frozenAt = this.#clock.now();
+      void pause.waitWhilePaused(abort.signal).then(() => {
+        if (abort.signal.aborted) return;
+        endsAt += this.#clock.now() - frozenAt;
+        arm();
+      });
+    };
+    const arm = (): void => {
+      callOff?.();
+      if (pause?.paused) return freezeIfPaused();
+      onTime();
+    };
     const tell = (answer: Promise<Answer | null>): void => {
-      callOff();
+      abort.abort();
+      callOff?.();
+      offPause?.();
       resolve(answer);
     };
+    const offPause = pause?.onPause(freezeIfPaused);
     const waiting: Waiting<T> = { one, group, tell };
     this.#line = [...this.#line, waiting];
     joined();
+    arm();
     return promise;
   }
 

@@ -10,6 +10,7 @@ import { writeSpeakers } from "./acp-help.ts";
 import { talker, writeTargets } from "./cli-help.ts";
 import { folder, until } from "./help.ts";
 import { httpVectors, served } from "./http-help.ts";
+import { Box, writeNodes } from "./node-help.ts";
 
 interface SSEFrame {
   readonly event: string;
@@ -76,6 +77,25 @@ async function setupServer(t: TestContext) {
   const auth = { Authorization: `Bearer ${key}` };
   return { server, place, key, auth };
 }
+
+test("node-prefixed /start validates locally while paused", async (t) => {
+  const { server, place, auth } = await setupServer(t);
+  const box = await Box.listening(t);
+  writeNodes(place, { box });
+
+  const p = await askRaw(server.port, "POST", "/pause", auth, {});
+  assert.equal(p.status, 200);
+
+  assert.equal((await askRaw(server.port, "POST", "/start", auth, { target: "box/cli:echo" })).status, 400);
+  assert.equal(
+    (await askRaw(server.port, "POST", "/start", auth, { target: "box/cli:echo", text: "x", run: "" })).status,
+    400,
+  );
+
+  const ok = await askRaw(server.port, "POST", "/start", auth, { target: "box/cli:echo", text: "ok" });
+  assert.equal(ok.status, 503);
+  assert.equal((JSON.parse(ok.text) as { code: string }).code, "dispatch_paused");
+});
 
 test("pause gate validates auth/input, updates /health, blocks new starts, and keeps reads/stops working", async (t) => {
   const { server, auth } = await setupServer(t);
@@ -201,6 +221,95 @@ test("GET /events enforces auth/Origin and streams snapshot, pause transitions, 
   req.destroy();
   await closed;
   assert.equal(frames[0]?.data["reason"], "snapshot");
+});
+
+test("GET /events snapshot reflects loaded sessions after begin", async (t) => {
+  const { server, auth } = await setupServer(t);
+  await askRaw(server.port, "POST", "/start", auth, { target: "cli:sleep", text: "load" });
+
+  const once = await askRaw(server.port, "GET", "/events?once=1", { ...auth, Origin: `http://127.0.0.1:${server.port}` });
+  const frame = parseSSEBlock(once.text);
+  assert.equal(frame?.event, "status");
+  assert.ok(Number(frame?.data["running"]) >= 1);
+});
+
+test("GET /events delivers pause events after listener registration", async (t) => {
+  const { server, auth } = await setupServer(t);
+  const frames: SSEFrame[] = [];
+  let buffer = "";
+  const req = httpRequest({
+    host: "127.0.0.1",
+    port: server.port,
+    method: "GET",
+    path: "/events",
+    headers: { ...auth, Origin: `http://127.0.0.1:${server.port}` },
+  });
+  t.after(() => req.destroy());
+  const gotPause = new Promise<void>((resolve) => {
+    req.on("response", (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        let idx = buffer.indexOf("\n\n");
+        while (idx >= 0) {
+          const parsed = parseSSEBlock(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 2);
+          if (parsed !== null) frames.push(parsed);
+          idx = buffer.indexOf("\n\n");
+        }
+        if (frames.some((f) => f.data["reason"] === "pause" && f.data["paused"] === true)) resolve();
+      });
+    });
+  });
+  req.end();
+  await until("initial snapshot", () => frames.length >= 1, 3000);
+  await askRaw(server.port, "POST", "/pause", auth, {});
+  await gotPause;
+  req.destroy();
+  assert.ok(frames.some((f) => f.data["reason"] === "pause" && f.data["paused"] === true));
+});
+
+test("batch slot-wait budget freezes while dispatch is paused", async (t) => {
+  const { server, auth } = await setupServer(t);
+  const holds = await Promise.all(
+    Array.from({ length: 4 }, async (_, index) => {
+      const res = await askRaw(server.port, "POST", "/start", auth, { target: "cli:sleep", text: `hold-${index}` });
+      return JSON.parse(res.text) as { sid: string };
+    }),
+  );
+
+  const started = JSON.parse(
+    (
+      await askRaw(server.port, "POST", "/start", auth, {
+        wait: false,
+        tasks: [{ id: "t1", target: "cli:echo", text: "queued", timeout: 2 }],
+      })
+    ).text,
+  ) as { run: string };
+
+  await until("batch task is queued for a cli slot", async () => {
+    const res = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
+      sessions: { status: string }[];
+    };
+    return res.sessions[0]?.status === "queued";
+  }, 5000);
+
+  await askRaw(server.port, "POST", "/pause", auth, {});
+  await new Promise((resolve) => setTimeout(resolve, 3500));
+
+  const paused = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=1`, auth)).text) as {
+    sessions: { status: string }[];
+  };
+  assert.equal(paused.sessions[0]?.status, "queued");
+
+  await askRaw(server.port, "POST", "/unpause", auth, {});
+  await askRaw(server.port, "POST", "/stop", auth, { sid: holds[0]?.sid });
+  const done = JSON.parse((await askRaw(server.port, "GET", `/wait?run=${started.run}&timeout=10`, auth)).text) as {
+    timed_out: boolean;
+    sessions: { status: string }[];
+  };
+  assert.equal(done.timed_out, false);
+  assert.deepEqual(done.sessions.map((s) => s.status), ["ok"]);
 });
 
 test("accepted batch holds queued tasks while paused and resumes on unpause", async (t) => {

@@ -42,7 +42,7 @@ export interface Reply {
    */
   readonly later?: Promise<string>;
   /** Optional long-lived response stream (used by GET /events SSE). */
-  readonly stream?: (write: (chunk: string) => boolean, gone: AbortSignal) => Promise<void>;
+  readonly stream?: (write: (chunk: string) => boolean | Promise<boolean>, gone: AbortSignal) => Promise<void>;
 }
 
 export type Handler = (request: Request) => Promise<Reply>;

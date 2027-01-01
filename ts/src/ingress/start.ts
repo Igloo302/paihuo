@@ -25,7 +25,7 @@ export async function start(core: Core, caller: Caller, fields: Fields, usual: n
     if (paused) return DISPATCH_PAUSED;
     return core.startBatch(caller, batch);
   }
-  const { target, question } = await singleValidated(core, fields);
+  const { target, question } = await singleValidated(core, fields, paused);
   if (paused) return DISPATCH_PAUSED;
   // The machine that has the target checks a task: it may know more than this one.
   const task = () => ({ run: runIn(fields), fields: givenIn(fields, ["text", "report", "folder", "model", "effort"]) });
@@ -36,10 +36,19 @@ export async function start(core: Core, caller: Caller, fields: Fields, usual: n
 }
 
 /** What must be right before pause or dispatch; another machine checks the task fields itself. */
-async function singleValidated(core: Core, fields: Fields): Promise<{ target: string; question: StartQuestion | null }> {
+async function singleValidated(core: Core, fields: Fields, paused: boolean): Promise<{ target: string; question: StartQuestion | null }> {
   const target = targetIn(fields);
-  if (await core.nodeRoute(target)) return { target, question: null };
+  if (await core.nodeRoute(target)) {
+    if (paused) nodeTaskFieldsIn(fields);
+    return { target, question: null };
+  }
   return { target, question: startQuestion(fields) };
+}
+
+/** What this machine checks before it tells a node the task is paused. */
+function nodeTaskFieldsIn(fields: Fields): void {
+  wordsIn(fields);
+  runIn(fields);
 }
 
 function targetIn(fields: Fields): string {

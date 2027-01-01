@@ -11,6 +11,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 
+import { once } from "node:events";
+
 import { sleep, systemClock, within } from "../os/clock.ts";
 import { Room } from "../os/output.ts";
 import { VERSION } from "../version.ts";
@@ -178,13 +180,25 @@ export class Exchange implements Request {
     leave(socket, this.#limits);
   }
 
+  /** Writes one SSE chunk; waits for drain on backpressure, not on a slow reader disconnect. */
+  async #writeStreamChunk(chunk: string, gone: AbortSignal): Promise<boolean> {
+    if (gone.aborted || this.#response.destroyed) return false;
+    if (this.#response.write(chunk)) return true;
+    const drained = once(this.#response, "drain").then(() => true).catch(() => false);
+    const left = new Promise<boolean>((resolve) => {
+      if (gone.aborted || this.#response.destroyed) resolve(false);
+      else gone.addEventListener("abort", () => resolve(false), { once: true });
+    });
+    return Promise.race([drained, left]);
+  }
+
   /** Streams chunks until the handler finishes or the client disconnects (used by SSE /events). */
   async #answerStream(reply: Reply, stream: NonNullable<Reply["stream"]>): Promise<void> {
     this.#hasBegun = true;
     this.#response.writeHead(reply.status, headersOf({ status: reply.status, headers: reply.headers, text: null }));
     this.#response.flushHeaders();
     try {
-      await stream((chunk) => !this.gone.aborted && !this.#response.destroyed && this.#response.write(chunk), this.gone);
+      await stream((chunk) => this.#writeStreamChunk(chunk, this.gone), this.gone);
     } finally {
       this.#hasAnswered = true;
       if (!this.#response.destroyed) this.#response.end();
