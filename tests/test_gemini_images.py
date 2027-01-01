@@ -1,6 +1,8 @@
 """experimental/gemini/gemini_web_images.py alone, and its commands."""
 
 import base64
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -85,6 +87,37 @@ class ImageValidationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "limit"):
                 gemini_web_images.decode_data_url(PNG_DATA_URL)
 
+    def test_image_dimensions_and_full_size_candidates(self):
+        import struct
+
+        png = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1280, 720) + b"\x08\x02\x00\x00\x00"
+        self.assertEqual(gemini_web_images._image_dimensions(png, ".png"), (1280, 720))
+        jpg = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xc0\x00\x11\x08" + struct.pack(">HH", 2048, 1536) + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+        self.assertEqual(gemini_web_images._image_dimensions(jpg, ".jpg"), (1536, 2048))
+        webp = b"RIFF" + struct.pack("<I", 22) + b"WEBPVP8X" + struct.pack("<I", 10) + b"\x00\x00\x00\x00" + (1023).to_bytes(3, "little") + (767).to_bytes(3, "little")
+        self.assertEqual(gemini_web_images._image_dimensions(webp, ".webp"), (1024, 768))
+
+        self.assertEqual(
+            gemini_web_images._full_size_candidates("https://lh3.googleusercontent.com/gg-dl/xyz"),
+            [
+                "https://lh3.googleusercontent.com/gg-dl/xyz=s0",
+                "https://lh3.googleusercontent.com/gg-dl/xyz=s2048",
+                "https://lh3.googleusercontent.com/gg-dl/xyz",
+            ],
+        )
+        self.assertEqual(
+            gemini_web_images._full_size_candidates("https://lh3.googleusercontent.com/gg-dl/abc=w512"),
+            [
+                "https://lh3.googleusercontent.com/gg-dl/abc=s0",
+                "https://lh3.googleusercontent.com/gg-dl/abc=s2048",
+                "https://lh3.googleusercontent.com/gg-dl/abc=w512",
+            ],
+        )
+        self.assertEqual(
+            gemini_web_images._full_size_candidates("https://example.com/a.png"),
+            ["https://example.com/a.png"],
+        )
+
 
 class ImageDownloadStubTest(unittest.TestCase):
     def setUp(self):
@@ -102,7 +135,14 @@ class ImageDownloadStubTest(unittest.TestCase):
         gemini_web.POLL_SEC = 0.05
         gemini_web.HISTORY_SETTLE_SEC = 0.1
         gemini_web.DEVTOOLS_ACTIVE_PORT_PATHS = ()
+        self.old_retry_delay = gemini_web_images.IMAGE_RETRY_DELAY_SEC
+        gemini_web_images.IMAGE_RETRY_DELAY_SEC = 0.0
         self.addCleanup(self._restore)
+        # The stub needs no moment to get ready, and has no button that comes later.
+        moments = dict.fromkeys(("READY_SETTLE_SEC", "PASTE_SETTLE_SEC", "IMG_DL_BTN_GRACE_SEC"), 0)
+        patch = mock.patch.multiple(gemini_web, **moments)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def _restore(self):
         gemini_web.CDP_PORT = self.old_port
@@ -110,6 +150,7 @@ class ImageDownloadStubTest(unittest.TestCase):
         gemini_web.POLL_SEC = self.old_poll
         gemini_web.HISTORY_SETTLE_SEC = self.old_history
         gemini_web.DEVTOOLS_ACTIVE_PORT_PATHS = self.old_paths
+        gemini_web_images.IMAGE_RETRY_DELAY_SEC = self.old_retry_delay
 
     def _open_gemini(self, url=GEMINI_START + "/chat-1"):
         tab = self.stub.open_tab(url)
@@ -257,6 +298,40 @@ class ImageDownloadStubTest(unittest.TestCase):
         by_url = {d["url"]: d for d in dl["downloaded"]}
         self.assertEqual(by_url[sized_ok]["bytes"], len(PNG_BYTES))
         self.assertEqual(by_url[sized_403]["bytes"], len(JPEG_BYTES))
+
+    def test_ui_download_fallback_prefers_higher_resolution(self):
+        import struct
+
+        _tab, cdp, _tid = self._open_gemini()
+        blob_url = "blob:https://gemini.google.com/preview-1"
+        small_png = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">II", 512, 512)
+            + b"\x08\x06\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        hd_jpg = (
+            b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            b"\xff\xc0\x00\x11\x08"
+            + struct.pack(">HH", 2048, 2048)
+            + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xff\xd9"
+        )
+        self.stub.eval_images[blob_url] = {
+            "ok": True,
+            "method": "fetch",
+            "dataUrl": "data:image/png;base64," + base64.b64encode(small_png).decode("ascii"),
+        }
+        self.stub.ui_download_bytes = hd_jpg
+
+        dl = gemini_web_images.download_images(
+            cdp, [blob_url], out_dir=self.dir, full_size=True, port=self.stub.port
+        )
+        self.assertEqual(len(dl["files"]), 1)
+        entry = dl["downloaded"][0]
+        self.assertEqual(entry["method"], "ui_download")
+        self.assertEqual((entry["width"], entry["height"]), (2048, 2048))
+        self.assertTrue(entry["path"].endswith(".jpg"))
 
     def test_partial_failure_and_stop_event(self):
         _tab, cdp, _tid = self._open_gemini()
@@ -430,25 +505,12 @@ class ImageDownloadStubTest(unittest.TestCase):
         run_img = "https://lh3.googleusercontent.com/run-img"
         self.stub.images = [run_img]
         self.stub.resources[run_img] = PNG_BYTES
-        p_run = subprocess.run(
-            [
-                sys.executable,
-                SCRIPT_PATH,
-                "run",
-                "--out-dir",
-                out_dir,
-                "--settle",
-                "0.1",
-                "--port",
-                str(self.stub.port),
-                "draw a cat",
-            ],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        run_data = json.loads(p_run.stdout)
+        # In this process the pauses for a real page are short.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            words = ["run", "--out-dir", out_dir, "--settle", "0.1", "--port", str(self.stub.port), "draw a cat"]
+            self.assertEqual(gemini_web_images.main(words), 0)
+        run_data = json.loads(out.getvalue())
         self.assertEqual(run_data["status"], "done")
         self.assertEqual(len(run_data["files"]), 1)
         self.assertIn(run_data["files"][0], run_data["text"])

@@ -13,8 +13,9 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# More would not help: then the tests with a time limit begin to fail.
-JOBS = int(os.environ.get("TEST_JOBS") or min(5, os.cpu_count() or 1))
+# They use a processor for a fifth of their time, so there may be more of them than
+# processors. With many more, the tests with a time limit begin to fail.
+JOBS = int(os.environ.get("TEST_JOBS") or min(6, 2 * (os.cpu_count() or 1)))
 LIMIT = float(os.environ.get("TEST_LIMIT") or 300)  # Seconds for one class.
 KINDS = ("failures", "errors", "skipped", "expectedFailures")
 
@@ -75,19 +76,22 @@ def run_class(ids, failfast):
 
 class Suite(unittest.TestSuite):
     def run(self, result, debug=False):
-        classes, here = {}, unittest.TestSuite()
+        classes, long, here = {}, set(), unittest.TestSuite()
         for test in flat(self):
             kind = type(test)
             made = hasattr(sys.modules[kind.__module__], "load_tests")
             if kind.__module__.startswith("tests.") and not made:
                 name = "%s.%s" % (kind.__module__, kind.__qualname__)
                 classes.setdefault(name, []).append(test.id())
+                if getattr(kind, "LONG", False):
+                    long.add(name)
             else:
                 # It stands for a file that could not be read, or only its file
                 # knows how to make it.
                 here.addTest(test)
         here.run(result, debug)
-        order = sorted(classes, key=lambda name: -len(classes[name]))
+        # At the end, a long one would run alone while processors have nothing to do.
+        order = sorted(classes, key=lambda name: (name not in long, -len(classes[name])))
         failfast = getattr(result, "failfast", False)
         pool = concurrent.futures.ThreadPoolExecutor(JOBS)
         try:

@@ -5,13 +5,14 @@ import os
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
 from tests import test_restart  # Not its class: that would run here too.
-from tests.harness import ROOT, A2aCase, PluginCase, ServerCase, is_running
+from tests.harness import LEAN, ROOT, A2aCase, PluginCase, ServerCase, is_running
 
 STUB = os.path.join(ROOT, "tests", "stub_acp_memory.py")
 STAYS = "the conversation stays: send continues it"
@@ -48,7 +49,7 @@ class Memory(object):
 
     def configure(self, leave_out=(), **fields):
         rows = [
-            dict(name=name, cmd=sys.executable, args=[STUB, self.memory, ways], permission="work")
+            dict(name=name, cmd=sys.executable, args=[LEAN, STUB, self.memory, ways], permission="work")
             for name, ways in WAYS.items()
             if name not in leave_out
         ]
@@ -315,6 +316,7 @@ class ReplayTest(SessionCase):
 
     def test_a_replay_that_goes_on_after_the_answer(self):
         """Some agents answer first and send the old conversation after that."""
+        self.mod.ACP_REPLAY_QUIET_SEC = 2  # A slow machine makes long pauses between two of them.
         self.next_time(trail=20)
         for name in ("loads", "both"):
             with self.subTest(name):
@@ -459,9 +461,12 @@ class RefusalTest(SessionCase):
         self.assertEqual(self.turn(sid, "ask"), "allow_once")
 
     def test_the_folder_is_checked_again(self):
-        home = os.path.join(self.dir, "workspace", "app")
+        # Not in the workspace, which is allowed whatever is set.
+        root = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-test-root-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        home = os.path.join(root, "app")
         os.makedirs(home)
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         sid = self.ended(folder=home)
         self.assertEqual(self.turn(sid, "two"), "2 turns")
         self.assertEqual(self.calls()[-2][1]["cwd"], home)
@@ -471,7 +476,7 @@ class RefusalTest(SessionCase):
         status, payload = self.send(sid)
         self.assertEqual(status, 403)
         self.assertIn("folder is not allowed", payload["error"])
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         shutil.rmtree(home)
         self.refused(sid, 400, "folder must be an existing directory")
         self.assertEqual(self.calls(), calls)
@@ -890,11 +895,25 @@ class PluginTest(Memory, PluginCase):
         self.assertEqual(self.send(sid)[0], 200)
         self.wait(sid)
         self.assertEqual(self.result(sid)["result"], "2 turns")
-        meta = {"paihuo": {"target": "plain", "model": "big", "effort": "high"}}
+        meta = {"target": "plain", "permission": "work", "model": "big", "effort": "high"}
+        meta = {"paihuo": meta}
         by_name = dict(self.calls())
         self.assertEqual(by_name["session/new"]["_meta"], meta)
         self.assertEqual(by_name["session/resume"]["_meta"], meta)
         self.assertEqual(self.mod.registry_session(sid)["plugin"], "echo 2")
+
+    def test_it_is_told_the_permission_that_counts_now(self):
+        self.add()
+        sid = self.first()
+        self.add(enabled={"permission": "readonly"})
+        self.assertEqual(self.send(sid)[0], 200)
+        self.wait(sid)
+        told = [
+            (name, params["_meta"]["paihuo"]["permission"])
+            for name, params in self.calls()
+            if name in ("session/new", "session/resume")
+        ]
+        self.assertEqual(told, [("session/new", "work"), ("session/resume", "readonly")])
 
     def test_what_the_user_or_the_author_has_changed_counts(self):
         self.add()
@@ -974,7 +993,7 @@ class AcpRestartTest(Memory, unittest.TestCase):
             log = os.path.join(self.dir, "logs", each + ".md")
             self.until(lambda: os.path.exists(log) and os.path.getsize(log))
         self.end(proc, signal.SIGKILL)
-        self.boot()
+        self.boot(ACP_LEAVE_SEC=4)
         self.assertEqual(self.outcome(sid), "FAIL paihuo restarted")
         began = time.monotonic()
         sent = self.in_background(send, sid)
@@ -985,7 +1004,7 @@ class AcpRestartTest(Memory, unittest.TestCase):
         self.assertEqual(sent(), (409, {"error": RUNS_ON}))
         # Nobody may think that it has been stopped.
         self.assertEqual(stopped(), (409, {"error": RUNS_ON}))
-        self.assertLess(time.monotonic() - began, 13)
+        self.assertLess(time.monotonic() - began, 7)
         # One that cannot go on anyway answers as it always did.
         self.assertEqual(send(forgetful), GONE)
         for path in ("/stop", "/archive"):

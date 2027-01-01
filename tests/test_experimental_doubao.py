@@ -1,6 +1,8 @@
 """experimental/doubao: the plugin through a real paihuo, and its page module."""
 
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -13,6 +15,33 @@ from tests.stub_cdp import FakeSocket, StubDevTools
 
 WORK = "/Applications/DoubaoWork.app/Contents/MacOS/DoubaoWork"
 SPENT = "本月额度已用完，下个月恢复为你服务。\n升级正式订阅"
+FAULT = "FAIL acp error -32000: "
+SWITCHED = FAULT + "Doubao Work switched from the cloud to this computer"
+NOWHERE = ", and its page does not say where the task runs"
+ALLOW = 'To let it use this computer, set "permission": "work" for doubao in plugins.json'
+
+
+def block(kind, text="", name=None, inside=None):
+    """A part of a message, as the page module reads it."""
+    return {"id": name, "parent": inside, "type": kind, "text": text}
+
+
+def says(text, **more):
+    return block(10000, text, **more)
+
+
+# What it does before it answers: tools, and in between it says what comes next.
+STEPS = [
+    block(10040, name="thought"),
+    says("They want a list.", inside="thought"),
+    says("I look it up.\nRESULT: not yet"),
+    block(10008, name="code"),
+    says("print(1)\nRESULT: printed", inside="code"),
+    says("Now I write it down."),
+    block(10019),
+    says("One more look."),
+    block(10086, name="mcp"),
+]
 
 
 class DoubaoCase(ExperimentalCase):
@@ -43,14 +72,6 @@ class TurnTest(DoubaoCase):
 
     def test_safety_guards_stop_and_fail(self):
         for settings, words, stops, sends in (
-            ({"doubao_acts": ["运行代码"], "answer_sec": None}, "运行代码", 1, 1),
-            ({"doubao_runtime": "local", "answer_sec": None}, "local", 1, 1),
-            (
-                {"doubao_mode": "本地电脑", "doubao_runtime": "", "answer_sec": 0.1},
-                "本地电脑",
-                0,
-                1,
-            ),
             ({"doubao_cloud_ok": False}, "cloud mode switch failed", 0, 0),
             ({"doubao_signed_in": False}, "not signed in", 0, 0),
             ({"doubao_quota_spent": SPENT}, "quota exhausted", 0, 1),
@@ -60,6 +81,154 @@ class TurnTest(DoubaoCase):
                 self.assertIn(words, self.fails(stub))
                 happened = [len(stub.happened(kind)) for kind in ("STOP", "SEND")]
                 self.assertEqual(happened, [stops, sends])
+
+    def test_tools_in_the_cloud_do_not_end_the_turn(self):
+        """The answer is what comes after the last one, whatever the permission is."""
+        for permission in ("readonly", "work"):
+            self.enable("doubao", permission=permission)
+            stub = self.new_stub(doubao_work=STEPS, answer_sec=0.5)
+            ended = self.ends(self.start(self.target))
+            self.assertEqual(ended, ("done", "ok 1", "answer 1\nRESULT: ok 1"))
+            self.assertEqual(stub.happened("STOP"), [])
+
+    def test_tools_that_take_long_are_no_silence(self):
+        self.mod.ACP_TURN_SILENCE_SEC = 1
+        self.new_stub(doubao_work=STEPS, answer_sec=3)
+        self.assertEqual(self.ends(self.start(self.target))[:2], ("done", "ok 1"))
+
+    def test_a_turn_that_ends_with_a_tool_has_no_answer(self):
+        """What it has said before that is not taken for one."""
+        result = self.fails(self.new_stub(doubao_work=STEPS, reply=""))
+        self.assertIn("ended with a tool (调用 MCP) and wrote no answer after it", result)
+        self.assertIn("What it has written is in the window of Doubao Work", result)
+
+    def test_a_turn_that_the_app_itself_calls_failed(self):
+        """What it has written until then does not count, not even a RESULT: line."""
+        broken = '{"code": 5, "message": "sandbox crashed"}'
+        for work, end, words in (
+            (STEPS, dict(status="failed", reason="error", error=broken), "failed, error, " + broken),
+            (STEPS, dict(status="user_break", reason="user_break"), "user_break"),
+            (STEPS, dict(reason="", error=broken), broken),
+            ([], dict(reason="error"), "error"),
+        ):
+            result = self.fails(self.new_stub(doubao_work=work, doubao_end=end))
+            self.assertIn("did not finish the task (%s)" % words, result)
+            self.assertIn("What it has written is in the window of Doubao Work", result)
+        result = self.fails(self.new_stub(reply="", doubao_end={"error": broken}))
+        self.assertIn("did not finish the task (succeed, %s)" % broken, result)
+
+    def test_an_error_that_the_app_got_over(self):
+        end = {"reason": "SUCCEED", "error": '{"code": 5}'}
+        self.new_stub(doubao_work=STEPS, doubao_end=end)
+        self.assertEqual(self.ends(self.start(self.target))[:2], ("done", "ok 1"))
+
+    def switch(self, **settings):
+        """A task whose tools run in the cloud at first, and then on this computer."""
+        stub = self.new_stub(doubao_work=STEPS, answer_sec=None)
+        sid = self.start(self.target)
+        self.until(lambda: stub.pages["doubao"].polls > len(STEPS), 15)
+        for name, value in settings.items():
+            setattr(stub, name, value)
+        return stub, sid
+
+    def test_a_switch_to_this_computer_stops_the_task(self):
+        self.enable("doubao", permission="readonly")
+        self.copy(LOCAL_SETTLE_SEC=0.2)
+        for settings, reason in (
+            ({"doubao_runtime": "local"}, SWITCHED),
+            (
+                {"doubao_runtime": "local", "doubao_mode": "本地电脑"},
+                SWITCHED + " (本地电脑)",
+            ),
+            # Only what is chosen for the next task, so that is all it can say.
+            (
+                {"doubao_runtime": "", "doubao_mode": "本地运行"},
+                FAULT + "Doubao Work is set to 本地运行" + NOWHERE,
+            ),
+            (
+                {"doubao_runtime": "", "doubao_mode": ""},
+                FAULT + "Doubao Work uses a tool (调用 MCP)" + NOWHERE,
+            ),
+        ):
+            stub, sid = self.switch(**settings)
+            reason += "; task stopped. " + ALLOW
+            self.assertEqual(self.ends(sid), ("failed", reason, ""))
+            self.assertEqual(len(stub.happened("STOP")), 1)
+
+    def test_a_tool_for_local_files_needs_a_sign_of_the_cloud_at_once(self):
+        self.enable("doubao", permission="readonly")
+        self.copy(LOCAL_SETTLE_SEC=600)
+        for kind, tool in ((10028, "打开本地文件夹"), (10063, "读写本地文件")):
+            work = [block(kind), block(10008)]
+            for mode in ("", "云端运行"):
+                stub = self.new_stub(
+                    doubao_work=work, doubao_runtime="", doubao_mode=mode, answer_sec=None
+                )
+                reason = FAULT + "Doubao Work uses a tool (%s)" % tool + NOWHERE
+                self.assertEqual(self.fails(stub), reason + "; task stopped. " + ALLOW)
+                self.assertEqual(len(stub.happened("STOP")), 1)
+            stub = self.new_stub(doubao_work=work)
+            self.assertEqual(self.ends(self.start(self.target))[:2], ("done", "ok 1"))
+
+    def test_an_answer_that_may_be_from_this_computer_is_not_taken(self):
+        self.enable("doubao", permission="readonly")
+        self.copy(LOCAL_SETTLE_SEC=600)
+        for settings, reason in (
+            ({"doubao_mode": "本地电脑"}, "is set to 本地电脑"),
+            ({"doubao_mode": "", "doubao_work": STEPS}, "uses a tool (调用 MCP)"),
+        ):
+            stub = self.new_stub(doubao_runtime="", answer_sec=0.1, **settings)
+            ended = "; it has finished, and its answer is not used. "
+            whole = FAULT + "Doubao Work " + reason + NOWHERE + ended + ALLOW
+            self.assertEqual(self.fails(stub), whole)
+
+    def test_an_answer_without_a_tool_can_come_from_anywhere(self):
+        self.enable("doubao", permission="readonly")
+        self.new_stub(doubao_mode="", doubao_runtime="", answer_sec=0.1)
+        self.assertEqual(self.ends(self.start(self.target))[:2], ("done", "ok 1"))
+
+    def test_it_does_not_say_stopped_if_nothing_could_be_stopped(self):
+        self.enable("doubao", permission="readonly")
+        stub, sid = self.switch(doubao_runtime="local", stops=False)
+        may = "; it may still be running: look at the window of Doubao Work. "
+        self.assertEqual(self.ends(sid), ("failed", SWITCHED + may + ALLOW, ""))
+        self.assertEqual(stub.happened("STOP"), [])
+
+    def test_run_by_hand_does_not_ask_for_a_permission_that_it_never_reads(self):
+        self.enable("doubao", permission="work")
+        self.new_stub(doubao_runtime="local", answer_sec=None)
+        done = subprocess.run(
+            [sys.executable, self.page_path, "run", "hello"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+        said = done.stderr.decode("utf-8")
+        self.assertEqual((done.returncode, done.stdout), (1, b""), said)
+        self.assertIn("switched from the cloud to this computer; task stopped", said)
+        self.assertNotIn("plugins.json", said)
+
+    def test_with_work_it_may_go_on_on_this_computer(self):
+        self.enable("doubao", permission="work")
+        self.copy(LOCAL_SETTLE_SEC=0.2)
+        for settings in (
+            {"doubao_runtime": "local", "doubao_mode": "本地电脑"},
+            {"doubao_runtime": "", "doubao_mode": "本地电脑"},
+            {"doubao_runtime": "", "doubao_mode": ""},
+        ):
+            stub, sid = self.switch(**settings)
+            seen = stub.pages["doubao"].polls
+            time.sleep(0.5)  # Longer than it takes to be sure of a switch.
+            self.until(lambda: stub.pages["doubao"].polls > seen + 3, 15)
+            stub.answer_sec = 0
+            self.assertEqual(self.ends(sid)[:2], ("done", "ok 1"))
+            self.assertEqual(stub.happened("STOP"), [])
+
+    def test_with_work_it_still_begins_in_the_cloud(self):
+        self.enable("doubao", permission="work")
+        stub = self.new_stub(doubao_cloud_ok=False)
+        self.assertIn("cloud mode switch failed", self.fails(stub))
+        self.assertEqual(stub.happened("SEND"), [])
 
     def test_an_empty_answer_is_a_fault(self):
         reason = "FAIL acp error -32000: the answer is empty"
@@ -189,6 +358,40 @@ class PageModuleTest(unittest.TestCase):
                 db.launch(timeout=0, profile_dir=profile)
             db._start_app.assert_called_once_with(db.CDP_PORT, profile)
 
+    def test_a_task_is_stopped_if_the_control_was_there_and_is_gone(self):
+        db = self.page
+        for look, stopped in (
+            (mock.Mock(side_effect=[False, True, True, False, False]), True),
+            (lambda *_args: False, False),
+            (lambda *_args: True, False),  # The app does not listen.
+            (mock.Mock(side_effect=db.DoubaoError("gone")), False),
+        ):
+            short = dict(STOP_TRY_SEC=0.3, STOP_AGAIN_SEC=0.001)
+            with mock.patch.multiple(db, _stop_once=look, **short):
+                self.assertIs(db._stop_task(1, self.dir), stopped)
+
+    def test_poll_errors_after_stop_do_not_report_stopped(self):
+        db = self.page
+        short = dict(STOP_TRY_SEC=0.1, STOP_AGAIN_SEC=0.001)
+        for prefix in ([True], [True, False]):
+            calls = []
+
+            def flaky(*_args, _prefix=prefix, _calls=calls):
+                idx = len(_calls)
+                _calls.append(idx)
+                if idx < len(_prefix):
+                    return _prefix[idx]
+                raise db.DoubaoError("connection lost")
+
+            with self.subTest(prefix=prefix), mock.patch.multiple(db, _stop_once=flaky, **short):
+                self.assertIs(db._stop_task(1, self.dir), False)
+                self.assertGreater(len(calls), len(prefix))
+
+        # A transient error resets the quiet count, and later clean polls still confirm stop.
+        recovered = mock.Mock(side_effect=[True, db.DoubaoError("blip"), False, False])
+        with mock.patch.multiple(db, _stop_once=recovered, **short):
+            self.assertIs(db._stop_task(1, self.dir), True)
+
     def test_the_other_doubao_app_does_not_matter(self):
         """Doubao and Doubao Work are two apps, and only one of them is started."""
         db = self.page
@@ -204,6 +407,34 @@ class PageModuleTest(unittest.TestCase):
                 db.subprocess, "run", lambda *_a, **_kw: listed
             ):
                 self.assertEqual(db._running_copies(), copies, app)
+
+    def test_the_answer_is_the_text_after_the_last_tool(self):
+        tool, inner = block(10016, name="t"), block(10008, name="i", inside="t")
+        thought = block(10040, name="think")
+        for blocks, answer in (
+            ([], ("", "")),
+            ([says("a"), says("b")], ("ab", "")),
+            ([thought, says("hm", inside="think"), says("a")], ("a", "")),
+            ([says("a"), tool, says("b"), says("c")], ("bc", "调用工具")),
+            ([says("a"), tool], ("", "调用工具")),
+            # A tool or a text inside a tool is a part of that, also if it comes late.
+            ([tool, says("a"), inner, says("x", inside="i")], ("a", "运行代码")),
+            # A thought with a tool in it.
+            (
+                [says("a"), thought, block(10086, inside="think"), says("b")],
+                ("b", "调用 MCP"),
+            ),
+            # All of it inside something else that this module does not know.
+            (
+                [block(7, name="s"), says("a", inside="s"), block(10016, inside="s")]
+                + [says("b", inside="s")],
+                ("b", "调用工具"),
+            ),
+            # Blocks that name each other, or one that is not there, end nothing.
+            ([block(7, name="x", inside="y"), block(7, name="y", inside="x")], ("", "")),
+            ([says("a", inside="gone")], ("a", "")),
+        ):
+            self.assertEqual(self.page.read_blocks(blocks), answer, blocks)
 
     def test_helpers_and_ws_safety(self):
         db = self.page

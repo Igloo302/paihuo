@@ -9,6 +9,7 @@ import io
 import json
 import os
 import plistlib
+import re
 import shutil
 import socket
 import subprocess
@@ -406,7 +407,7 @@ class UnitHelpersTest(unittest.TestCase):
 
         server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
         port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -806,7 +807,7 @@ class InstallerEndToEndTest(unittest.TestCase):
         handler = functools.partial(QuietHandler, directory=serve_dir)
         httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
         http_port = httpd.server_address[1]
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
@@ -1166,7 +1167,7 @@ class AgentUxTest(unittest.TestCase):
              mock.patch("paihuo_cli.subprocess.run", side_effect=fake_launchctl_fail), \
              mock.patch("paihuo_cli.start_background", return_value=None) as bg_mock, \
              mock.patch("paihuo_cli.wait_until_healthy", return_value=({"targets": {}}, {"stdout": '{"targets":[{"id":"acp:mock"}]}'})):
-            mode, note, _health, target_ids = paihuo_cli._start_and_verify(
+            mode, note, _service_note, _health, target_ids = paihuo_cli._start_and_verify(
                 install_dir, 9201, "com.igloo.fallback", sys.executable, None, no_service=False
             )
         self.assertEqual(mode, "background")
@@ -1188,7 +1189,7 @@ class AgentUxTest(unittest.TestCase):
              mock.patch("paihuo_cli.subprocess.run", side_effect=fake_systemctl_fail), \
              mock.patch("paihuo_cli.start_background", return_value=None) as bg_mock2, \
              mock.patch("paihuo_cli.wait_until_healthy", return_value=({"targets": {}}, {"stdout": '{"targets":[{"id":"acp:mock"}]}'})):
-            mode2, note2, _health2, _ids2 = paihuo_cli._start_and_verify(
+            mode2, note2, _service_note2, _health2, _ids2 = paihuo_cli._start_and_verify(
                 install_dir, 9202, "paihuo-fallback", sys.executable, None, no_service=False
             )
         self.assertEqual(mode2, "background")
@@ -1497,6 +1498,13 @@ class AgentUxTest(unittest.TestCase):
         raw_sock.listen(16)
         raw_port = raw_sock.getsockname()[1]
         self.addCleanup(raw_sock.close)
+        # Nobody will ever answer there, so a shorter wait for an answer finds the same.
+        with open(os.path.join(dir_a, "paihuo_cli.py"), encoding="utf-8") as fh:
+            shipped = fh.read()
+        hasty, count = re.subn(r"(?m)^HEALTH_REPLY_SEC = .*$", "HEALTH_REPLY_SEC = 2.0", shipped)
+        self.assertEqual(count, 1)
+        with open(os.path.join(dir_a, "paihuo_cli.py"), "w", encoding="utf-8") as fh:
+            fh.write(hasty)
         rst_conflict = subprocess.run(
             [wrapper, "restart", "--dir", dir_a, "--port", str(raw_port), "--no-service", "--json"],
             env=env,
@@ -1517,6 +1525,8 @@ class AgentUxTest(unittest.TestCase):
         st_conflict_data = self._parse_single_json(st_conflict.stdout, "status port_in_use")
         self.assertEqual(st_conflict_data["code"], "port_in_use")
         self.assertIn("suggested_port", st_conflict_data)
+        with open(os.path.join(dir_a, "paihuo_cli.py"), "w", encoding="utf-8") as fh:
+            fh.write(shipped)
         still_up = subprocess.run(
             [wrapper, "status", "--dir", dir_a, "--json"],
             env=env,
@@ -1550,7 +1560,7 @@ class AgentUxTest(unittest.TestCase):
         handler = functools.partial(QuietHandler, directory=serve_dir)
         httpd = http.server.HTTPServer(("127.0.0.1", 0), handler)
         http_port = httpd.server_address[1]
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)

@@ -8,12 +8,11 @@ It keeps every conversation in STATE_DIR/<id>.json and writes JSON lines. Withou
 prompt picks the behaviour.
 """
 
-import json
 import os
-import signal
-import subprocess
 import sys
 import time
+
+import stub_json as json
 
 
 def say(**fields):
@@ -44,8 +43,12 @@ def main():
         if not os.path.exists(path):
             sys.exit("No conversation found with session ID: " + resume)
         with open(path) as fh:
-            known = json.load(fh)
+            known = json.loads(fh.read())
     word, _space, rest = prompt.partition(" ")
+    if word in ("sleep", "leave"):
+        import signal  # Few need these two, and they take as long as all else at the start.
+        import subprocess
+
     own = resume or new or "thread-%d" % os.getpid()
     if word == "move":
         own = "moved-%d" % os.getpid()
@@ -53,7 +56,7 @@ def main():
     def remember(text):
         known.append(text)
         with open(os.path.join(state, own + ".json"), "w") as fh:
-            json.dump(known, fh)
+            fh.write(json.dumps(known))
 
     remember(prompt)
     if word == "mute":  # It ends before it has said its id.

@@ -28,6 +28,10 @@ SHORT = {
         "POLL_SEC": 0.05,
         "SETTLE_SEC": 0.2,
         "HISTORY_SETTLE_SEC": 0.5,
+        "READY_SETTLE_SEC": 0,
+        "PASTE_SETTLE_SEC": 0,
+        "IMG_DL_BTN_GRACE_SEC": 0,
+        "RETRY_DELAY_SEC": 0,
         "DEVTOOLS_ACTIVE_PORT_PATHS": (),  # Not of the real Chrome.
     },
     "doubao": {"POLL_SEC": 0.05},
@@ -182,6 +186,15 @@ class PageTests(object):
             self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
             self.assertEqual(len(stub.happened("STOP")), 1, settings)
             self.assertEqual(self.mod.ACP_LIVE, {})
+
+    def test_a_conclusion_that_is_cut_off_by_a_stop_does_not_count(self):
+        stub = self.new_stub(answer_sec=None, half="so far\nRESULT: the file is")
+        sid = self.start(self.target)
+        self.until(lambda: sum(page.halves for page in stub.pages.values()) > 1, 15)
+        self.assertEqual(self.post("/stop", sid)[0], 200)
+        activity, result, text = self.ends(sid)
+        self.assertEqual((activity, result), ("done", "FAIL stopped"))
+        self.assertIn("so far\nRESULT: the file is", text)
 
     def test_a_page_that_hangs_holds_up_neither_stop_nor_the_shutdown(self):
         for shutdown in (False, True):

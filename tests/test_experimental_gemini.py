@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -16,7 +17,7 @@ from unittest import mock
 
 from tests.experimental import ExperimentalCase, PageTests, load_page
 from tests.harness import free_port, http_json
-from tests.stub_cdp import GEMINI_START, FakeSocket, StubDevTools
+from tests.stub_cdp import GEMINI_START, FakeSocket, PageError, StubDevTools
 
 OF_THE_USER = GEMINI_START + "/of-the-user"
 PICTURE = b"\x89PNG\r\n\x1a\n" + b"\0" * 32  # More is not looked at.
@@ -52,10 +53,59 @@ class SharedTest(PageTests, GeminiCase):
 
 class TurnTest(GeminiCase):
     def test_what_the_target_does_not_use(self):
-        body = {"model": "pro", "folder": self.dir, "effort": "high"}
-        status, payload = self.try_start(self.target, **body)
-        self.assertEqual((status, payload["ignored"]), (200, ["folder", "model", "effort"]))
+        status, payload = self.try_start(self.target, folder=self.dir)
+        self.assertEqual((status, payload["ignored"]), (200, ["folder"]))
         self.assertEqual(self.ends(payload["sid"])[0], self.done)
+
+    def test_a_picture_is_asked_for_without_the_result_line(self):
+        """Gemini would take the line for a part of the picture."""
+        suffix = load_page("gemini").REPORT_SUFFIX
+        self.assertEqual(suffix, self.mod.REPORT_SUFFIX)
+        for text, kept in (("请画一只猫的图片", False), ("What is 12 times 12?", True)):
+            sid = self.start(self.target, text=text, report=True)
+            self.assertEqual(self.ends(sid)[0], self.done)
+            sent = self.stub.happened("SEND")[-1][1]
+            self.assertEqual(sent, text + ("\n\n" + suffix) * kept)
+            self.post("/archive", sid)
+
+    def test_an_error_of_the_page_is_tried_once_more(self):
+        """In a new conversation from the start, else in the same one."""
+        error, answers = "Something went wrong. Please try again later.", []
+        stub = self.new_stub()
+        stub.next_answer = lambda: answers.pop(0)
+        answers += [error, "RESULT: ok"]
+        sid = self.start(self.target)
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok"))
+        self.assertEqual([kind for kind, _text in stub.happened("OPEN", "CLOSE")], ["OPEN", "CLOSE", "OPEN"])
+        answers += [error, "RESULT: ok again"]
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok again"))
+        self.assertEqual(len(set(self.tabs()[1:])), 1)
+        answers += [error, error]
+        self.send(sid)
+        activity, result, _text = self.ends(sid)
+        self.assertEqual(activity, "failed")
+        self.assertIn("Gemini shows an error instead of an answer: Something", result)
+        self.assertEqual(len(self.tabs()), 6)
+        answers += ["RESULT: FAIL the app says: something went wrong"]
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[0], self.done)
+        self.assertEqual(len(self.tabs()), 7)
+
+    def test_a_refusal_is_the_answer(self):
+        """So is a limit of the account. It is not sent again."""
+        for words in (
+            "身为一个语言模型，我没办法提供这方面的帮助。",
+            "I'm a language model and can't help with that.",
+            "抱歉，我无法完成你的请求。",
+            "You have reached your limit. Please try again later.",
+        ):
+            stub = self.new_stub(reply=words)
+            sid = self.start(self.target)
+            self.assertEqual(self.ends(sid), (self.done, "", words))
+            self.assertFalse(self.result(sid)["found"])
+            self.assertEqual(len(stub.happened("SEND")), 1)
+            self.post("/archive", sid)
 
     def test_the_address_of_gemini_may_be_the_bare_host(self):
         host = "https://gemini.google.com"
@@ -112,6 +162,73 @@ class TurnTest(GeminiCase):
             self.assertEqual(self.ends(self.start(self.target)), ("failed", result, ""))
             self.assertEqual(stub.happened("SEND"), [])
 
+    def test_unsent_prompt_rolls_back_and_closes_tab(self):
+        self.copy(SEND_CHECK_SEC=0.5)
+        stub = self.new_stub(sends=False)
+        sid = self.start(self.target)
+        activity, result, _text = self.ends(sid)
+        self.assertEqual(activity, "failed")
+        self.assertIn("the prompt was not sent: it is still in the editor", result)
+        self.assertEqual(self.conversation(sid), {})
+        self.assertEqual(len(stub.happened("CLOSE")), 1)
+        self.assertEqual(stub.happened("BROWSER_CLOSE"), [])
+        stub.sends = True
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok 3"))
+        self.assertEqual(self.tabs(), ["tab2"])
+        self.assertEqual(self.conversation(sid)["empty"], False)
+        self.assertIn("/chat-", self.conversation(sid)["url"])
+
+    def test_unsent_prompt_single_tab_clears_hidden_draft(self):
+        stub = self.new_stub(sends=False)
+        for name in ("grok", "doubao"):
+            del stub.pages[name]
+        page = load_page("gemini")
+        page.CDP_PORT = stub.port
+        page.SEND_CHECK_SEC = 0.5
+        page.READY_SETTLE_SEC = 0.0
+        page.PASTE_SETTLE_SEC = 0.0
+        page.POLL_SEC = 0.05
+        reverted = []
+        with self.assertRaises(page._PromptNotSent):
+            page.run_turn(
+                "hello draft",
+                on_started=lambda _info: None,
+                on_unsent=lambda: reverted.append(True),
+                port=stub.port,
+            )
+        self.assertEqual(reverted, [True])
+        self.assertEqual(stub.happened("CLOSE", "BROWSER_CLOSE"), [])
+        self.assertEqual(len(stub.pages), 1)
+        [tab] = list(stub.pages.values())
+        self.assertEqual(tab.draft, "")
+        self.assertIn(("DELETE", tab.id, "hello draft"), stub.log)
+
+    def test_unsent_prompt_preserves_previous_empty_state(self):
+        stub = self.new_stub(sends=False)
+        chat_url = GEMINI_START + "/chat-empty"
+        page = load_page("gemini")
+        page.CDP_PORT = stub.port
+        page.SEND_CHECK_SEC = 0.5
+        page.READY_SETTLE_SEC = 0.0
+        page.PASTE_SETTLE_SEC = 0.0
+        page.POLL_SEC = 0.05
+        state = {"target_id": "gone", "url": chat_url, "opened": True, "empty": True}
+        before = dict(state)
+        with self.assertRaises(page._PromptNotSent):
+            page.run_turn(
+                "retry prompt",
+                target_id=state["target_id"],
+                tab_url=state["url"],
+                opened=state["opened"],
+                empty=state["empty"],
+                on_started=lambda info: state.update(info),
+                on_unsent=lambda: (state.clear(), state.update(before)),
+                port=stub.port,
+            )
+        self.assertEqual(state, before)
+        self.assertEqual(len(stub.happened("CLOSE")), 1)
+
 
 class ConversationTest(GeminiCase):
     """/send, after something has happened to the plugin, to paihuo or to the tab."""
@@ -129,18 +246,20 @@ class ConversationTest(GeminiCase):
         self.assertEqual(self.post("/stop", sid)[0], 200)
         self.assertEqual(self.mod.ACP_LIVE, {})
 
-    def test_it_goes_on_in_the_same_tab_also_after_the_end_of_the_plugin(self):
+    def test_it_goes_on_in_the_same_tab_and_after_the_plugin_in_a_new_one(self):
         sid = self.start(self.target)
         self.assertEqual(self.ends(sid)[:2], (self.done, "ok 2"))
         self.send(sid)
         self.assertEqual(self.ends(sid)[:2], (self.done, "ok 3"))
-        self.end_process(sid)
-        self.send(sid, "and again")
-        self.assertEqual(self.ends(sid)[:2], (self.done, "ok 4"))
-        self.assertEqual(self.tabs(), ["tab1"] * 3)
-        self.assertEqual(self.stub.happened("OPEN"), [("OPEN", GEMINI_START)])
         url = self.stub.pages["tab1"].url
-        self.assertEqual(self.conversation(sid), {"target_id": "tab1", "url": url})
+        self.end_process(sid)
+        self.assertNotIn("tab1", self.stub.pages)
+        self.send(sid, "and again")
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok 5"))
+        self.assertEqual(self.tabs(), ["tab1", "tab1", "tab4"])
+        self.assertEqual(self.stub.happened("OPEN"), [("OPEN", GEMINI_START), ("OPEN", url)])
+        known = {"target_id": "tab4", "url": url, "opened": True, "empty": False}
+        self.assertEqual(self.conversation(sid), known)
 
     def test_two_conversations_take_turns(self):
         """One plugin at a time: an idle one makes room, and comes back later."""
@@ -152,8 +271,10 @@ class ConversationTest(GeminiCase):
             self.send(sid)
             self.assertEqual(self.ends(sid)[0], self.done)
             self.assertEqual(list(self.mod.ACP_LIVE), [sid])
-        first, second = "tab1", self.tabs()[1]
-        self.assertEqual(self.tabs(), [first, second] * 3)
+        chats = [len(chat) for chat in self.stub.chats.values() if chat]
+        self.assertEqual(chats, [3, 3])
+        gemini = [page for page in self.stub.pages if page.startswith("tab")]
+        self.assertEqual(gemini, self.tabs()[-1:])
         self.stub.answer_sec = None
         self.send(sids[0])
         busy = 429, {"error": "gemini concurrency limit"}
@@ -202,18 +323,88 @@ class ConversationTest(GeminiCase):
         self.assertIn("earlier messages", result)
         self.assertEqual(len(stub.happened("SEND")), 1)
 
-    def test_a_message_after_a_stop_that_has_left_no_answer(self):
+    def stopped_at_once(self, faults=0, **settings):
+        """(stub, sid) after a first turn that has ended before its first word."""
+        stub = self.new_stub(answer_sec=None, half=None, **settings)
+        sid = self.start(self.target)
+        self.until(lambda: self.conversation(sid).get("url"), 15)
+        if faults:
+            stub.faults = [PageError("the page is broken")] * faults
+            self.assertIn("the page is broken", self.ends(sid)[1])
+        self.end_process(sid)
+        self.assertEqual(self.ends(sid)[2], "")
+        return stub, sid
+
+    def test_a_message_after_a_first_turn_that_has_left_no_answer(self):
+        """No earlier answer is waited for, also if the tab was closed since."""
         self.copy(LOAD_TIMEOUT_SEC=2)
-        stub = self.new_stub(answer_sec=None)
+        for faults in (0, 5):
+            stub, sid = self.stopped_at_once(faults)
+            self.assertNotIn("tab1", stub.pages)
+            self.send(sid)  # And once more the same.
+            self.until_sent(2)
+            self.end_process(sid)
+            stub.answer_sec, stub.half = 0, "half of it"
+            for _ in range(2):
+                self.send(sid)
+                self.assertEqual(self.ends(sid)[0], self.done)
+                self.assertFalse(self.conversation(sid)["empty"])
+            self.assertEqual([len(chat) for chat in stub.chats.values() if chat], [2])
+            self.end_process(sid)
+
+    def test_a_message_after_a_stop_in_the_tab_that_stayed(self):
+        self.copy(LOAD_TIMEOUT_SEC=2)
+        stub = self.new_stub(answer_sec=None, half=None)
         sid = self.start(self.target)
         self.until_sent()
-        self.post("/stop", sid)
-        self.ends(sid)
-        tab, stub.answer_sec = stub.pages["tab1"], 0
-        stub.chats[tab.url] = []
+        stub.pages["tab1"].front = True
+        self.end_process(sid)
+        stub.answer_sec = 0
         self.send(sid)
         self.assertEqual(self.ends(sid)[:2], (self.done, "ok 3"))
         self.assertEqual(stub.happened("OPEN"), [("OPEN", GEMINI_START)])
+
+    def test_an_answer_that_a_stop_has_left_is_waited_for(self):
+        """Also if there was none until then. Else it would pass for the next one."""
+        self.copy(LOAD_TIMEOUT_SEC=2, POLL_SEC=5)
+        stub = self.new_stub(answer_sec=None, half=None)
+        sid = self.start(self.target)
+        self.until(lambda: self.conversation(sid).get("url"), 15)
+        stub.half = "the first words"  # Before it is looked at again.
+        self.end_process(sid)
+        stub.answer_sec, stub.history_sec = 0, 60
+        self.send(sid)
+        self.assertIn("earlier messages", self.ends(sid)[1])
+        self.assertEqual(len(stub.happened("SEND")), 1)
+
+    def test_a_note_that_cannot_be_written_does_not_cost_the_answer(self):
+        stub = self.new_stub(answer_sec=None)
+        sid = self.start(self.target)
+        self.until_sent()
+        folder = self.folder(sid)
+        self.addCleanup(lambda: os.path.exists(folder) and os.chmod(folder, 0o700))
+        os.chmod(folder, 0o500)
+        time.sleep(0.5)
+        stub.answer_sec = 0
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok 2"))
+        with open(self.mod.acp_stderr_path(sid), encoding="utf-8") as fh:
+            self.assertIn("conversation.json", fh.read())
+        os.chmod(folder, 0o700)
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok 3"))
+        self.assertEqual(self.tabs(), ["tab1", "tab1"])
+
+    def test_nothing_is_sent_if_the_tab_cannot_be_noted(self):
+        """The next message would not find the conversation."""
+        stub = self.new_stub(load_sec=1)
+        sid = self.start(self.target)
+        os.chmod(self.folder(sid), 0o500)
+        self.addCleanup(os.chmod, self.folder(sid), 0o700)
+        activity, result, _text = self.ends(sid)
+        self.assertEqual(activity, "failed")
+        self.assertIn("conversation.json", result)
+        log = [kind for kind, _text in stub.happened("SEND", "CLOSE")]
+        self.assertEqual(log, ["CLOSE"])
 
     def test_a_message_after_a_turn_that_found_no_browser(self):
         port = self.stub.port
@@ -263,6 +454,7 @@ class ConversationTest(GeminiCase):
             activity, result, text = self.ends(sid)
             self.assertEqual((activity, text), ("failed", ""))
             self.assertIn("another site or conversation", result)
+            self.assertFalse(self.conversation(sid)["empty"])  # Nobody has seen it.
             stub.answer_sec = 0
             self.send(sid)
             self.assertEqual(self.ends(sid)[0], self.done)
@@ -291,6 +483,250 @@ class ConversationTest(GeminiCase):
         self.assertEqual(self.post("/stop", sid)[0], 200)
         self.assertEqual(self.ends(sid)[:2], ("done", "FAIL stopped"))
         self.assertEqual(stub.happened("STOP"), [])
+
+
+class OptionsTest(GeminiCase):
+    """model and effort, at the start and later."""
+
+    def chosen(self, sid):
+        """What the page of the last prompt is set to, after the turn."""
+        self.assertEqual(self.ends(sid)[0], self.done)
+        tab = self.stub.pages[self.tabs()[-1]]
+        return tab.mode, tab.effort
+
+    def test_what_targets_says(self):
+        [row] = [row for row in self.rows("/targets")[1]["targets"] if row["id"] == self.target]
+        page = load_page("gemini")
+        for key, names in (("models", page._MODEL_ALIASES), ("efforts", page._EFFORT_ALIASES)):
+            self.assertEqual([item["id"] for item in row[key]], list(names))
+            self.assertTrue(all(item["label"] for item in row[key]))
+
+    def test_they_hold_until_a_send_names_others(self):
+        status, payload = self.try_start(self.target, model="helium", effort="medium")
+        self.assertEqual((status, payload.get("ignored")), (200, None), payload)
+        sid = payload["sid"]
+        self.assertEqual(self.chosen(sid), ("Helium", "Medium"))
+        self.stub.pages[self.tabs()[-1]].mode = "Neon"  # By hand.
+        self.send(sid)
+        self.assertEqual(self.chosen(sid), ("Helium", "Medium"))
+        self.assertNotIn("ignored", self.post("/send", sid, text="x", effort="high")[1])
+        self.assertEqual(self.chosen(sid), ("Helium", "High"))
+        self.post("/stop", sid)  # The next turn is in another process and tab.
+        self.send(sid)
+        self.assertEqual(self.chosen(sid), ("Helium", "High"))
+        self.post("/stop", sid)
+        self.post("/send", sid, text="x", model="Deeper analysis", effort="low")
+        self.assertEqual(self.chosen(sid), ("Neon", "Low"))
+
+    def test_an_earlier_effort_waits_for_a_model_that_has_one(self):
+        """Auto has none. Only a message that names both is wrong."""
+        sid = self.start(self.target, effort="high")
+        self.assertEqual(self.chosen(sid), ("Neon", "High"))
+        self.post("/send", sid, text="x", model="auto")
+        self.assertEqual(self.chosen(sid)[0], "Auto")
+        self.send(sid)
+        self.assertEqual(self.chosen(sid)[0], "Auto")
+        self.post("/send", sid, text="x", model="auto", effort="low")
+        activity, result, _text = self.ends(sid)
+        self.assertEqual(activity, "failed")
+        self.assertIn("'low') is not available for the current", result)
+        self.post("/stop", sid)
+        self.send(sid)  # In another process, which hears of both at the start.
+        self.assertEqual(self.chosen(sid)[0], "Auto")
+        self.post("/send", sid, text="x", model="neon")
+        self.assertEqual(self.chosen(sid), ("Neon", "Low"))
+        self.assertEqual(len(self.tabs()), 5)
+
+    def test_a_model_that_the_page_does_not_offer(self):
+        for body, words in (
+            ({"model": "carbon"}, "locked or unavailable"),
+            ({"model": "xenon"}, "available: Auto"),
+            ({"model": "auto", "effort": "high"}, "is not available for the current"),
+        ):
+            stub = self.new_stub()
+            sid = self.start(self.target, **body)
+            activity, result, _text = self.ends(sid)
+            self.assertEqual(activity, "failed")
+            self.assertIn(words, result)
+            self.assertEqual(stub.happened("SEND", "TYPE"), [])
+            self.assertEqual(len(stub.happened("CLOSE")), 1)
+            self.assertEqual(self.post("/send", sid, text="x", model="neon", effort="low")[0], 200)
+            self.assertEqual(self.chosen(sid), ("Neon", "Low"))
+            self.post("/archive", sid)
+
+
+class TabTest(GeminiCase):
+    """The tab of a conversation is closed with the process, if nobody uses it."""
+
+    def test_a_tab_is_closed_at_the_end_of_the_session(self):
+        for route in ("/stop", "/archive"):
+            stub = self.new_stub()
+            mine = stub.open_tab(OF_THE_USER)
+            sid = self.start(self.target)
+            self.assertEqual(self.ends(sid)[0], self.done)
+            self.assertEqual(stub.happened("CLOSE"), [])
+            self.assertEqual(self.post(route, sid)[0], 200)
+            self.assertEqual([e[1] for e in stub.log if e[0] == "CLOSE"], self.tabs())
+            self.assertIn(mine.id, stub.pages)
+
+    def test_a_running_answer_is_stopped_before_its_tab_is_closed(self):
+        """By /stop, or because paihuo is gone. The page shows its stop button late."""
+        for end in (
+            lambda sid, _proc: self.post("/stop", sid),
+            lambda _sid, proc: proc.stdin.close(),
+        ):
+            stub = self.new_stub(answer_sec=None, busy_after_sec=0.8)
+            sid = self.start(self.target)
+            self.until(lambda: self.conversation(sid).get("url"), 15)
+            proc = self.mod.ACP_LIVE[sid].proc
+            end(sid, proc)
+            proc.wait(10)
+            log = [kind for kind, _text in stub.happened("STOP", "CLOSE")]
+            self.assertEqual(log, ["STOP", "CLOSE"])
+
+    def test_a_tab_that_somebody_uses_stays(self):
+        def change(**fields):
+            return lambda tab: [setattr(tab, *item) for item in fields.items()]
+
+        for use in (
+            change(front=True),
+            change(draft="Dear"),
+            change(url=OF_THE_USER),
+            change(url="https://mail.example/new"),
+            lambda tab: tab.begin(tab.id, "a question of the user"),
+        ):
+            stub = self.new_stub()
+            sid = self.start(self.target)
+            self.assertEqual(self.ends(sid)[0], self.done)
+            stub.answer_sec = None
+            use(stub.pages["tab1"])
+            self.assertEqual(self.post("/archive", sid)[0], 200)
+            self.assertIn("tab1", stub.pages)
+            self.assertEqual(stub.happened("CLOSE", "BROWSER_CLOSE"), [])
+
+    def test_the_last_tab_stays(self):
+        stub = self.new_stub()
+        sid = self.start(self.target)
+        self.ends(sid)
+        for name in ("grok", "doubao"):
+            del stub.pages[name]
+        self.post("/archive", sid)
+        self.assertEqual(list(stub.pages), ["tab1"])
+
+    def test_a_tab_of_the_user_with_the_same_conversation_stays(self):
+        stub = self.new_stub()
+        sid = self.start(self.target)
+        self.ends(sid)
+        url = stub.pages.pop("tab1").url
+        mine = stub.open_tab(url)
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[0], self.done)
+        self.assertEqual(self.tabs()[-1], mine.id)
+        self.assertIs(self.conversation(sid)["opened"], False)
+        self.post("/archive", sid)
+        self.assertIn(mine.id, stub.pages)
+
+    def test_a_tab_of_a_turn_that_never_began_is_closed_at_once(self):
+        """Also one for an old conversation. The next message opens another."""
+        self.copy(LOAD_TIMEOUT_SEC=2)
+        stub = self.new_stub(types=False)
+        sid = self.start(self.target)
+        self.assertEqual(self.ends(sid)[0], "failed")
+        self.assertEqual(len(stub.happened("CLOSE")), 1)
+        stub.types = True
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[0], self.done)
+        self.post("/stop", sid)
+        stub.history_sec = 60
+        self.send(sid)
+        self.assertIn("earlier messages", self.ends(sid)[1])
+        self.assertEqual(len(stub.happened("OPEN")), len(stub.happened("CLOSE")))
+        stub.history_sec = 0
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[0], self.done)
+        self.assertEqual([len(chat) for chat in stub.chats.values() if chat], [2])
+
+    def test_cleanup_closes_what_a_killed_plugin_has_left(self):
+        sid = self.start(self.target)
+        self.assertEqual(self.ends(sid)[0], self.done)
+        proc = self.mod.ACP_LIVE[sid].proc
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(10)
+        self.assertIn("tab1", self.stub.pages)
+        command = [sys.executable, "-B", self.page_path, "cleanup"]
+        for closed in (1, 0):
+            out = subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout
+            self.assertEqual(json.loads(out), {"closed_tabs": closed, "closed_browser": False})
+        self.assertNotIn("tab1", self.stub.pages)
+        bad = subprocess.run(command + ["--all"], stderr=subprocess.PIPE)
+        self.assertEqual(bad.returncode, 2)
+
+    def test_cleanup_closes_nothing_while_a_session_is_open(self):
+        """Its tab may look as if nobody needs it, and its Chrome is needed, too."""
+        stub = self.new_stub(answer_sec=None, busy_after_sec=60)
+        sid = self.start(self.target)
+        self.until(lambda: self.conversation(sid).get("url"), 15)
+        command = [sys.executable, "-B", self.page_path, "cleanup"]
+        for more in ([], ["--close-browser"]):
+            done = subprocess.run(command + more, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual((done.returncode, done.stdout), (1, b""))
+            self.assertIn(b"still open", done.stderr)
+        self.assertEqual(stub.happened("CLOSE", "BROWSER_CLOSE"), [])
+        stub.answer_sec = 0
+        self.assertEqual(self.ends(sid)[:2], (self.done, "ok 2"))
+
+    def test_cleanup_leaves_the_last_tab_of_several(self):
+        """Without one, Chrome may quit. It closes a tab a moment after its answer."""
+        stub = self.new_stub(close_sec=0.3)
+        for number in (1, 2):
+            tab = stub.open_tab(GEMINI_START + "/left-%d" % number)
+            folder = os.path.join(self.dir, "logs", "files", "acp-left-%d" % number)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "conversation.json"), "w") as fh:
+                json.dump({"target_id": tab.id, "url": tab.url, "opened": True}, fh)
+        for name in ("grok", "doubao"):
+            del stub.pages[name]
+        command = [sys.executable, "-B", self.page_path, "cleanup"]
+        out = subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout
+        self.assertEqual(json.loads(out)["closed_tabs"], 1)
+        self.assertEqual(len(stub.pages), 1)
+
+    def test_left_over_and_leave_skip_malformed_notes(self):
+        bracket_dir = os.path.join(self.dir, "dir[1]")
+        files_dir = os.path.join(bracket_dir, "logs", "files")
+        valid_note = {"target_id": "t1", "url": GEMINI_START + "/chat-1", "opened": True}
+        cases = {
+            "list": [],
+            "no-id": {"url": GEMINI_START + "/chat-2", "opened": True},
+            "bad-url": {"target_id": "t3", "url": 123, "opened": True},
+            "valid": valid_note,
+        }
+        for name, data in cases.items():
+            folder = os.path.join(files_dir, name)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "conversation.json"), "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+        page = load_page("gemini")
+        with mock.patch.object(page, "BASE_DIR", bracket_dir):
+            self.assertEqual(list(page._left_over()), [valid_note])
+        sys.path.insert(0, os.path.dirname(self.page_path))
+        try:
+            import plugin as gemini_plugin
+        finally:
+            del sys.path[0]
+        closed_tabs = []
+        closed_chrome = []
+        with mock.patch.object(
+            gemini_plugin.gemini_web, "close_tab", lambda tid, url: closed_tabs.append((tid, url))
+        ), mock.patch.object(
+            gemini_plugin.gemini_web, "close_chrome", lambda: closed_chrome.append(True)
+        ):
+            for name in ("list", "no-id", "bad-url"):
+                gemini_plugin.leave({"files": os.path.join(files_dir, name)})
+            gemini_plugin.leave({"files": os.path.join(files_dir, "missing")})
+            gemini_plugin.leave({"files": os.path.join(files_dir, "valid")})
+        self.assertEqual(closed_tabs, [("t1", valid_note["url"])])
+        self.assertEqual(len(closed_chrome), 5)
 
 
 class PictureTest(GeminiCase):
@@ -382,18 +818,41 @@ class PictureTest(GeminiCase):
         for url in urls[1:]:
             self.assertIn("![generated](%s)" % url, text)
 
+    def test_a_small_picture_comes_through_the_download_button(self):
+        """From a Chrome of its own. In the everyday one a download of the user could
+        come into the folder, which is removed again."""
+        [url] = self.add("one", ui_download_bytes=PICTURE + b"full size")
+        everyday = os.path.join(self.dir, "DevToolsActivePort")
+        for own in (True, False):
+            if not own:
+                with open(everyday, "w") as fh:
+                    fh.write("%d\n/devtools/browser/stub\n" % self.stub.port)
+                self.copy(DEVTOOLS_ACTIVE_PORT_PATHS=(everyday,))
+                self.use_port(1)
+            sid = self.start(self.target)
+            self.assertEqual(self.ends(sid)[0], self.done)
+            [path] = self.show(sid)["files"]
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), PICTURE + b"full size" * own)
+            kept = ["conversation.json", os.path.basename(path)]
+            self.assertEqual(sorted(os.listdir(self.folder(sid))), kept)
+            self.assertEqual(bool(self.stub.download_path), own)
+            self.stub.download_path = ""
+            self.post("/stop", sid)
+        self.assertEqual(len(self.stub.happened("CLOSE")), 1)  # Not in the everyday one.
+
     def test_an_end_while_a_picture_comes_keeps_the_text(self):
-        """By /stop, where the result of the answer counts, and by the time limit."""
+        """But not its conclusion, as with every turn that did not end by itself."""
         self.enable(self.name, timeout=3)
         late = "FAIL acp turn hard timeout after 3s"
-        for activity, result in (("done", "ok 2"), ("failed", late)):
+        for activity, result in (("done", "FAIL stopped"), ("failed", late)):
             [url] = self.add("late")
             asked = self.hold(url)
             sid = self.start(self.target)
             self.assertTrue(asked.wait(15))
             if activity == "done":
                 self.assertEqual(self.post("/stop", sid)[0], 200)
-            text = "answer 2\nRESULT: ok 2\n\n![generated](%s)" % url
+            text = "answer 2\nRESULT: ok 2\n\n![generated](%s)\nRESULT: FAIL stopped" % url
             self.assertEqual(self.ends(sid), (activity, result, text))
             self.assertNotIn("files", self.show(sid))
 
@@ -469,6 +928,114 @@ class ChromeTest(GeminiCase):
         self.assertIn("--remote-debugging-address=127.0.0.1 ", line)
         with open(self.dir + "/opened.txt.env") as fh:
             self.assertNotIn("PAIHUO_TEST_TOKEN", fh.read())
+
+    def with_chrome(self, by_hand=False, idle_close=0.5):
+        """(window, sid) after a turn in a Chrome that a task or `launch` has opened."""
+        self.copy(IDLE_CLOSE_BROWSER_SEC=idle_close)
+        if os.path.exists(self.dir + "/opened.txt"):
+            os.unlink(self.dir + "/opened.txt")
+        os.makedirs(self.profile, exist_ok=True)
+        windows = []
+
+        def app():
+            self.until(self.opened, 15)
+            window = StubDevTools(self.cdp_port)
+            window.close_sec = 0.3  # The tab of the plugin is no reason to stay open.
+            window.open_tab(GEMINI_START)  # Chrome starts with this one.
+            windows.append(window)
+
+        opens = threading.Thread(target=app)
+        opens.start()
+        if by_hand:
+            subprocess.run([sys.executable, "-B", self.page_path, "launch"], check=True, stdout=subprocess.DEVNULL)
+        sid = self.start(self.target)
+        self.stub = None
+        self.assertEqual(self.ends(sid)[0], self.done)
+        opens.join()
+        return windows[0], sid
+
+    def test_the_chrome_of_a_task_is_closed_when_nobody_needs_it(self):
+        def visit(window):
+            window.open_tab("https://mail.example/inbox")
+
+        def again(_window):
+            subprocess.run([sys.executable, "-B", self.page_path, "launch"], check=True, stdout=subprocess.DEVNULL)
+
+        def start_page(window):
+            [page] = [page for page in window.pages.values() if page.url == GEMINI_START]
+            return page
+
+        def write(window):
+            start_page(window).draft = "a long text of the user"
+
+        def ask(window):
+            window.answer_sec = window.half = None
+            start_page(window).begin("tab1", "a question of the user")
+
+        def read(window):
+            window.chats[GEMINI_START] = ["an answer for the user"]
+
+        def silent(window):
+            window.faults = [None, PageError("no answer")]  # The first is for our tab.
+
+        def another(window):
+            window.ws = lambda path="browser/later": "ws://127.0.0.1:%d/devtools/%s" % (window.port, path)
+
+        for by_hand, idle, use, closed in (
+            (False, 0.7, None, 1),
+            (False, 0, None, 0),  # Another session may need it at once.
+            (False, 0.7, visit, 0),
+            (False, 0.7, write, 0),
+            (False, 0.7, ask, 0),
+            (False, 0.7, read, 0),
+            (False, 0.7, silent, 0),
+            (False, 0.7, again, 0),
+            (False, 0.7, another, 0),  # Quit, and opened again with the same port.
+            (True, 0.7, None, 0),
+        ):
+            window, sid = self.with_chrome(by_hand, idle_close=0.5 if idle else 60)
+            try:
+                if use:
+                    use(window)
+                time.sleep(idle)
+                self.assertEqual(self.post("/stop", sid)[0], 200)
+                seen = len(window.happened("BROWSER_CLOSE"))
+                self.assertEqual(seen, closed, (by_hand, idle, use))
+                self.assertEqual(len(window.happened("CLOSE")), 1)
+                if not closed and use is not another:
+                    command = [sys.executable, "-B", self.page_path, "cleanup", "--close-browser"]
+                    out = subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout
+                    self.assertTrue(json.loads(out)["closed_browser"])
+                    self.assertEqual(len(window.happened("BROWSER_CLOSE")), 1)
+            finally:
+                window.close()
+
+    def test_cleanup_never_closes_another_chrome(self):
+        """One that answers on the port, but was not opened with our profile here."""
+        window = StubDevTools(self.cdp_port)
+        self.addCleanup(window.close)
+        os.mkdir(self.profile)
+        command = [sys.executable, "-B", self.page_path, "cleanup", "--close-browser"]
+        out = subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout
+        self.assertEqual(json.loads(out), {"closed_tabs": 0, "closed_browser": False})
+        self.assertEqual(window.happened("BROWSER_CLOSE"), [])
+
+    def test_cleanup_does_not_say_that_a_silent_chrome_is_closed(self):
+        window = StubDevTools(self.cdp_port)
+        self.addCleanup(window.close)
+        window.frozen = True
+        os.mkdir(self.profile)
+        with open(os.path.join(self.profile, "paihuo-opened.json"), "w") as fh:
+            json.dump({"browser": window.ws(), "by": "task"}, fh)
+        command = [sys.executable, "-B", self.page_path, "cleanup", "--close-browser"]
+        out = subprocess.run(command, stdout=subprocess.PIPE, check=True).stdout
+        self.assertIs(json.loads(out)["closed_browser"], False)
+
+    def test_a_bad_idle_time_is_a_502_with_the_name_of_the_variable(self):
+        name = "GEMINI_IDLE_CLOSE_BROWSER_SEC"
+        for value in ("soon", "-1", "1.5"):
+            with mock.patch.dict(os.environ, {name: value}):
+                self.assertIn(name, self.refused(), value)
 
     def chrome_of_a_task(self):
         """The arguments and the environment of the Chrome that a task opens."""
@@ -569,10 +1136,24 @@ class RestartTest(GeminiCase):
             proc.send_signal(sig)
             proc.wait(20)
             proc = self.boot()
-            count = self.stub.count + 1
             self.send(sid)
-            self.assertEqual(self.ends(sid)[:2], (self.done, "ok %d" % count))
-        self.assertEqual(self.tabs(), ["tab1"] * 3)
+            self.assertEqual(self.ends(sid)[0], self.done)
+        self.assertEqual([len(chat) for chat in self.stub.chats.values() if chat], [3])
+        self.assertEqual(len([p for p in self.stub.pages if p.startswith("tab")]), 1)
+
+    def test_a_restart_before_the_first_word_of_the_first_answer(self):
+        self.copy(LOAD_TIMEOUT_SEC=2)
+        self.stub.answer_sec, self.stub.half = None, None
+        proc = self.boot()
+        sid = self.start(self.target)
+        self.until(lambda: self.conversation(sid).get("url"), 15)
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(20)
+        self.until(lambda: self.stub.happened("CLOSE"), 10)
+        self.stub.answer_sec = 0
+        self.boot()
+        self.send(sid)
+        self.assertEqual(self.ends(sid)[0], self.done)
 
     def test_a_turn_that_paihuo_does_not_see_to_its_end(self):
         self.httpd.shutdown()
@@ -651,6 +1232,26 @@ class PageModuleTest(unittest.TestCase):
             self.assertNotIn("env", options)  # That of a plugin is filtered already.
             self.assertEqual(self.launch(), (dict(expected, launched=False), []))
 
+    def test_on_a_mac_the_system_opens_it(self):
+        """For a task in the background, so that the user can go on typing."""
+        self.page.CHROME_BIN = os.path.join(self.dir, "Any.app/Contents/MacOS/Any")
+        os.makedirs(self.page.CHROME_BIN)
+        app = os.path.join(self.dir, "Any.app")
+        for for_task, options in ((True, ["-g", "-na", app]), (False, ["-na", app])):
+            self.page.CDP_PORT = free_port()
+            started = []
+
+            def popen(args, **_options):
+                started.append(args)
+                self.new_stub(self.page.CDP_PORT)
+
+            with mock.patch.object(self.page.sys, "platform", "darwin"):
+                with mock.patch.object(self.page.subprocess, "Popen", popen):
+                    self.page.launch_profile_chrome(for_task=for_task)
+            [args] = started
+            self.assertEqual(args[: len(options) + 2], ["open"] + options + ["--args"])
+            self.assertIn("--user-data-dir=" + self.page.CHROME_PROFILE, args)
+
     def test_launch_starts_no_chrome_if_its_port_is_taken(self):
         stub = self.new_stub()
         stub.http = False
@@ -672,6 +1273,26 @@ class PageModuleTest(unittest.TestCase):
         self.assertFalse(self.page.cdp_status()["ok"])
         self.everyday_chrome(self.new_stub().port)
         self.assertEqual(self.page.cdp_status()["mode"], "active_port")
+
+    def test_a_chrome_that_does_not_list_its_tabs_stays_open(self):
+        """The user may have pages in it."""
+        window = self.new_stub(self.page.CDP_PORT)
+        os.mkdir(self.page.CHROME_PROFILE)
+        self.page._note_who_opened(self.page.CDP_PORT, "task")
+        self.page._LAST_TURN -= 3600
+        with mock.patch.object(self.page, "list_targets", lambda port=None: None):
+            self.assertFalse(self.page.close_chrome())
+        self.assertEqual(window.happened("BROWSER_CLOSE"), [])
+        self.assertTrue(self.page.close_chrome())
+        self.assertEqual(len(window.happened("BROWSER_CLOSE")), 1)
+
+    def test_it_accepts_no_terms_for_the_user(self):
+        """Only a dialog that tells something is closed."""
+        cdp = mock.Mock(stop_event=None)
+        cdp.eval.return_value = None
+        self.page._dismiss_popups(cdp)
+        [labels] = re.findall(r"labelRe = /\^\((.*?)\)\$/i", cdp.eval.call_args[0][0])
+        self.assertEqual(labels.split("|"), ["Acknowledge", "Got it", "知道了", "好的"])
 
     def test_helpers_and_ws_safety(self):
         gw = self.page

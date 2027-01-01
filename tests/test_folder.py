@@ -9,9 +9,10 @@ import time
 import unittest
 from unittest import mock
 
+from tests import outside
 from tests.harness import ServerCase, free_port, http_json, write_state_dir
 
-KINDS = ("acp:cwd", "cli:cwd")
+KINDS = outside.only(("acp:cwd", "cli:cwd"))
 MISSING = {"error": "folder must be an existing directory"}
 RELATIVE = {"error": "folder must be an absolute path or begin with ~"}
 
@@ -53,6 +54,15 @@ class FolderCase(ServerCase):
         self.assertEqual(list(payload), ["error"])
         self.assertIn("folder is not allowed: ", payload["error"])
         return payload["error"]
+
+    def check_workspace(self):
+        """An agent that works there gives a task to another one, with the folder it stands in."""
+        workspace = os.path.realpath(self.mod.WORKSPACE_DIR)
+        os.makedirs(os.path.join(workspace, "app"))
+        for folder in (workspace, os.path.join(workspace, "app")):
+            self.assertRunsIn(folder, folder)
+        for name in ("", "logs", "workspace/../logs", "workspace-2"):
+            self.assertForbidden(os.path.join(self.dir, name))
 
     def assertRunsIn(self, folder, resolved, target="cli:cwd"):
         sid = self.start(target, folder=folder)
@@ -170,6 +180,21 @@ class DefaultFolderTest(FolderCase):
         )
 
 
+class HiddenPaihuoTest(FolderCase):
+    """As install.sh places it: in ~/.paihuo, and hidden folders are refused."""
+
+    def setUp(self):
+        super().setUp()
+        hidden = self.at_home(".paihuo")
+        os.symlink(self.dir, hidden)
+
+    def test_the_workspace_is_allowed_all_the_same(self):
+        self.check_workspace()
+        real = os.path.realpath(os.path.join(self.dir, "workspace", "app"))
+        self.assertRunsIn("~/.paihuo/workspace/app", real)
+        self.assertForbidden("~/.paihuo/logs")
+
+
 class ListedFolderTest(FolderCase):
     """PAIHUO_FOLDERS is set."""
 
@@ -183,6 +208,10 @@ class ListedFolderTest(FolderCase):
         for name in ("code", "code/app", "code/app/.cache", ".ssh", ".ssh/keys"):
             self.assertRunsIn("~/" + name, self.at_home(*name.split("/")))
         self.assertEqual(self.refusal("~/code/nope"), (400, MISSING))
+
+    def test_the_workspace_needs_no_place_on_the_list(self):
+        self.allow("~/code")
+        self.check_workspace()
 
     def test_nothing_else_is_allowed_then(self):
         os.mkdir(self.at_home("code2"))
@@ -219,6 +248,27 @@ class ListedFolderTest(FolderCase):
                 error = self.assertForbidden(folder, target)
                 self.assertNotIn("PAIHUO_FOLDERS", error)
 
+    def test_a_folder_that_is_named_by_its_number_is_refused(self):
+        """On a Mac the system finds it, and nobody sees what is above it."""
+        self.allow("/")
+        for path in (self.dir, os.path.join(self.dir, "logs"), self.at_home("code")):
+            found = os.stat(path)
+            number = "/.vol/%d/%d" % (found.st_dev, found.st_ino)
+            for start in ("", "/usr/..", "/.nofollow", "/.resolve/1"):
+                error = self.assertForbidden(start + number)
+                self.assertNotIn("PAIHUO_FOLDERS", error)
+        self.assertRunsIn(self.at_home("code"), self.at_home("code"))
+
+    def test_the_data_volume_of_a_mac_is_above_paihuo_too(self):
+        data = "/System/Volumes/Data"
+        if not os.path.exists(data + self.dir):
+            self.skipTest("only a Mac has a second way to each folder")
+        self.allow("/")
+        with mock.patch.dict(os.environ, GEMINI_CHROME_PROFILE=self.at_home("code")):
+            above = ["/System", "/System/Volumes", data, data + os.path.dirname(self.dir)]
+            for folder in above + [data + self.dir + "/logs", data + self.home]:
+                self.assertForbidden(folder)
+
     def test_the_chrome_profile_is_always_refused(self):
         self.allow("~")
         profile = self.at_home("code", "chrome")
@@ -246,13 +296,30 @@ class ListedFolderTest(FolderCase):
                     self.assertNotIn("PAIHUO_FOLDERS", error)
                 self.assertRunsIn("~/code/app", self.at_home("code", "app"))
 
+    def test_a_relative_doubao_profile_uses_base_dir(self):
+        self.allow("~")
+        in_base = os.path.join(self.mod.BASE_DIR, "workspace", "rel-doubao")
+        in_cwd = os.path.join(self.at_home("code"), "workspace", "rel-doubao")
+        os.makedirs(in_base)
+        os.makedirs(in_cwd)
+        old_cwd = os.getcwd()
+        os.chdir(self.at_home("code"))
+        self.addCleanup(os.chdir, old_cwd)
+        with mock.patch.dict(os.environ, DOUBAO_PROFILE="workspace/rel-doubao"):
+            error = self.assertForbidden(in_base)
+            self.assertNotIn("PAIHUO_FOLDERS", error)
+            self.assertRunsIn(in_cwd, in_cwd)
+
     def test_the_folder_above_paihuo_is_found_through_a_link(self):
+        """And so is the one that has the link: the key is below both."""
         real = os.path.join(self.home, "code", "app", "paihuo")
         shutil.copytree(self.dir, real)
-        os.symlink(real, self.at_home("link"))
-        self.mod.BASE_DIR = self.at_home("link")
-        self.assertForbidden("~/code/app")
-        self.assertForbidden("~/code/app/paihuo/logs")
+        os.mkdir(self.at_home("tools"))
+        os.symlink(real, self.at_home("tools", "link"))
+        self.mod.BASE_DIR = self.at_home("tools", "link")
+        for folder in ("~/code/app", "~/code/app/paihuo/logs", "~/tools", "~/tools/link/logs"):
+            self.assertForbidden(folder)
+        self.assertRunsIn("~/code/app/.cache", self.at_home("code", "app", ".cache"))
 
     def test_other_spellings_of_paihuos_own_folder_are_refused_too(self):
         parent, name = os.path.split(self.dir)
@@ -274,7 +341,8 @@ class ListedFolderTest(FolderCase):
 
     def test_where_paihuo_lives_is_not_told_outside_the_listed_folders(self):
         self.allow("~/code")
-        for folder in (self.dir, os.path.dirname(self.dir), self.dir + "/workspace"):
+        # But for the workspace: whoever has the key sees its path in any task without a folder.
+        for folder in (self.dir, os.path.dirname(self.dir), self.dir + "/logs"):
             self.assertIn("PAIHUO_FOLDERS", self.assertForbidden(folder))
 
 

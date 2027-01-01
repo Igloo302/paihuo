@@ -6,13 +6,14 @@ import os
 import shutil
 import signal
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
 from tests import test_restart  # Not its class: that would run here too.
-from tests.harness import ROOT, A2aCase, ServerCase, is_running
+from tests.harness import LEAN, ROOT, A2aCase, ServerCase, is_running
 
 STUB = os.path.join(ROOT, "tests", "stub_cli_memory.py")
 STAYS = "the conversation stays: send continues it"
@@ -21,7 +22,7 @@ RUNS_ON = "the command still runs since before paihuo restarted; it cannot be st
 
 def memory_targets(state):
     """One whose id paihuo makes, and one that says its id itself."""
-    args = [STUB, state, "--rights", "read", "{session}", "{prompt}"]
+    args = [LEAN, STUB, state, "--rights", "read", "{session}", "{prompt}"]
     base = {"cmd": sys.executable, "args": args, "resume": ["--resume", "{id}"]}
     base.update(extract="json-field:item.text", error="json-field:error.message")
     return [
@@ -134,6 +135,14 @@ class TurnTest(SessionCase):
                     ],
                 )
                 self.assertEqual(self.mod.CLI_LIVE, {})
+
+    def test_a_message_says_what_is_not_used(self):
+        sid = self.first()
+        body = {"sid": sid, "text": "two", "model": "big"}
+        self.assertEqual(self.call("POST", "/send", body)[1]["ignored"], ["model"])
+        self.wait(sid)
+        self.assertNotIn("ignored", self.send(sid, "three")[1])
+        self.wait(sid)
 
     def test_it_goes_on_after_a_stop_and_a_failure(self):
         for name in ("ours", "theirs"):
@@ -294,9 +303,9 @@ class RefusalTest(SessionCase):
         sid = self.first()
         real = self.mod.begin_cli_turn
 
-        def begin(sid, **more):
+        def begin(sid, first=None, **more):
             self.mod.update_registry_session(sid, {"archived": True})
-            return real(sid, **more)
+            return real(sid, first, **more)
 
         self.mod.begin_cli_turn = begin
         before = self.raw(sid)
@@ -356,9 +365,12 @@ class RefusalTest(SessionCase):
         self.assertNotIn("note", self.stop(sid))
 
     def test_the_folder_is_checked_again(self):
-        home = os.path.join(self.dir, "workspace", "app")
+        # Not in the workspace, which is allowed whatever is set.
+        root = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-test-root-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        home = os.path.join(root, "app")
         os.makedirs(home)
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         sid = self.first(folder=home)
         self.assertEqual(self.turn(sid, "two"), "2 turns")
         self.mod.FOLDER_ROOTS = []
@@ -366,7 +378,7 @@ class RefusalTest(SessionCase):
         status, payload = self.send(sid, "x")
         self.assertEqual(status, 403)
         self.assertIn("folder is not allowed", payload["error"])
-        self.mod.FOLDER_ROOTS = [self.dir]
+        self.mod.FOLDER_ROOTS = [root]
         shutil.rmtree(home)
         self.refused(sid, 400, "folder must be an existing directory")
         self.assertEqual(self.raw(sid), before)

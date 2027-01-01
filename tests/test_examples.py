@@ -64,11 +64,34 @@ class ExampleConfigTest(ServerCase):
         self.assertTrue(all("resume" in target for target in targets))
         with open(os.path.join(ROOT, "cli-targets.example.json")) as fh:
             self.assertEqual(config, json.load(fh)[:2])
+        self.assertIn("codex://threads/{id}", targets[1]["open"])
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        for item in config:  # Once in the entry, once as the line for an old entry.
+            line = '"open": ' + json.dumps(item["open"])
+            self.assertEqual(readme.count(line), 2, line)
 
     def test_the_acp_entries_of_the_readme_are_usable(self):
         self.readme_config("## 不用 Vibe Island", self.mod.ACP_TARGETS_PATH)
         targets = self.mod.load_acp_targets()
         self.assertEqual([target["name"] for target in targets], ["hermes", "antigravity"])
+
+    def test_the_acp_entry_for_codebuddy_in_the_readme_is_usable(self):
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            section = fh.read().split("\n### CodeBuddy Code\n")[1].split("\n### ")[0]
+        entries = re.findall(r"`(\{.*?\})`", section)
+        self.assertEqual(len(entries), 2)  # One for each language.
+        self.assertEqual(entries[0], entries[1])
+        with open(self.mod.ACP_TARGETS_PATH, "w", encoding="utf-8") as fh:
+            fh.write("[%s]" % entries[0])
+        [target] = self.mod.load_acp_targets()
+        self.assertEqual((target["name"], target["permission"]), ("codebuddy", "readonly"))
+        # The same locks as for cli:codebuddy, except for the mode: here paihuo is asked.
+        with open(os.path.join(ROOT, "cli-targets.example.json"), encoding="utf-8") as fh:
+            [cli] = [row for row in json.load(fh) if row["name"] == "codebuddy"]
+        end = cli["args"].index("--permission-mode")
+        self.assertIn("--strict-mcp-config", cli["args"][1:end])
+        self.assertEqual(target["args"][1:end], cli["args"][1:end])
 
 
 class OtherMachine(ServerCase):

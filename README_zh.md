@@ -22,6 +22,9 @@ paihuo scan
 
 # 3. 生成 MCP 配置，贴进 Claude Code / Cursor 即可
 paihuo mcp-config --client claude-code
+
+# 4. 或者直接在终端里派一个活，等它做完，只打印结论
+paihuo run cli:codex "跑一遍测试，告诉我哪些失败"
 ```
 
 装好后，主力 Agent 只需四个动作就能派完一个活：
@@ -54,6 +57,41 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 ---
 
+## 已支持的 Agent
+
+运行 `paihuo scan` 可以看到本机哪些目标已经就绪。下面这些 Agent 都在示例配置里带好了可用条目；安装对应 CLI 并登录（或配好 API key）后即可派活。
+
+| Agent | 目标 ID | 方式 | 说明 |
+| --- | --- | --- | --- |
+| Claude Code | `cli:claude` | CLI（`claude -p`） | 默认只读，支持续聊 |
+| Claude Code | `acp:claude-acp` | ACP（`@agentclientprotocol/claude-agent-acp`） | 多轮 ACP 会话 |
+| Codex | `cli:codex` | CLI（`codex exec --json`） | 默认只读，支持续聊 |
+| Codex | `acp:codex-acp` | ACP（`@agentclientprotocol/codex-acp`） | 多轮 ACP 会话 |
+| CodeBuddy Code | `cli:codebuddy` | CLI（`codebuddy -p`） | 默认只读，支持续聊 |
+| DeepSeek Harness | `cli:dsh` | CLI（`dsh headless --json`） | 只读，使用 API key，支持续聊 |
+| Grok CLI | `cli:grok` | CLI（`grok -p`） | 单轮 |
+| OpenCode | `cli:opencode` | CLI（`opencode run`） | 自带免费模型，无需登录 |
+| OpenCode 1.19.6 | `acp:<自定义名>` | ACP（`opencode acp`） | 已实测会话续聊；需自行在 `acp-targets.json` 添加条目 |
+
+**通过可选桥接与开放协议**
+
+- **Vibe Island**（`island` 桥接）：可选，暴露本机 Island 已接入的 Agent（如 `auto-claude`、`auto-codex`、`antigravity-launch`、Hermes）。不是必需的，见完整文档「不用 Vibe Island」。
+- **A2A Agent**：任何 A2A 1.0 / 0.3 服务都可写进 `a2a-targets.json`（示例含 `a2a:hermes`）；已用官方 `a2a-sdk` 1.4.1 服务与 `paihuo` 自身的 A2A 入口验证。
+- **ACP 下的 Hermes / Antigravity**：`acp:hermes`（`hermes acp`）与 `acp:antigravity`（`agy acp`，需 1.6.1+）已按文档写出，但尚未实测，见「不用 Vibe Island」。
+- **自定义 CLI、插件与其它机器**：任何单次运行并把结果打印到 stdout 的 CLI、`plugins/<name>/` 下的插件、`nodes.json` 里的其它 `paihuo` 实例，分别以 `cli:`、`<plugin>:`、`<node>/<target>` 派活。
+
+**实验性 CDP 桥接**（可选，仅本机回环调试端口，并发 1）
+
+| Agent | 目标 ID | 说明 |
+| --- | --- | --- |
+| Grok Bot 桌面端 | `grokbot:desktop` | 支持续聊；必要时带调试端口启动应用 |
+| Gemini 网页版 | `gemini:web` | `gemini.google.com`，支持续聊与下载生成的图片 |
+| 豆包工作 / 桌面端 | `doubao:desktop` | 单轮一问一答，不保证长期维护 |
+
+`acp:mock` 是仅用标准库写的 ACP 自测桩，不是真实 Agent。
+
+---
+
 ## 支持的目标
 
 标准目标走稳定协议或本地 CLI；实验性目标依赖第三方的桌面端、网页界面或服务，都是插件，用哪个装哪个。
@@ -68,7 +106,13 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | 标准 | Island 目标 | `~/.vibe-island/bin/island --json` | 可选的 Vibe Island 桥接 |
 | 实验性插件 | `grokbot:desktop`、`gemini:web`、`doubao:desktop`、`muse:gadget` | 本机回环 CDP（`9333`、`9222`、`9334`）；`muse` 是配对后直连 Muse 的服务 | 操作 Grok Bot、豆包工作的桌面端和 Gemini 网页版，或把任务交给 Muse；不随 paihuo 安装，要用的照 [experimental/](experimental/README.md) 装一次 |
 
+示例配置里的 CLI 有 `cli:claude`、`cli:codex`、`cli:codebuddy`、`cli:dsh`、`cli:grok` 和 `cli:opencode`。其中 `cli:codebuddy`（腾讯 CodeBuddy Code，npm 包 `@tencent-ai/codebuddy-code`）只读，已在 2.191.3 实测（支持续聊与只读限制），见 [README.md](README.md) 的「CodeBuddy Code」。
+
 `/targets` 每条记录都带 `"tier": "standard"` 或 `"tier": "experimental"`。可以用 `PAIHUO_EXPERIMENTAL` 开关实验性插件（默认开启；设为 `0`/`off` 全部关闭，或填子集如 `gemini,grokbot`）。
+
+对外只有一个网址的服务，例如飞书 Aily、Dify、Coze、n8n、Make，或公司自己写的机器人，用插件 [`examples/webhook`](examples/webhook/README.md) 派活给它们，目标写成 `webhook:<名字>`。
+
+要让任务出现在 Antigravity 应用里，用 [`examples/antigravity`](examples/antigravity/README.md)：把它复制到应用的插件文件夹，在 `a2a-targets.json` 里加一项，目标就是 `a2a:antigravity`。paihuo 能看状态、拿答案、接着说、停止；权限问题在应用里回答。只用替身测过，还没有在真的应用上试过。
 
 ---
 
@@ -80,16 +124,20 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | `paihuo status` | 查看运行状态与已就绪目标 |
 | `paihuo doctor` | 检查环境、配置、权限和服务健康 |
 | `paihuo scan` | 扫描本机可用目标、登录状态与修复提示（支持 `--tier` / `--status`） |
+| `paihuo targets` / `sessions` | 列出能派给谁、所有的活 |
+| `paihuo run` | 派活，等它做完，只打印结论；可以一次写几个目标 |
+| `paihuo wait` / `show` / `send` / `cancel` | 接着等、看全文、接着说、停下一个活 |
 | `paihuo mcp-config` | 生成 `claude-code` / `cursor` / `generic` 的 MCP 配置片段（`--mask` 脱敏） |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） |
+| `paihuo server` | 看用的是哪个服务，或换成试用中的新版（见 [README.md](README.md)「试用新版服务」） |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） |
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） |
 | `paihuo init --refresh` | 把新装的 CLI 工具追加到 `cli-targets.json` |
 | `paihuo check-plugin` | 自查插件清单与一轮协议交互 |
 | `paihuo uninstall` | 卸载服务和命令入口（加 `--purge` 一并删除数据目录） |
 
-所有子命令均支持 `--json`（或 `PAIHUO_JSON=1`），方便脚本和 AI Agent 调用。
+所有子命令均支持 `--json`（或 `PAIHUO_JSON=1`），方便脚本和 AI Agent 调用。派活的命令怎么用、退出码是什么意思，见 `paihuo run --help`。
 
 ---
 

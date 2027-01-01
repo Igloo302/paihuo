@@ -117,6 +117,15 @@ class ShownTest(SessionTest):
 
 
 class SendTest(SessionTest):
+    def test_a_message_says_what_is_not_used(self):
+        stub = self.agent()
+        answers = [a_task("completed", "RESULT: %d" % n) for n in (1, 2)]
+        sid = self.dispatch(stub, *answers)
+        self.ends(sid)
+        body = {"sid": sid, "text": "two", "effort": "high"}
+        self.assertEqual(self.call("POST", "/send", body)[1]["ignored"], ["effort"])
+        self.ends(sid)
+
     def test_the_next_turn_continues_the_conversation(self):
         for version in ("1.0", "0.3"):
             stub = self.agent(version)
@@ -806,13 +815,23 @@ class LimitTest(SessionTest):
                 return dict.get(self, *args)
 
         stub.cards = Slow(stub.cards)
-        out = []
-        starter = threading.Thread(target=lambda: out.append(self.refused()))
+        out, body = [], {"target": "a2a:far", "text": "x"}
+        starter = threading.Thread(target=lambda: out.append(self.call("POST", "/start", body)))
+        real, asked = self.mod.remote_failure, []
+
+        def slow(*args):
+            asked.append(threading.current_thread())
+            time.sleep(0.5)
+            return real(*args)
+
+        self.mod.remote_failure, self.mod.A2A_LAST_ANSWER_SEC = slow, 20
         starter.start()
         self.until(lambda: stub.requests)
         self.mod.stop_all("paihuo stopped")
-        starter.join(3)
-        self.assertEqual(len(out), 1)
+        # paihuo exits now, so the answer has to be out.
+        self.assertEqual([thread.is_alive() for thread in asked], [False])
+        starter.join(20)
+        self.assertEqual(out, [(503, {"error": "paihuo is stopping"})])
         self.assertEqual(self.mod.load_registry()["sessions"], {})
         self.assertEqual(os.listdir(os.path.join(self.dir, "logs")), [])
 
@@ -965,6 +984,18 @@ class CleanupTest(SessionTest):
             self.assertEqual(reply, (410, {"error": "a2a session expired"}))
             self.assertEqual(len(self.messages(stub)), 1)
             self.assertEqual(self.mod.REMOTE_LIVE, {})
+
+    def test_a_question_is_withdrawn_during_a_cleanup(self):
+        """Nobody would ever find a log that is written after the entry is gone."""
+        for path in ("/stop", "/archive"):
+            stub = self.agent()
+            stub.script("CancelTask", lambda _p: self.mod.remove_old_sessions(3) or Raw(503))
+            sid = self.dispatch(stub, a_task("input-required", note="Which one?"))
+            self.wait(sid)
+            self.age(sid)
+            self.assertEqual(self.call("POST", path, {"sid": sid})[0], 200)
+            self.assertEqual(self.mod.load_registry()["sessions"], {}, path)
+            self.assertEqual(os.listdir(self.mod.LOGS_DIR), [], path)
 
     def test_a_message_to_a_session_that_was_just_removed(self):
         """It is unknown now, and not a matter for Island."""
@@ -1160,7 +1191,8 @@ class RoundTripTest(ServerCase):
         rows = self.rows()[1]["sessions"]
         self.assertEqual([row["activity"] for row in rows], ["done", "done"])
         self.assertEqual([row["result"] for row in rows], ["FAIL stopped"] * 2)
-        self.assertEqual(self.show(sid)["markdown"], "")
+        # The last words of the agent may still come before the end.
+        self.assertIn(self.show(sid)["markdown"], ("", self.mod.A2A_CANCELED))
 
 
 if __name__ == "__main__":

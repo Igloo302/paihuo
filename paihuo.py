@@ -72,7 +72,8 @@ FANOUT_MAX_CONCURRENT = 16
 FANOUT_MAX_ACTIVE_BATCHES = 16
 FANOUT_HISTORY_MAX = 64
 FANOUT_SLOT_WAIT_SEC = 60
-FANOUT_NODE_ERROR_SEC = 30
+FANOUT_NODE_ERROR_SEC = 30  # So long a node or Vibe Island may fail, then the task has.
+FANOUT_FETCH_SEC = 10  # For the conclusion of a turn that is over there.
 FANOUT_POLL_SEC = 0.15
 FANOUT_RESULT_MAX = 300
 FANOUT_SUMMARY_LINE_MAX = 200
@@ -87,6 +88,8 @@ HEALTH_OLD_SEC = 60
 HEALTH_LOCK = threading.Lock()
 ISLAND_HEALTH = (float("-inf"), None)  # when Island answered, what it said
 ISLAND_LOOKED = float("-inf")  # when /health last checked on an app that was closed
+MESSAGES = {}  # sid elsewhere -> what send_elsewhere() has noted of its messages
+MESSAGES_LOCK = threading.Lock()
 SESSIONS_LOCK = threading.Lock()
 ISLAND_SESSIONS = (float("-inf"), float("-inf"), None)  # began, ended, the answer
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -153,7 +156,63 @@ ACP_LIVE = {}
 ACP_LIVE_LOCK = threading.Lock()
 ACP_REAPER_STARTED = False
 STOPPING = threading.Event()
+DISPATCH_PAUSED = threading.Event()
+DISPATCH_GATE_COND = threading.Condition()
+EVENTS_COND = threading.Condition()
+EVENTS_SEQ = 0
+EVENTS_LAST_REASON = "snapshot"
+SSE_KEEPALIVE_SEC = 20.0
 FAIL_STOPPED = "FAIL stopped"
+
+
+def notify_events(reason="state"):
+    """Wake SSE subscribers after a local state or pause-gate transition."""
+    global EVENTS_SEQ, EVENTS_LAST_REASON
+    with EVENTS_COND:
+        EVENTS_SEQ += 1
+        EVENTS_LAST_REASON = str(reason or "state")
+        EVENTS_COND.notify_all()
+
+
+def set_dispatch_paused(paused):
+    with DISPATCH_GATE_COND:
+        if paused:
+            DISPATCH_PAUSED.set()
+        else:
+            DISPATCH_PAUSED.clear()
+        DISPATCH_GATE_COND.notify_all()
+    notify_events("pause")
+    return {"paused": DISPATCH_PAUSED.is_set()}
+
+
+def _sse_keepalive_sec():
+    raw = os.environ.get("PAIHUO_SSE_KEEPALIVE_SEC")
+    if raw is None:
+        return SSE_KEEPALIVE_SEC
+    try:
+        value = float(raw)
+        if 0.05 <= value <= 300.0:
+            return value
+    except ValueError:
+        pass
+    return SSE_KEEPALIVE_SEC
+
+
+def events_snapshot_payload(seq, reason):
+    """Lightweight local status snapshot for SSE clients (no raw logs or secrets)."""
+    rows = local_session_rows()
+    running = sum(1 for row in rows if row.get("activity") == "processing")
+    attention = sum(1 for row in rows if row.get("attention"))
+    failed = sum(1 for row in rows if row.get("activity") == "failed")
+    return {
+        "seq": seq,
+        "reason": reason,
+        "paused": DISPATCH_PAUSED.is_set(),
+        "running": running,
+        "attention": attention,
+        "failed": failed,
+        "ts": utc_now(),
+    }
 
 ADAPTER_TIER_STANDARD = "standard"
 ADAPTER_TIER_EXPERIMENTAL = "experimental"
@@ -269,13 +328,10 @@ API_KEY = "" if CHECKING else load_or_create_key()
 
 
 def clip(text):
-    if text is None:
-        return ""
-    if not isinstance(text, str):
+    if isinstance(text, bytes):
         text = text.decode("utf-8", "replace")
-    if len(text) > MAX_CHARS:
-        return text[:MAX_CHARS]
-    return text
+    # A node may send anything in the place of a text.
+    return str(text or "")[:MAX_CHARS]
 
 
 def is_uint(raw):
@@ -533,6 +589,7 @@ def save_registry(data):
         os.fsync(fh.fileno())
     os.replace(tmp_path, REGISTRY_PATH)
     os.chmod(REGISTRY_PATH, 0o600)
+    notify_events("state")
 
 
 def with_registry(mutator):
@@ -817,14 +874,17 @@ def island_sessions(since):
     """What `island sessions` says, for requests that wait.
 
     They share one process if they ask while it runs. It has to be younger than
-    `since`, when the request came in: it may come after a /send, and an answer
-    from before that would say that the turn is over.
+    `since`, when the request came in, and than every /send: an answer from before
+    that would say that the turn is over.
     """
     global ISLAND_SESSIONS
     asked = time.monotonic()
     with SESSIONS_LOCK:
         began, ended, answer = ISLAND_SESSIONS
-        if began < since or ended < asked:
+        with MESSAGES_LOCK:
+            taken = [max(noted["plain"], noted["steer"]) for noted in MESSAGES.values()]
+            newest = max([since] + taken)
+        if began < newest or ended < asked:
             began = time.monotonic()
             answer = run_island(["sessions"], clip_output=False)
             ISLAND_SESSIONS = began, time.monotonic(), answer
@@ -1159,14 +1219,30 @@ def local_kind(entry):
     return "acp"
 
 
+def ended_entry(sid, entry):
+    """The entry as it is by now, if it was read during a turn.
+
+    The end of that turn is recorded, or still waits for room on the disk.
+    """
+    if entry.get("activity") != "processing":
+        return entry
+    # In this order: it may be recorded in between.
+    ends = [fields for name, fields in list(UNRECORDED) if name == sid]
+    data = {"sessions": {sid: registry_session(sid) or entry}}
+    for fields in ends:
+        change_entry(data, sid, fields)
+    return data["sessions"][sid]
+
+
 def local_state(sid, entry):
     """activity, result, details and maybe attention; no result yet is None."""
     state = live_state(sid)
     if state is not None:
         return state
-    if entry.get("activity") == "processing":
-        # It ended after `entry` was read; the outcome is recorded before that.
-        entry = registry_session(sid) or entry
+    return recorded_state(sid, ended_entry(sid, entry))
+
+
+def recorded_state(sid, entry):
     activity = entry.get("activity") or "done"
     result = conclusion(sid, entry) if activity != "processing" else None
     attention = entry.get("attention")
@@ -1232,6 +1308,10 @@ def change_entry(data, sid, fields):
     if isinstance(entry, dict):
         if fields.get("reopened", math.inf) < entry.get("reopened", 0):
             return entry  # The late end of a process: the session has a new one.
+        if fields.get("activity") == "processing":
+            batch = get_batch_run(entry.get("run"))
+            if batch is not None:  # It may not have looked since the last turn has ended.
+                batch.keep_end(sid, recorded_state(sid, entry))
         entry.update(fields)
         if "activity" in fields:
             track_a2a_turn(sid, entry)
@@ -1247,6 +1327,7 @@ def record_end(sid, fields):
 
     If it got lost, the turn would seem to run until paihuo is restarted.
     """
+    json.dumps(fields)  # What is no JSON would stop every write after this one, too.
     UNRECORDED.append((sid, fields))
     record_ends()
 
@@ -1502,6 +1583,7 @@ class AcpClient(object):
         self.stderr_fh = None
         self.stderr_tail = b""
         self.files = []  # What a plugin has handed back in this turn.
+        self.told = {}  # The options that came with the /send of this turn.
 
     def start_process(self):
         ensure_logs_dir()
@@ -1773,6 +1855,9 @@ class AcpClient(object):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(stuck)
+                # Something the agent has started can still hold the pipe open.
+                if self.closed and self._exited():
+                    raise RuntimeError("acp process exited")
                 if poller.poll(int(min(0.2, remaining) * 1000) + 1):
                     try:
                         data = data[os.write(fd, data[:65536]) :]
@@ -1901,8 +1986,12 @@ class AcpClient(object):
                 "process_exit_code": None if running else self.exit_code,
             }
 
-    def begin_turn(self):
+    def begin_turn(self, options=None):
         """Claim the session for one turn, or return 0 if it is not idle.
+
+        `options` are the model and the effort of a /send. What the plugin takes of
+        them goes to it with the prompt, and into the entry: session/resume has to
+        tell the last ones.
 
         Runs in the request thread, so /wait and /show called right after /send
         already see the new turn. Returns its number if the session comes from
@@ -1926,8 +2015,12 @@ class AcpClient(object):
             self.tool_since_text = False
             self.open_tools.clear()
             self.files = []
+            wanted = self.target.get("accepts_on_send", ())
+            self.told = {k: v for k, v in (options or {}).items() if k in wanted}
         try:
-            record_ends()  # The end of the last turn needs the log it left.
+            # First, with no change of its own: it records the end of the last turn, which
+            # needs the log it left, and fails on a full disk while that log is still there.
+            with_registry(lambda data: None)
             if self.yields:
                 keep_a2a_log(self.sid)
             with open_private(acp_log_path(self.sid), os.O_TRUNC):
@@ -1942,11 +2035,13 @@ class AcpClient(object):
                     duration_sec=None,
                     process_exit_code=None,
                     files=[],
+                    **self.told,
                 ),
             )
         except OSError:
             with self.lock:
                 self.activity, self.duration = previous
+                self.turn_done.set()  # No turn has begun: stop() must not wait for its end.
             raise
         return len(a2a_turns(entry)) or 1
 
@@ -2071,6 +2166,12 @@ class AcpClient(object):
         self.last_rx = time.monotonic()
         start = time.monotonic()
         limit = self.target["timeout"]
+        params = {
+            "sessionId": self.acp_session_id,
+            "prompt": [{"type": "text", "text": text}],
+        }
+        if self.told:
+            params["_meta"] = {"paihuo": self.told}
         with self.lock:
             # After a /stop the log may already be that of another process.
             self.deaf = self.deaf and self.closed
@@ -2080,10 +2181,7 @@ class AcpClient(object):
                     "jsonrpc": "2.0",
                     "id": msg_id,
                     "method": "session/prompt",
-                    "params": {
-                        "sessionId": self.acp_session_id,
-                        "prompt": [{"type": "text", "text": text}],
-                    },
+                    "params": params,
                 },
                 min(ACP_WRITE_SEC, limit),
             )
@@ -2164,6 +2262,11 @@ class AcpClient(object):
         memory with it.
         """
         with self.lock:
+            finished, done = self.duration is not None, self.turn_done
+        if finished:
+            # Its outcome counts, although it may not be recorded yet.
+            done.wait(ACP_CANCEL_WAIT_SEC)
+        with self.lock:
             if turn is not None:
                 if turn is not self.turn_done or self.duration is not None:
                     return False
@@ -2243,7 +2346,8 @@ def admit_live_acp(client):
 
     A session whose last turn failed, or a finished one from A2A, can still be
     used, but not at the cost of new work: the one idle for longest makes room.
-    One that can be opened again comes first, because it loses nothing.
+    One that can be opened again comes first, because it loses nothing. An idle
+    one that is ending already has its place only for a moment more.
     Returns None, or the refusal.
     """
     with ACP_LIVE_LOCK:
@@ -2251,17 +2355,21 @@ def admit_live_acp(client):
             return no_slot("acp")
         if client.sid in ACP_LIVE:  # Another /send has been faster.
             return 409, {"error": "acp turn in progress"}
-        retired = None
+        retired = ending = None
         full = full_acp_limit(client.target)
         if full:
             by_age = sorted(full[1], key=lambda c: (not c.ways, c.last_active))
             retired = next((c for c in by_age if c.close_for_new_work()), None)
-            if retired is None:
+            idle = (c for c in by_age if c.closed and c.activity != "processing")
+            ending = retired or next(idle, None)
+            if ending is None:
                 return no_slot(full[0])
             # It stays in ACP_LIVE until it has ended, so nobody opens it before.
-            retired.leaving = True
+            ending.leaving = True
         ACP_LIVE[client.sid] = client
-    if retired is not None:
+    if ending is not retired:
+        ending.gone.wait(ACP_LEAVE_SEC)
+    elif retired is not None:
         try:
             retired.retire()
         except OSError as exc:  # It has ended; the new one must not suffer.
@@ -2532,9 +2640,13 @@ def remove_old_sessions(keep_days):
 def stop_all(reason):
     """End every local session or job, side by side, and start no more.
 
-    A2A clients that wait for one of them still get their answer.
+    A2A clients that wait for one of them still get their answer. So does whoever
+    has a message on its way to a remote agent.
     """
     STOPPING.set()
+    with DISPATCH_GATE_COND:
+        DISPATCH_GATE_COND.notify_all()
+    notify_events("stopping")
     cancel_all_batches(reason)
     with ACP_LIVE_LOCK:
         clients = list(ACP_LIVE.values())
@@ -2543,7 +2655,8 @@ def stop_all(reason):
     calls = [(client.stop, (reason,)) for client in clients]
     calls += [(stop_cli_job, (sid, reason)) for sid in jobs]
     with REMOTE_LOCK:
-        calls += [(turn.stop, (reason,)) for turn in REMOTE_LIVE.values()]
+        turns = list(REMOTE_LIVE.values())
+    calls += [(turn.stop, (reason,)) for turn in turns]
     threads = [
         threading.Thread(target=func, args=args, daemon=True) for func, args in calls
     ]
@@ -2552,12 +2665,24 @@ def stop_all(reason):
     for thread in threads:
         thread.join()
     deadline = time.monotonic() + A2A_LAST_ANSWER_SEC
-    for thread in list(A2A_CALLS):
+    for thread in list(A2A_CALLS) + [turn.caller for turn in turns if turn.began is None]:
         thread.join(max(0, deadline - time.monotonic()))
+    # An `open` that fails has to take the mark off its session. One that hangs is
+    # ended by run_in_terminal(), which may take kill_process_group() some seconds.
+    while CLI_OPENING and time.monotonic() < deadline + 5:
+        time.sleep(0.02)
+    try:
+        record_ends()  # The disk may have room again, and nobody else does it any more.
+    except OSError as exc:
+        sys.stderr.write("cannot record how the last turns ended: %s\n" % exc)
 
 
 FOLDER_MAX_CHARS = 4096
 NO_FOLDER = "folder must be an existing directory"
+# Below the first one macOS has every file by its number, and nobody can tell what is
+# above that file. After each of the other two may come any path, also one of those.
+MAC_NUMBERS = re.compile(r"/\.(vol|nofollow|resolve)/")
+MAC_DATA = "/System/Volumes/Data"  # Here a Mac has the folders of its users once more.
 
 
 def read_folder_roots():
@@ -2599,6 +2724,8 @@ def names_below(root, path):
 
 
 def in_folder_roots(path):
+    if names_below(WORKSPACE_DIR, path) is not None:
+        return True  # Tasks without a folder run there anyway, and in ~/.paihuo it is hidden.
     if FOLDER_ROOTS is not None:
         return any(names_below(root, path) is not None for root in FOLDER_ROOTS)
     home = os.path.expanduser("~")
@@ -2609,21 +2736,31 @@ def in_folder_roots(path):
     return not same_file(os.path.join(home, names[0]), os.path.join(home, "Library"))
 
 
+def is_above(path, folder):
+    """Whether path is folder or above it, or above the link by which folder is named.
+
+    On a Mac also by way of its data volume.
+    """
+    real = os.path.realpath(folder)
+    ways = (real, os.path.abspath(folder), MAC_DATA + real)
+    return any(names_below(path, way) is not None for way in ways)
+
+
 def exposes_paihuo(path):
     """True inside BASE_DIR, except in the workspace, and in every folder above it.
 
     The same goes for the profiles of the plugins gemini and doubao, if they are
     elsewhere: somebody is signed in there, also when the plugin is not installed.
     """
+    if MAC_NUMBERS.match(path):
+        return True  # It may be.
     for env_name in ("GEMINI_CHROME_PROFILE", "DOUBAO_PROFILE"):
         profile = os.environ.get(env_name)
-        profile = profile and os.path.join(BASE_DIR, profile)  # As the plugins do.
-        if profile and (
-            names_below(profile, path) is not None
-            or names_below(path, os.path.realpath(profile)) is not None
-        ):
-            return True
-    if names_below(path, os.path.realpath(BASE_DIR)) is not None:
+        if profile:
+            profile = os.path.join(BASE_DIR, profile)  # As the plugins do.
+            if names_below(profile, path) is not None or is_above(path, profile):
+                return True
+    if is_above(path, BASE_DIR):
         return True
     names = names_below(BASE_DIR, path)
     return names is not None and not same_file(
@@ -2693,7 +2830,7 @@ def last_folder(entry):
     """agent_folder() for the next turn of a session: is its folder still allowed?"""
     folder = entry.get("folder")
     if folder == os.path.realpath(WORKSPACE_DIR):
-        folder = None  # It is allowed, but not as a folder that somebody asks for.
+        folder = None  # A task without a folder may run there whatever is set by now.
     return agent_folder(folder)
 
 
@@ -2763,6 +2900,8 @@ def open_acp_session(target_id, target, text, run, folder, extra, batch_yield=Fa
             remove_folder(files_folder(sid))
         finally:
             drop_live_acp(client)  # Not earlier: the next one may need the same app.
+        if STOPPING.is_set():
+            return no_slot("acp")  # It was paihuo that has ended the agent.
         return agent_failed("acp start failed", reason)
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
@@ -2786,7 +2925,7 @@ def local_show_stdout(sid, limit, offset):
     real = resolve_local_sid(sid)
     if not real:
         return None
-    entry = registry_session(real) or {}
+    entry = ended_entry(real, registry_session(real) or {})
     text = shown_text(real, entry)
     items = []
     if text:
@@ -2804,10 +2943,12 @@ def local_show_stdout(sid, limit, offset):
     return fit_show_json(data)
 
 
-def acp_target_of(entry):
+def acp_target_of(entry, options=None):
     """(target of a session as the config has it now, None), or (None, refusal).
 
     Not as it was at the start: rights that were taken away since stay away.
+    `options` are those of the /send that opens it again: a plugin that refuses the
+    last model would else never hear of another one.
     """
     kind, _colon, name = str(entry.get("target")).partition(":")
     gone = 410, {"error": "acp target is gone"}
@@ -2824,9 +2965,10 @@ def acp_target_of(entry):
         return None, gone
     if not plugin["multi_turn"]:
         return None, (400, {"error": "acp session cannot send"})
-    options = [key for key in ("model", "effort") if key in plugin["accepts"]]
-    options = {key: entry[key] for key in options if entry.get(key)}
-    return plugin_target(plugin, name, options), None
+    changed = {k: v for k, v in (options or {}).items() if k in plugin["accepts_on_send"]}
+    last = {key: entry.get(key) for key in ("model", "effort") if key in plugin["accepts"]}
+    told = {key: value for key, value in dict(last, **changed).items() if value}
+    return plugin_target(plugin, name, told), None
 
 
 def acp_runs_on(sid, entry):
@@ -2845,7 +2987,7 @@ def acp_runs_on(sid, entry):
     return False
 
 
-def reopen_acp(sid, entry, old):
+def reopen_acp(sid, entry, old, options=None):
     """Open a session that has ended again, and begin its next turn.
 
     `old` is the process it had, if that is not gone yet. Returns (client, number
@@ -2854,7 +2996,7 @@ def reopen_acp(sid, entry, old):
     deadline = time.monotonic() + ACP_INIT_TIMEOUT_SEC + ACP_REOPEN_SEC
     if not entry or not entry.get("session") or entry.get("archived"):
         return None, 0, (410, {"error": "acp session expired"})
-    target, refusal = acp_target_of(entry)
+    target, refusal = acp_target_of(entry, options)
     if not refusal:
         cwd, refusal = last_folder(entry)
     if not refusal and (old and not old.leave() or acp_runs_on(sid, entry)):
@@ -2881,7 +3023,7 @@ def reopen_acp(sid, entry, old):
             if entry is None or entry.get("removed"):  # The clean-up was faster.
                 refusal = 404, {"error": "sid not found"}
             else:
-                number = client.begin_turn()
+                number = client.begin_turn(options)
                 refusal = None if number else reopen_refusal(client)
     finally:
         if not number:
@@ -2922,7 +3064,7 @@ def reopen_refusal(client, exc=None):
     return agent_failed("acp reopen failed", client.describe(exc))
 
 
-def acp_next_turn(sid, text):
+def acp_next_turn(sid, text, options=None):
     """Returns (status, payload, number of the turn), or None if it is not ACP."""
     client, real = get_live_acp(sid)
     entry = registry_session(real) if real else None
@@ -2935,20 +3077,22 @@ def acp_next_turn(sid, text):
     number = 0
     ended = client is None or (isinstance(entry, dict) and entry.get("expired"))
     if not ended and client.proc is not None and client.proc.poll() is None:
-        number = client.begin_turn()
+        number = client.begin_turn(options)
         if not number and not client.closed:
             return 409, {"error": "acp turn in progress"}, 0
     if not number:
-        client, number, refusal = reopen_acp(real, entry, client)
+        client, number, refusal = reopen_acp(real, entry, client, options)
         if refusal:
             return refusal + (0,)
+    payload = {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}
+    unused = [key for key in options or () if key not in client.told]
     worker = threading.Thread(target=client.run_prompt, args=(text,), daemon=True)
     worker.start()
-    return 200, {"exit_code": 0, "stdout": "", "stderr": "", "sid": real}, number
+    return 200, name_ignored(payload, options, unused), number
 
 
-def acp_send(sid, text):
-    turn = acp_next_turn(sid, text)
+def acp_send(sid, text, options):
+    turn = acp_next_turn(sid, text, options)
     return turn and turn[:2]
 
 
@@ -3007,6 +3151,9 @@ CLI_SESSION_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z._:-]{0,199}")
 CLI_RULE = re.compile(r"(--[\w-]+=)?([\w*:-]+[, ]+)*\w+\(")
 CLI_LIVE = {}
 CLI_LIVE_LOCK = threading.Lock()
+CLI_OPEN_SEC = 20
+CLI_OPENING = set()  # Sessions whose `open` command runs. Also under CLI_LIVE_LOCK.
+CLI_OPENED = "opened in the app of the agent: go on there"
 
 
 def resolve_cli_exec_path(value):
@@ -3066,11 +3213,19 @@ def parse_cli_session(item):
     ours = any("{id}" in a for a in new)
     if ours == ("session_id" in item) or not any("{id}" in a for a in resume):
         return None
+    # A whole command: it shows the conversation in the app of the agent.
+    opener = item.get("open", [])
+    if not isinstance(opener, list) or any(not isinstance(a, str) for a in opener):
+        return None
+    if "open" in item and not any("{id}" in a for a in opener[1:]):
+        return None
     return {
         "new": [resolve_cli_exec_path(a) for a in new],
         "resume": [resolve_cli_exec_path(a) for a in resume],
         "session_path": paths["session_id"],
         "error_path": paths["error"],
+        # Only the command may be a path: codex://threads/{id} looks like one.
+        "open": [resolve_cli_exec_path(a) for a in opener[:1]] + opener[1:],
     }
 
 
@@ -3528,7 +3683,7 @@ def cli_next_turn(sid, text):
         return 400, {"error": "cli session cannot send"}, 0
     job = new_cli_job(target)
     with CLI_LIVE_LOCK:
-        if real in CLI_LIVE:
+        if real in CLI_LIVE or real in CLI_OPENING:
             return 409, {"error": "cli turn in progress"}, 0
         if STOPPING.is_set() or len(CLI_LIVE) >= CLI_MAX_CONCURRENT:
             return no_slot("cli") + (0,)
@@ -3536,12 +3691,14 @@ def cli_next_turn(sid, text):
     entry = None
     try:
         cwd, session, refusal = cli_next_place(real, target)
+        if not refusal and (registry_session(real) or {}).get("opened"):
+            # paihuo does not see the turns of the app, and only one may write.
+            refusal = 410, {"error": CLI_OPENED}
         if not refusal:
             args = cli_turn_args(target, session, "resume")
-            # First: if the disk is full, the old log has to stay.
-            update_registry_session(real, {"session": session})
+            first = {"session": session}
             fields = {"extract": target["extract"], "preview": text[:80]}
-            entry, refusal = begin_cli_turn(real, **fields)
+            entry, refusal = begin_cli_turn(real, first, **fields)
     finally:
         if entry is None:
             with CLI_LIVE_LOCK:
@@ -3574,6 +3731,103 @@ def cli_send(sid, text):
     return turn and turn[:2]
 
 
+def run_in_terminal(cmd, timeout, **options):
+    """(exit code, the end of what it wrote) of a command that may want a terminal.
+
+    What it leaves behind, such as an app, is neither waited for nor ended. A command
+    that takes too long is ended with all that it started; when paihuo stops, that is
+    soon.
+    """
+    ours, its = os.openpty()
+    try:
+        os.set_blocking(ours, False)
+        deadline = time.monotonic() + timeout
+        proc = subprocess.Popen(
+            cmd, stdin=its, stdout=its, stderr=its, start_new_session=True, **options
+        )
+        output = b""
+        while True:
+            if STOPPING.is_set():
+                deadline = min(deadline, time.monotonic() + A2A_LAST_ANSWER_SEC)
+            # Asked before the read, so that its last words are not missed.
+            ended, late = proc.poll() is not None, time.monotonic() > deadline
+            try:
+                part = os.read(ours, 4096)
+            except BlockingIOError:
+                part = b""
+            output = (output + part)[-MAX_CHARS:]
+            if late or (ended and not part):
+                # Without the titles, colors and carriage returns that a terminal gets.
+                codes = r"\r|\x1b\][^\x07\x1b]*(\x07|\x1b\\)"
+                codes += r"|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]"
+                text = re.sub(codes, "", output.decode("utf-8", "replace"))
+                if ended:
+                    return proc.returncode, text
+                kill_process_group(proc)
+                raise subprocess.TimeoutExpired(cmd, timeout, text)
+            if not part:
+                time.sleep(0.02)
+    finally:
+        os.close(its)  # Not before: a read fails if nobody has the other end.
+        threading.Thread(target=read_on, args=(ours,), daemon=True).start()
+
+
+def read_on(ours):
+    """Until nobody has the other end: an app that writes there would get an error."""
+    os.set_blocking(ours, True)
+    with open(ours, "rb", buffering=0) as terminal:
+        try:
+            while terminal.read(4096):
+                pass
+        except OSError:  # So Linux says that it is over.
+            pass
+
+
+def cli_open(sid):
+    """Show the conversation in the app of the agent. From then on it goes on there."""
+    real = resolve_cli_sid(sid)
+    entry = registry_session(real) if real else None
+    if not is_cli_entry(entry):
+        return None
+    target = cli_target_of(entry)
+    if not target.get("open"):
+        return 400, {"error": "cli target has no open"}
+    with CLI_LIVE_LOCK:
+        # Until this is over, no turn can begin: a /send in between is told 409.
+        if real in CLI_LIVE or real in CLI_OPENING:
+            return 409, {"error": "cli turn in progress"}
+        if STOPPING.is_set():
+            return no_slot("cli")
+        CLI_OPENING.add(real)
+    try:
+        cwd, session, refusal = cli_next_place(real, target)
+        return refusal or open_conversation(real, target, session, cwd)
+    finally:
+        with CLI_LIVE_LOCK:
+            CLI_OPENING.discard(real)
+
+
+def open_conversation(sid, target, session, cwd):
+    """Run the `open` command of a session that is in CLI_OPENING."""
+    before = (registry_session(sid) or {}).get("opened")
+    # First: if paihuo ends in between, the app may have the conversation.
+    update_registry_session(sid, {"opened": True})
+    cmd = [a.replace("{id}", session) for a in target["open"]]
+    try:
+        code, output = run_in_terminal(cmd, CLI_OPEN_SEC, cwd=cwd, env=child_env())
+    except subprocess.TimeoutExpired as exc:
+        # It may be open by now: the mark stays. Or it asked something, and nobody saw it.
+        said = {"exit_code": 124, "stdout": "", "stderr": exc.output}
+        return 504, dict(said, error="timeout")
+    except (OSError, ValueError) as exc:
+        code, output = 127, "`open` in cli-targets.json cannot start: %s" % exc
+    if code and not output.strip():
+        output = "`open` ended with exit code %d and said nothing" % code
+    if code and not before:
+        with_registry(lambda data: data["sessions"].get(sid, {}).pop("opened", None))
+    return 200, {"exit_code": code, "stdout": "", "stderr": output if code else ""}
+
+
 def stop_cli_job(sid, reason="", only=None):
     """End a running job and wait until its outcome is recorded.
 
@@ -3604,7 +3858,7 @@ def cli_stop(sid):
     if not ended and cli_runs_on(real, entry):
         return 409, {"error": RUNS_ON}
     payload = {"exit_code": 0, "stdout": "", "stderr": ""}
-    if cli_conversation(real, entry, cli_target_of(entry)):
+    if cli_conversation(real, entry, cli_target_of(entry)) and not entry.get("opened"):
         payload["note"] = SESSION_STAYS
     return 200, payload
 
@@ -3633,18 +3887,19 @@ def add_report_suffix(text):
 
 
 def name_ignored(payload, body, keys=("model", "effort")):
-    """Say which /start options the target does not use."""
+    """Say which options of /start or /send the target does not use."""
     ignored = [key for key in keys if body.get(key)]
     if "sid" in payload and ignored:
         return dict(payload, ignored=ignored)
     return payload
 
 
-def begin_cli_turn(sid, **more):
+def begin_cli_turn(sid, first=None, **more):
     """Record the next turn of a session, which has its job in CLI_LIVE already.
 
-    `more` are further fields of its entry. Returns (the entry, None), or
-    (None, refusal) without the job.
+    `more` are further fields of its entry, and `first` those that have to be there
+    before its log is gone. Returns (the entry, None), or (None, refusal) without
+    the job.
     """
 
     def mutate(data):
@@ -3675,6 +3930,8 @@ def begin_cli_turn(sid, **more):
 
     entry = None
     try:
+        # First: if the disk is full, the old log has to stay.
+        update_registry_session(sid, first or {})
         entry, refusal = with_registry(mutate)
     finally:
         if entry is None:
@@ -3957,6 +4214,14 @@ MCP_TOOLS = [
                     "type": "boolean",
                     "description": "Vibe Island sessions only: passed on to Island as --steer.",
                 },
+                "model": {
+                    "type": "string",
+                    "description": "Model from this turn on. Only some plugins take it; if the target of another local session does not, 'ignored' says so.",
+                },
+                "effort": {
+                    "type": "string",
+                    "description": "Thinking level from this turn on, see model.",
+                },
             },
             "required": ["sid", "text"],
             "additionalProperties": False,
@@ -3979,6 +4244,21 @@ MCP_TOOLS = [
             "End a session if it is still running, and hide it from sessions. "
             "Its log stays, so show can still read it, but send cannot continue it; "
             "a Vibe Island session is archived by Vibe Island itself."
+        ),
+        "annotations": MCP_ACTS,
+        "inputSchema": MCP_SID_INPUT,
+    },
+    {
+        "name": "open",
+        "description": (
+            "Show the conversation of a finished CLI session in the desktop app of the "
+            "agent, on the computer that has the session. Only when the user asks for "
+            "it: it should bring the app to the front, and from then on the user goes "
+            "on there and send is refused. exit_code 0 only says that the command "
+            "worked: ask the user whether the app shows the conversation. After the "
+            "error timeout the app may have it as well: ask the user. With any other "
+            "exit_code it did not open: tell the user the reason in stderr; send works "
+            "as it did before."
         ),
         "annotations": MCP_ACTS,
         "inputSchema": MCP_SID_INPUT,
@@ -4279,6 +4559,8 @@ def moved_target(target, name):
 def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC):
     if not isinstance(body, dict):
         return 400, {"error": "JSON object required"}
+    if DISPATCH_PAUSED.is_set():
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     if "tasks" in body:
         return exec_start_batch(body, hop=hop, wait_default=wait_default)
     target = body.get("target")
@@ -4390,6 +4672,7 @@ def own_run_rows(sids, with_island, last_seen, since):
     Returns (rows, None), or (None, the refusal) if Island did not answer.
     """
     rows = []
+    asked = time.monotonic()
     if with_island:
         code, stdout, stderr, timed_out = island_sessions(since)
         if timed_out:
@@ -4417,7 +4700,8 @@ def own_run_rows(sids, with_island, last_seen, since):
         elif now - last_seen[sid] >= WAIT_MISSING_SEC:
             # Archived or closed in Island: it will never report done.
             activity = "missing"
-        found[sid] = {"sid": sid, "activity": activity, **details(row or {})}
+        row = {"sid": sid, "activity": activity, **details_elsewhere(row or {})}
+        found[sid] = not_from_before(row, asked)
     return found, None
 
 
@@ -4582,40 +4866,137 @@ def format_fanin_summary(rows, counts):
     return "\n".join(lines)[:FANOUT_SUMMARY_MAX]
 
 
-def fetch_node_result(sid, timeout_s=10):
+def send_elsewhere(sid, send, steer=False):
+    """send() a message to a session on a node or in Vibe Island, and remember it.
+
+    They know only the conclusion of the latest turn, and a message may begin one.
+    So from now on nobody may take that for the one of the turn before: not only
+    when the answer is here, because the next turn may be over by then.
+    """
+    # How many are on their way, and when the last one of either kind was taken.
+    never = {"on their way": 0, "plain": float("-inf"), "steer": float("-inf")}
+    with MESSAGES_LOCK:
+        noted = MESSAGES.setdefault(sid, dict(never))
+        noted["on their way"] += 1
+    taken = True
     try:
-        route = session_route(sid, False)
-    except NodeError:
-        return ""
+        status, payload = send()
+        refused = 400 <= status < 500 or status == 503 or payload.get("exit_code")
+        taken = status == 504 or not refused  # After a timeout nobody knows.
+        return status, payload
+    except NodeError as exc:
+        taken = exc.status >= 500 and exc.payload["error"] not in NODE_DID_NOTHING
+        raise
+    finally:
+        with MESSAGES_LOCK:
+            noted["on their way"] -= 1
+            if taken:
+                noted["steer" if steer else "plain"] = time.monotonic()
+            elif noted == never:
+                del MESSAGES[sid]
+
+
+def same_session(one, other):
+    """Whether two sids may name one session: a beginning is enough, as in match_session_row()."""
+    one, other = sorted((one, other), key=len)
+    return one == other or (len(one.split("/", 1)[-1]) >= 6 and other.startswith(one))
+
+
+def got_message(sid, since, over=None):
+    """Whether a message has gone into a session elsewhere since then, or is on its way.
+
+    With `steer` it goes into the turn that runs, and that one is still the turn of
+    its task. So for a task such a message counts only since the turn was `over`.
+    """
+    over = since if over is None else over
+    with MESSAGES_LOCK:
+        return any(
+            same_session(known, sid)
+            and (noted["on their way"] or noted["plain"] >= since or noted["steer"] >= over)
+            for known, noted in MESSAGES.items()
+        )
+
+
+def not_from_before(row, asked):
+    """The row of a session elsewhere, by an answer that was `asked` for then.
+
+    If a message has come since, the answer may be from before it: it does not show
+    that the turn is over, and somebody has to ask again.
+    """
+    late = row["activity"] in WAIT_DONE and got_message(row["sid"], asked)
+    return dict(row, activity=None) if late else row
+
+
+ANOTHER_MESSAGE = {"error": "another message has gone into the session"}
+
+
+def no_conclusion(payload):
+    """The fields of a row whose turn is over, but nobody can say how it went."""
+    reason = one_line(payload.get("error"))[:NODE_REASON_MAX] or "show failed"
+    way = "wait again, or use show with extract=result"
+    if payload is ANOTHER_MESSAGE:
+        way = "wait with sids, or use show with extract=result, for that of the latest turn"
+    error = "the turn is over, but its conclusion could not be fetched: %s (%s)"
+    return {
+        "result": "",
+        "error": error % (way, reason),
+        "stderr": clip(payload.get("stderr")),
+    }
+
+
+def ask_for_result(sid, limit):
+    """`show` with extract=result, from the node that has the session or from Vibe Island."""
+    route = session_route(sid, False)
     if route is None:
-        return ""
+        return exec_show_extract_result(sid)
     node, name = route
     path = "/show?" + urlencode({"sid": name, "extract": "result"})
-    try:
-        status, payload = ask_node(node, "GET", path, min(timeout_s, NODE_CALL_SEC))
-    except NodeError:
-        return ""
-    if status == 200 and payload.get("found"):
-        return payload.get("result") or ""
-    return ""
+    status, payload = ask_node(node, "GET", path, limit)
+    if status == 200 and not isinstance(payload.get("found"), bool):
+        problem = "it does not say whether there is a conclusion"
+        raise NodeError(502, "invalid answer from node", node, problem)
+    return status, payload
 
 
-def fetch_node_results(sids):
-    if not sids:
-        return {}
-    deadline = time.monotonic() + min(10, NODE_CALL_SEC)
-    results = {}
+def fetch_result(sid, deadline, since, over=None):
+    """What the conclusion of a turn that is over adds to its row.
+
+    The node or Vibe Island may be restarting just now, so an error is asked about
+    again until the deadline. A slow answer may take all of the time. If the session
+    has got a message in the meantime, the conclusion may be that of a later turn.
+    """
+    while True:
+        try:
+            status, payload = ask_for_result(sid, max(1, deadline - time.monotonic()))
+            again = status == 200 or status >= 500
+        except NodeError as exc:
+            status, payload, again = exc.status, exc.payload, exc.again
+        except (OSError, ValueError, RuntimeError) as exc:
+            status, payload, again = 500, {"error": str(exc)}, True
+        if got_message(sid, since, over):
+            return no_conclusion(ANOTHER_MESSAGE)
+        # Vibe Island may have failed, which is a 200 as well.
+        if status == 200 and (payload.get("found") or not payload.get("exit_code")):
+            return {"result": normalize_result_line(payload.get("result"))}
+        again = again and time.monotonic() + NODE_RETRY_SEC < deadline
+        if not again or STOPPING.wait(NODE_RETRY_SEC):
+            return no_conclusion(payload)
+
+
+def fetch_node_results(asked, deadline):
+    """`asked` has for each sid the time of the question that showed the end of its turn."""
+    late = no_conclusion({"error": "no answer from node"})
+    results = dict.fromkeys(asked, late)
 
     def fetch(sid):
-        left = max(1, deadline - time.monotonic())
-        results[sid] = fetch_node_result(sid, timeout_s=left)
+        results[sid] = fetch_result(sid, deadline, asked[sid])
 
-    threads = [threading.Thread(target=fetch, args=(sid,), daemon=True) for sid in sids]
+    threads = [threading.Thread(target=fetch, args=(sid,), daemon=True) for sid in asked]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join(max(0.0, deadline - time.monotonic()))
-    return {sid: results.get(sid, "") for sid in sids}
+    for thread in threads:  # The last question has a second.
+        thread.join(max(0.0, deadline + 1 - time.monotonic()))
+    return dict(results)
 
 
 def get_batch_run(run):
@@ -4657,6 +5038,7 @@ class BatchRun(object):
         self.cancel_reason = ""
         self._next_index = 0
         self._remaining = len(specs)
+        self._ends = {}  # sid of ours -> the end of its first turn, once the next one has begun
         self.tasks = []
         for spec in specs:
             self.tasks.append(
@@ -4678,6 +5060,9 @@ class BatchRun(object):
                     "began": None,
                     "timed_out": False,
                     "finished": False,
+                    "no_conclusion": False,
+                    "over": None,
+                    "ended": None,
                 }
             )
         if not self.tasks:
@@ -4693,6 +5078,29 @@ class BatchRun(object):
             if not self.cancel_reason:
                 self.cancel_reason = reason
         self.cancelled.set()
+        with DISPATCH_GATE_COND:
+            DISPATCH_GATE_COND.notify_all()
+
+    def _wait_while_paused(self):
+        """Hold queued batch tasks while local dispatch is paused."""
+        with DISPATCH_GATE_COND:
+            while (
+                DISPATCH_PAUSED.is_set()
+                and not self.cancelled.is_set()
+                and not STOPPING.is_set()
+            ):
+                DISPATCH_GATE_COND.wait()
+
+    def keep_end(self, sid, state):
+        """A session of ours begins its next turn, and this is how the last one has ended."""
+        if state["activity"] in WAIT_DONE:
+            state = dict(state, result=normalize_result_line(state["result"]))
+            self._ends.setdefault(sid, state)
+
+    def _state(self, sid, entry):
+        """What the turn of a task is doing, or how it has ended. A later one does not count."""
+        state = local_state(sid, entry)  # First: the next turn may begin at any moment.
+        return self._ends.get(sid, state)
 
     def _set_task(self, idx, **fields):
         with self.lock:
@@ -4715,7 +5123,7 @@ class BatchRun(object):
                 self.done.set()
 
     def _mark_failed(self, idx, reason, activity="failed", stderr="", timed_out=False, duration_sec=None, exit_code=None):
-        clean_reason = one_line(reason) or "failed"
+        clean_reason = clip(one_line(reason)) or "failed"
         updates = {
             "activity": activity,
             "error": clean_reason,
@@ -4729,6 +5137,27 @@ class BatchRun(object):
         if exit_code is not None:
             updates["process_exit_code"] = exit_code
         self._set_task(idx, **updates)
+
+    def _turn_is_over(self, idx, sid, row, asked):
+        """Take what a node or Vibe Island says of a task, `asked` for then. Is its turn over?"""
+        fields = dict({"attention": ""}, **details_elsewhere(row))
+        fields["activity"] = row.get("activity")
+        self._set_task(idx, attention=fields["attention"])
+        task = self.tasks[idx]
+        if fields["activity"] in WAIT_DONE:
+            if not task["ended"]:  # From now on, no message goes into this turn any more.
+                self._set_task(idx, ended=fields, over=time.monotonic())
+            if got_message(sid, asked):
+                return False  # This may be from before the message, so it has to be asked again.
+            # Since the start: a message may have come before anybody saw the end of the turn.
+            deadline = time.monotonic() + FANOUT_FETCH_SEC
+            found = fetch_result(sid, deadline, self.created, task["over"])
+            self._set_task(idx, no_conclusion="error" in found, **fields, **found)
+            return True
+        if task["ended"] and fields["activity"] is not None:  # It runs again: that is the next turn.
+            self._set_task(idx, **task["ended"], **no_conclusion(ANOTHER_MESSAGE))
+            return True
+        return False
 
     def _worker(self):
         while True:
@@ -4745,20 +5174,23 @@ class BatchRun(object):
                 self._finish_task(idx)
 
     def _start_with_backpressure(self, idx, body, timeout_cap):
-        admit_cap = timeout_cap if timeout_cap is not None else FANOUT_SLOT_WAIT_SEC
-        admit_deadline = time.monotonic() + admit_cap
+        admit_remaining = float(
+            timeout_cap if timeout_cap is not None else FANOUT_SLOT_WAIT_SEC
+        )
         while True:
+            self._wait_while_paused()
             if self.cancelled.is_set() or STOPPING.is_set():
                 reason = self.cancel_reason or "paihuo is stopping"
                 self._mark_failed(idx, reason)
                 return None
+            attempt_start = time.monotonic()
             try:
                 status, payload = exec_start(body, hop=self.hop, batch_yield=True)
             except NodeError as exc:
                 status, payload = exc.status, exc.payload
             if status == 200:
-                sid = payload.get("sid")
-                if isinstance(sid, str) and sid:
+                # Of a node only such a sid is recorded, too.
+                if is_remote_id(payload.get("sid")):
                     return payload
                 reason = (
                     payload.get("stderr")
@@ -4772,11 +5204,28 @@ class BatchRun(object):
                     stderr=payload.get("stderr") or "",
                 )
                 return None
+            if (
+                status == 503
+                and payload.get("code") == "dispatch_paused"
+                and not payload.get("node")
+                and not self.cancelled.is_set()
+                and not STOPPING.is_set()
+            ):
+                continue
             if status == 429 and not self.cancelled.is_set() and not STOPPING.is_set():
-                left = admit_deadline - time.monotonic()
-                if left > 0:
+                admit_remaining -= max(0.0, time.monotonic() - attempt_start)
+                if admit_remaining > 0:
                     delay = NODE_RETRY_SEC if payload.get("node") else FANOUT_POLL_SEC
-                    self.cancelled.wait(min(delay, left))
+                    wait_for = min(delay, admit_remaining)
+                    wait_start = time.monotonic()
+                    with DISPATCH_GATE_COND:
+                        if (
+                            not DISPATCH_PAUSED.is_set()
+                            and not self.cancelled.is_set()
+                            and not STOPPING.is_set()
+                        ):
+                            DISPATCH_GATE_COND.wait(wait_for)
+                    admit_remaining -= max(0.0, time.monotonic() - wait_start)
                     continue
                 err = one_line(payload.get("error") or "concurrency limit")
                 reason = "concurrency limit timeout: %s" % err
@@ -4802,6 +5251,8 @@ class BatchRun(object):
         if payload is None:
             return
         sid = payload["sid"]
+        ignored = payload.get("ignored")
+        ignored = ignored if isinstance(ignored, list) else []
         began = time.monotonic()
         self._set_task(
             idx,
@@ -4809,7 +5260,7 @@ class BatchRun(object):
             status="running",
             activity="processing",
             began=began,
-            ignored=payload.get("ignored"),
+            ignored=[key for key in PLUGIN_OPTIONS if key in ignored],
         )
         task_deadline = (began + timeout_cap) if timeout_cap is not None else None
         real_local = resolve_local_sid(sid)
@@ -4849,7 +5300,7 @@ class BatchRun(object):
                     duration_sec=round(time.monotonic() - began, 1),
                 )
                 return
-            state = local_state(sid, entry)
+            state = self._state(sid, entry)
             activity = state.get("activity")
             if activity in WAIT_DONE:
                 self._set_task(
@@ -4865,7 +5316,7 @@ class BatchRun(object):
             if deadline is not None and now >= deadline:
                 # Re-check once before stopping in case the task finished right at the deadline.
                 latest_entry = registry_session(sid) or {}
-                latest = local_state(sid, latest_entry)
+                latest = self._state(sid, latest_entry)
                 if latest.get("activity") in WAIT_DONE:
                     self._set_task(
                         idx,
@@ -4917,6 +5368,7 @@ class BatchRun(object):
                 )
                 return
             window_end = deadline if deadline is not None else now + WAIT_DEFAULT_SEC
+            asked = now
             for status, payload, again in node_waits(node, name, window_end):
                 if self.cancelled.is_set() or STOPPING.is_set():
                     reason = self.cancel_reason or "paihuo is stopping"
@@ -4927,17 +5379,7 @@ class BatchRun(object):
                 if status == 200:
                     error_since = None
                     lost_since = None
-                    activity = payload.get("activity")
-                    if activity in WAIT_DONE:
-                        result = normalize_result_line(fetch_node_result(sid))
-                        self._set_task(
-                            idx,
-                            activity=activity,
-                            result=result,
-                            duration_sec=payload.get("duration_sec"),
-                            process_exit_code=payload.get("process_exit_code"),
-                            attention=payload.get("attention") or "",
-                        )
+                    if self._turn_is_over(idx, sid, payload, asked):
                         return
                 elif status == 404 and payload.get("error") == "sid not found":
                     cur = time.monotonic()
@@ -4950,7 +5392,11 @@ class BatchRun(object):
                             duration_sec=round(cur - began, 1),
                         )
                         return
-                elif status == 410 or not again:
+                # Without `node` it is an error of the node itself: a 5xx may
+                # pass, such as the one for its Vibe Island.
+                elif status == 410 or not (
+                    again or (status >= 500 and "node" not in payload)
+                ):
                     reason = payload.get("error") or ("HTTP %d" % status)
                     self._mark_failed(
                         idx,
@@ -4981,9 +5427,11 @@ class BatchRun(object):
                         duration_sec=round(time.monotonic() - began, 1),
                     )
                     return
+                asked = time.monotonic()
 
     def _wait_island(self, idx, sid, began, deadline, timeout_cap):
-        last_seen = began
+        last_seen = looked = began
+        error_since = None
         while True:
             if self.cancelled.is_set() or STOPPING.is_set():
                 reason = self.cancel_reason or "paihuo is stopping"
@@ -4991,8 +5439,11 @@ class BatchRun(object):
                     idx, reason, duration_sec=round(time.monotonic() - began, 1)
                 )
                 return
+            asked = time.monotonic()
             row, err, detail = lookup_session(sid, began)
             now = time.monotonic()
+            before, looked = looked, now
+            error_since = (error_since or now) if err and err != "missing" else None
             if err == "missing":
                 if now - last_seen >= WAIT_MISSING_SEC:
                     self._mark_failed(
@@ -5003,35 +5454,21 @@ class BatchRun(object):
                     )
                     return
             elif err:
-                reason = detail or err
-                if err == "timeout":
-                    reason = "island timeout"
-                self._mark_failed(
-                    idx,
-                    reason,
-                    stderr=detail or "",
-                    duration_sec=round(now - began, 1),
-                )
-                return
+                last_seen += now - before  # It did not say that the session is gone.
+                if now - error_since >= FANOUT_NODE_ERROR_SEC:
+                    reason = detail or err
+                    if err == "timeout":
+                        reason = "island timeout"
+                    self._mark_failed(
+                        idx,
+                        reason,
+                        stderr=detail or "",
+                        duration_sec=round(now - began, 1),
+                    )
+                    return
             else:
                 last_seen = now
-                activity = row.get("activity")
-                if activity in WAIT_DONE:
-                    found_result = ""
-                    try:
-                        ex_status, ex_payload = exec_show_extract_result(sid)
-                        if ex_status == 200 and ex_payload.get("found"):
-                            found_result = ex_payload.get("result") or ""
-                    except (OSError, ValueError, RuntimeError) as exc:
-                        sys.stderr.write("batch extract %s failed: %s\n" % (sid, exc))
-                    self._set_task(
-                        idx,
-                        activity=activity,
-                        result=normalize_result_line(found_result),
-                        duration_sec=row.get("duration_sec"),
-                        process_exit_code=row.get("process_exit_code"),
-                        attention=row.get("attention") or "",
-                    )
+                if self._turn_is_over(idx, sid, row, asked):
                     return
             if deadline is not None and now >= deadline:
                 self._stop_quietly(sid, remote=False)
@@ -5117,8 +5554,40 @@ class BatchRun(object):
                 return True
         return False
 
+    def _fetch_again(self, timeout_s):
+        """Ask once more for the conclusions that did not come."""
+        with self.lock:
+            tasks = {t["sid"]: t for t in self.tasks if t["no_conclusion"]}
+            for sid, task in list(tasks.items()):
+                if got_message(sid, self.created, task["over"]):
+                    tasks.pop(sid).update(no_conclusion(ANOTHER_MESSAGE))
+        if not tasks:
+            return
+        # Not only for the conclusion: a message from elsewhere shows in the activity.
+        _status, answer = exec_wait_sids(list(tasks), timeout_s)
+        blank = {"attention": "", "error": "", "stderr": ""}
+        with self.lock:
+            for row in answer["sessions"]:
+                task, activity = tasks[row["sid"]], row["activity"]
+                if not task["no_conclusion"]:
+                    continue  # Somebody else was faster.
+                runs = activity is not None and activity not in RUN_DONE
+                if runs or got_message(row["sid"], self.created, task["over"]):
+                    # If it runs again, nobody can see that later: this is for good.
+                    task.update(no_conclusion(ANOTHER_MESSAGE), no_conclusion=not runs)
+                # A FAIL with an error says only that nobody could be asked, not how it went.
+                elif activity in WAIT_DONE and not (row.get("error") and row["result"]):
+                    task.update(dict(blank, no_conclusion="error" in row), **row)
+
     def wait(self, timeout_s, summary=True):
-        self.done.wait(max(0.0, timeout_s))
+        deadline = time.monotonic() + timeout_s
+        # In a thread, because the answer may come long after our timeout. Then it
+        # is there for the next one who waits.
+        args = (min(timeout_s, FANOUT_FETCH_SEC),)
+        thread = threading.Thread(target=self._fetch_again, args=args, daemon=True)
+        thread.start()
+        thread.join(timeout_s)
+        self.done.wait(max(0.0, deadline - time.monotonic()))
         return 200, self.snapshot(summary=summary)
 
 
@@ -5281,6 +5750,8 @@ def _validate_batch_spec(body, wait_default):
 def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
     if STOPPING.is_set():
         return 503, {"error": "paihuo is stopping"}
+    if DISPATCH_PAUSED.is_set():
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     parsed, refusal = _validate_batch_spec(body, wait_default)
     if refusal is not None:
         return refusal
@@ -5371,10 +5842,10 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
     deadline = began + timeout_s
     last_seen = dict.fromkeys(island, began)
     island_active = list(island)
+    island_asked = {}
     island_rows = {}
-    island_failed = {}
     local_rows = {}
-    island_look_at = began
+    island_look_at = island_looked = began
 
     def poll_local():
         for sid, real in local_map.items():
@@ -5392,13 +5863,18 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
                 local_rows[sid] = local_row(real, entry)
 
     def poll_island():
-        nonlocal island_active, island_look_at
+        nonlocal island_active, island_look_at, island_looked
         if not island_active:
             return
+        asked = time.monotonic()
         found, refusal = own_run_rows(island_active, True, last_seen, began)
-        island_look_at = time.monotonic() + WAIT_POLL_SEC
+        now = time.monotonic()
+        before, island_looked = island_looked, now
+        island_look_at = now + WAIT_POLL_SEC
         if refusal:
-            _status, r_payload = refusal
+            status, r_payload = refusal
+            if status == 504 and island_look_at + (now - asked) > deadline:
+                island_look_at = float("inf")  # It would take as long, so not once more.
             island_state = r_payload.get("island")
             if island_state == "not_running":
                 reason = "island not running"
@@ -5407,22 +5883,28 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
             else:
                 reason = one_line(r_payload.get("error") or "sessions failed")
             stderr = clip(r_payload.get("stderr") or "")
+            # The session may go on, so ask again, as with a node. But an Island
+            # that is not there will not answer later either.
+            over = not island_installed()
             for isl_sid in island_active:
                 row = {
                     "sid": isl_sid,
-                    "activity": "failed",
+                    "activity": "failed" if over else None,
                     "duration_sec": None,
                     "process_exit_code": None,
                     "error": reason,
-                    "result": normalize_result_line("FAIL " + reason),
+                    "result": normalize_result_line("FAIL " + reason) if over else "",
                 }
                 if stderr:
                     row["stderr"] = stderr
-                island_failed[isl_sid] = row
-            island_active = []
+                island_rows[isl_sid] = row
+                last_seen[isl_sid] += now - before
+            if over:
+                island_active = []
             return
         for isl_sid in island_active:
             island_rows[isl_sid] = found[isl_sid]
+            island_asked[isl_sid] = asked
         island_active = [
             isl_sid
             for isl_sid in island_active
@@ -5432,8 +5914,6 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
     def current_row(sid):
         if sid in isolated:
             return isolated[sid]
-        if sid in island_failed:
-            return island_failed[sid]
         if sid in local_rows:
             return local_rows[sid]
         if sid in island_rows:
@@ -5443,7 +5923,7 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
         return {"sid": sid, "activity": None, "duration_sec": None, "process_exit_code": None}
 
     def is_terminal(sid):
-        if sid in isolated or sid in island_failed:
+        if sid in isolated:
             return True
         return current_row(sid).get("activity") in RUN_DONE
 
@@ -5483,22 +5963,19 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
         if watch is not None:
             watch.closed = True
 
-    remote_results = {}
-    island_results = {}
     if summary:
-        done_remote = [
-            sid for sid in remote if merged[sid].get("activity") in WAIT_DONE
-        ]
-        if done_remote:
-            remote_results = fetch_node_results(done_remote)
-        for isl_sid in [s for s in island if s not in island_failed]:
+        until = time.monotonic() + FANOUT_FETCH_SEC  # For all of them together.
+        done_remote = {
+            sid: watch.asked[sid]
+            for sid in remote
+            if merged[sid].get("activity") in WAIT_DONE
+        }
+        for sid, found in fetch_node_results(done_remote, until).items():
+            merged[sid] = dict(merged[sid], **found)
+        for isl_sid in [s for s in island if not merged[s].get("error")]:
             if merged[isl_sid].get("activity") in WAIT_DONE:
-                try:
-                    ex_status, ex_payload = exec_show_extract_result(isl_sid)
-                    if ex_status == 200 and ex_payload.get("found"):
-                        island_results[isl_sid] = ex_payload.get("result") or ""
-                except (OSError, ValueError, RuntimeError) as exc:
-                    sys.stderr.write("wait_sids extract %s failed: %s\n" % (isl_sid, exc))
+                found = fetch_result(isl_sid, until, island_asked[isl_sid])
+                merged[isl_sid] = dict(merged[isl_sid], **found)
 
     out_rows = []
     for sid in deduped:
@@ -5522,13 +5999,7 @@ def exec_wait_sids(sids, timeout_s, hop=False, summary=True):
         if raw.get("stderr"):
             row["stderr"] = raw["stderr"]
         if summary:
-            if sid in remote_results:
-                res_text = remote_results[sid]
-            elif sid in island_results:
-                res_text = island_results[sid]
-            else:
-                res_text = raw.get("result") or ""
-            row["result"] = normalize_result_line(res_text)
+            row["result"] = normalize_result_line(raw.get("result"))
             row["status"] = classify_branch_status(
                 row["activity"],
                 row["result"],
@@ -5573,7 +6044,7 @@ def exec_show_extract_result(sid):
             "stderr": "",
             **details(state),
         }
-        files = entry.get("files")
+        files = ended_entry(local_sid, entry).get("files")
         if isinstance(files, list) and files and state["activity"] != "processing":
             clean_files = [p for p in files if isinstance(p, str) and p]
             if clean_files:
@@ -5603,7 +6074,8 @@ def exec_show_extract_result(sid):
         try:
             found = extract_result_from_show(stdout)
         except (ValueError, json.JSONDecodeError, TypeError, KeyError):
-            found = None
+            # Not the same as a turn without a conclusion.
+            code, stderr = 1, stderr or "failed to parse show"
     return 200, {
         "exit_code": code,
         "found": found is not None,
@@ -5686,15 +6158,22 @@ def exec_send(body, hop=False):
         return 400, {"error": "sid required"}
     if not isinstance(text, str) or text == "":
         return 400, {"error": "text required"}
+    options = {k: body[k] for k in ("model", "effort") if body.get(k) is not None}
+    for key, value in options.items():
+        if not isinstance(value, str) or not value:
+            return 400, {"error": key + " must be a string"}
     sid = sid.strip()
-    fields = {key: body[key] for key in ("text", "steer") if key in body}
+    fields = {key: body[key] for key in ("text", "steer", "model", "effort") if key in body}
     answer = post_to_node("/send", sid, hop, fields, NODE_MAY_RUN)
     if answer:
         return answer
-    for send in (acp_send, cli_send, remote_send):
+    reply = acp_send(sid, text, options)
+    if reply is not None:
+        return reply
+    for send in (cli_send, remote_send):
         reply = send(sid, text)
         if reply is not None:
-            return reply
+            return reply[0], name_ignored(reply[1], options, options)
     if _resolve_sid(sid, is_moved_entry):
         return 410, {"error": MOVED_SESSION}
     # Not before: the clean-up may just have removed the session.
@@ -5702,9 +6181,10 @@ def exec_send(body, hop=False):
     if problem is not None:
         return problem
     args = ["send", sid, text]
-    if truthy(body.get("steer")):
+    steer = truthy(body.get("steer"))
+    if steer:
         args.append("--steer")
-    return exec_island(args)
+    return send_elsewhere(sid, lambda: exec_island(args), steer)
 
 
 def exec_stop(body, hop=False):
@@ -5736,6 +6216,19 @@ def exec_archive(body, hop=False):
     sid = sid.strip()
     answer = post_to_node("/archive", sid, hop) or local_sid_error(sid)
     return answer or archive_local(sid) or exec_island(["archive", sid])
+
+
+def exec_open(body, hop=False):
+    sid = body.get("sid")
+    if not isinstance(sid, str) or not sid.strip():
+        return 400, {"error": "sid required"}
+    sid = sid.strip()
+    answer = post_to_node("/open", sid, hop)
+    if answer and answer[0] == 404 and answer[1].get("error") == "not found":
+        # That is about the route. Without the session it would be "sid not found".
+        return 404, dict(answer[1], error="node has no /open: update paihuo there")
+    answer = answer or local_sid_error(sid) or cli_open(sid)
+    return answer or (400, {"error": "only cli sessions can open"})
 
 
 def exec_resume(command, body, hop=False):
@@ -5940,6 +6433,8 @@ def _mcp_call_tool(name, arguments, hop):
 
     if name == "archive":
         answer = exec_archive(arguments, hop)
+    elif name == "open":
+        answer = exec_open(arguments, hop)
     elif name in ("resume", "restart"):
         answer = exec_resume(name, arguments, hop)
     elif name == "usage":
@@ -6103,6 +6598,7 @@ def health_payload():
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
         "island": state,
+        "paused": DISPATCH_PAUSED.is_set(),
         **hint,
     }
 
@@ -6516,6 +7012,8 @@ def a2a_continue(sid, entry, text):
 
 
 def a2a_start(target, inbound, text, run, folder):
+    if DISPATCH_PAUSED.is_set():
+        raise a2a_failure({"error": "dispatch paused"})
     start = start_acp_session if target.startswith("acp:") else start_cli_session
     status, payload = start(target[4:], text, run, folder, dict(inbound, turns=[]))
     if status == 200:
@@ -7305,6 +7803,7 @@ class RemoteTurn(object):
 
     def __init__(self, sid):
         self.sid = sid
+        self.caller = threading.current_thread()  # It answers whoever has sent the message.
         self.target = None
         self.token = None
         self.remote = None
@@ -7693,6 +8192,8 @@ def admit_remote(turn):
 
 def remote_failure(error, turn, exc):
     """The reply if a turn could not even begin."""
+    if STOPPING.is_set():
+        return no_slot("a2a")
     reason = clip(without_token(str(exc), turn.token))
     return 502, {"error": error, "stderr": reason, "exit_code": 1, "stdout": ""}
 
@@ -7820,7 +8321,11 @@ def withdraw_question(sid, entry):
             sure = turn.cancel()
     except RemoteError:
         pass
-    turn.end_log(turn.text, sure)
+    with REGISTRY_THREAD_LOCK:
+        # The clean-up may have come before it. Nobody would find a log after that.
+        entry = registry_session(sid)
+        if entry and not entry.get("removed"):
+            turn.end_log(turn.text, sure)
 
 
 # Plugins: a plugin is a folder with a program that speaks ACP and a manifest that
@@ -7834,6 +8339,10 @@ PLUGIN_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PLUGIN_RESERVED = ("acp", "cli", "a2a", "island", "paihuo")
 PLUGIN_VERSION_MAX = 40
 PLUGIN_OPTIONS = ("folder", "model", "effort")
+CHOICES_RULE = (
+    ' must be a list of {"id": "...", "label": "..."}, each id a text of 1 to %d '
+    "characters" % PLUGIN_VERSION_MAX
+)
 PLUGIN_FIELDS = (
     "api",
     "name",
@@ -7843,6 +8352,9 @@ PLUGIN_FIELDS = (
     "args",
     "targets",
     "accepts",
+    "accepts_on_send",
+    "models",
+    "efforts",
     "multi_turn",
     "concurrent",
     "env",
@@ -7906,6 +8418,25 @@ def are_plugin_targets(value):
     return ok and 0 < len(value) == len(set(value))
 
 
+def are_choices(value):
+    """Whether it is a list of what a task can ask for, or left out."""
+    return is_list_of(
+        value,
+        lambda item: isinstance(item, dict)
+        and is_short_text(item.get("id"))
+        and isinstance(item.get("label", ""), (str, type(None))),
+    )
+
+
+def _clean_choices(items):
+    return [
+        {"id": item["id"], "label": item["label"]}
+        if item.get("label") is not None
+        else {"id": item["id"]}
+        for item in items
+    ]
+
+
 def manifest_problems(data, called=None):
     """Everything that is wrong with a manifest, in words.
 
@@ -7914,6 +8445,8 @@ def manifest_problems(data, called=None):
     api, name, cmd = (data.get(key) for key in ("api", "name", "cmd"))
     good_name = matches(PLUGIN_NAME)(name)
     concurrent = data.get("concurrent")
+    accepts = data.get("accepts") if isinstance(data.get("accepts"), list) else []
+    later = [key for key in PLUGIN_OPTIONS[1:] if key in accepts]
     checks = (
         (
             type(api) is int and api == PLUGIN_API,
@@ -7941,6 +8474,13 @@ def manifest_problems(data, called=None):
             is_list_of(data.get("accepts"), lambda value: value in PLUGIN_OPTIONS),
             "accepts must be a list of names out of " + ", ".join(PLUGIN_OPTIONS),
         ),
+        (
+            is_list_of(data.get("accepts_on_send"), lambda value: value in later),
+            "accepts_on_send must be a list of model, effort or both, "
+            "and accepts must have them too",
+        ),
+        (are_choices(data.get("models")), "models" + CHOICES_RULE),
+        (are_choices(data.get("efforts")), "efforts" + CHOICES_RULE),
         (
             isinstance(data.get("multi_turn"), (bool, type(None))),
             "multi_turn must be true or false",
@@ -8003,6 +8543,8 @@ def plugin_config(data, folder, permission, timeout):
         "args": [resolve_acp_exec_path(a, folder) for a in data.get("args") or []],
         "targets": data["targets"],
         "accepts": data.get("accepts") or [],
+        "accepts_on_send": data.get("accepts_on_send") or [],
+        "choices": {k: _clean_choices(data[k]) for k in ("models", "efforts") if data.get(k)},
         "multi_turn": not once,
         "concurrent": data.get("concurrent"),
         "env": data.get("env") or [],
@@ -8079,13 +8621,15 @@ def plugin_target_rows(plugins=None):
     rows = []
     for plugin in load_plugins() if plugins is None else plugins:
         items = [{"name": name} for name in plugin.get("targets", ())]
-        rows += target_rows(plugin["name"], items, plugin.get("tier"))
+        more = target_rows(plugin["name"], items, plugin.get("tier"))
+        rows += [dict(row, **plugin["choices"]) for row in more]
     return rows
 
 
 def plugin_target(plugin, name, options):
     """One target of a plugin for AcpClient. The options are what a task sets."""
-    return dict(plugin, meta={"paihuo": {"target": name, **options}})
+    told = {"target": name, "permission": plugin["permission"], **options}
+    return dict(plugin, meta={"paihuo": told})
 
 
 def plugin_label(plugin):
@@ -8139,13 +8683,47 @@ class PluginCheck(AcpClient):
 
     # All of it, so that no value of a variable in it is cut in two: see hide().
     stderr_keep = ACP_STDERR_MAX
+    ending = False  # A signal sets it for the class: see check_plugin_command().
 
-    def __init__(self, target, folder, say):
+    def __init__(self, target, folder, report):
         AcpClient.__init__(self, "acp-check", target, folder)
-        self.say = say
+        self.report = report
+        self.talker = None  # The thread of talk().
+        self.cut_off = False  # By a signal.
         self.strays = 0  # Lines on stdout that are no messages.
         self.stop_reason = None
         self.ended = None  # How: "itself", "asked" or "forced".
+
+    def talk(self, prompt, multi_turn):
+        """Everything before the end of the plugin, in a thread of its own.
+
+        Raises KeyboardInterrupt if a signal comes first. The signal handler must
+        not raise it: in the middle of a wait that would break a lock.
+        """
+        trouble = []
+
+        def work():
+            try:
+                self.start_process()
+                self.initialize_and_new()
+                if prompt is not None:
+                    check_turn(self, prompt, multi_turn)
+            except BaseException as exc:
+                trouble.append(exc)
+
+        self.talker = threading.Thread(target=work, daemon=True)
+        self.talker.start()
+        while self.talker.is_alive():
+            if self.ending:
+                self.cut_off = True
+                raise KeyboardInterrupt
+            self.talker.join(0.02)
+        if trouble:
+            raise trouble[0]
+
+    def say(self, mark, text):
+        if not self.cut_off:  # Else it is no fault of the plugin.
+            self.report.say(mark, text)
 
     def last_errors(self):
         return ""  # check_session() says it, once.
@@ -8190,6 +8768,11 @@ class PluginCheck(AcpClient):
         if isinstance(result, dict):
             self.stop_reason = result.get("stopReason")
         return AcpClient._turn_fields(self, result)
+
+    def _check_agent(self, waiter):
+        if self.cut_off:
+            raise KeyboardInterrupt  # run_prompt() lets it pass and reads no log.
+        AcpClient._check_agent(self, waiter)
 
     def kill(self):
         if self.proc is not None and self.ended is None:
@@ -8298,12 +8881,9 @@ def check_session(plugin, name, prompt, folder, report):
     """Start a plugin in a folder, talk to it as paihuo does, and end it."""
     # The check ends it, so that it can say how that went.
     target = dict(plugin_target(plugin, name, {}), multi_turn=True)
-    client = PluginCheck(target, folder, report.say)
+    client = PluginCheck(target, folder, report)
     try:
-        client.start_process()
-        client.initialize_and_new()
-        if prompt is not None:
-            check_turn(client, prompt, plugin["multi_turn"])
+        client.talk(prompt, plugin["multi_turn"])
     except KeyboardInterrupt:
         report.say("FAIL", "the check was ended before it was done")
         return
@@ -8314,10 +8894,8 @@ def check_session(plugin, name, prompt, folder, report):
         report.say("FAIL", reason)
         return
     finally:
-        try:
-            client.kill()
-        except KeyboardInterrupt:  # It comes only once: see check_plugin_command().
-            client.kill()
+        client.kill()
+        client.talker.join(5)  # Else it could still write into the folder.
         for thread in (client.reader, client.err_reader):
             if thread is not None:
                 thread.join(5)
@@ -8389,15 +8967,16 @@ def check_plugin_command(args):
     signals = end_signals()
 
     def end(_signum, _frame):
-        # A second one must not disturb the end of the plugin. A window that is
-        # closed can send two.
-        for signum in signals:
-            signal.signal(signum, signal.SIG_IGN)
-        raise KeyboardInterrupt
+        PluginCheck.ending = True  # No exception: see PluginCheck.talk().
 
     for signum in signals:
         signal.signal(signum, end)
-    return check_plugin(options.check_plugin, options.target, options.prompt)
+    try:
+        return check_plugin(options.check_plugin, options.target, options.prompt)
+    finally:
+        # A window that is closed can send two. The second one must not disturb
+        # the end of Python either, which goes back to the default handlers.
+        signal.pthread_sigmask(signal.SIG_BLOCK, signals)
 
 
 # Nodes: a node is the paihuo of another machine. A target or a sid with its name
@@ -8416,6 +8995,7 @@ NODE_REASON_MAX = 300
 NODE_VALUES_MAX = 500_000  # In one answer. A list of sessions of 5 MB has fewer.
 NODE_START_FIELDS = ("text", "report", "folder", "model", "effort")
 NODE_MAY_RUN = "the task may be running all the same: /sessions shows it"
+NODE_DID_NOTHING = ("node unreachable", "node refused the key")
 
 
 class NodeError(Exception):
@@ -8589,6 +9169,17 @@ def start_on_node(node, name, target, body):
     return status, payload
 
 
+def details_elsewhere(said):
+    """details() of what a node or Vibe Island says: anything, and a row has to stay small."""
+    found = details(said)
+    for key in ("duration_sec", "process_exit_code"):
+        if type(found[key]) not in (int, float):
+            found[key] = None
+    if len(json.dumps(found.get("attention"))) > MAX_CHARS:
+        found["attention"] = clip(found["attention"])
+    return found
+
+
 def post_to_node(path, sid, hop, fields=None, not_sure=""):
     """The answer of the node that has the session, None if this machine has it."""
     route = session_route(sid, hop)
@@ -8596,7 +9187,13 @@ def post_to_node(path, sid, hop, fields=None, not_sure=""):
         return None
     node, name = route
     body = dict(fields or {}, sid=name)
-    answer = ask_node(node, "POST", path, NODE_CALL_SEC, body, not_sure)
+
+    def ask():
+        return ask_node(node, "POST", path, NODE_CALL_SEC, body, not_sure)
+
+    # Only Vibe Island knows `steer`. With a session of paihuo it is a message like any other.
+    steer = truthy(body.get("steer")) and not LOCAL_SID.fullmatch(name)
+    answer = send_elsewhere(sid, ask, steer) if path == "/send" else ask()
     return pass_on(node, *answer)
 
 
@@ -8661,6 +9258,7 @@ class NodeWatch(object):
         self.deadline = deadline
         self.closed = False
         self.news = threading.Event()  # A session is over.
+        self.asked = {}  # When the question went out whose answer is in the row.
         self.rows = {}
         self.threads = []
         for sid in sids:
@@ -8679,11 +9277,13 @@ class NodeWatch(object):
 
     @staticmethod
     def row(sid, activity, payload):
-        said = {key: payload[key] for key in ("error", "stderr") if payload.get(key)}
-        return {"sid": sid, "activity": activity, **details(payload), **said}
+        said = {k: clip(payload[k]) for k in ("error", "stderr") if payload.get(k)}
+        activity = activity and clip(activity)
+        return {"sid": sid, "activity": activity, **details_elsewhere(payload), **said}
 
     def follow(self, sid, node, name):
         lost = None  # Since when the node does not know the session.
+        asked = time.monotonic()
         for status, payload, _again in node_waits(node, name, self.deadline):
             if self.closed:
                 return
@@ -8696,10 +9296,12 @@ class NodeWatch(object):
                     activity = "missing"
             else:
                 lost = None
-            self.rows[sid] = self.row(sid, activity, payload)
-            if activity in RUN_DONE:
+            self.asked[sid] = asked
+            self.rows[sid] = row = not_from_before(self.row(sid, activity, payload), asked)
+            if row["activity"] in RUN_DONE:
                 self.news.set()
                 return
+            asked = time.monotonic()
 
     def take_last_answers(self):
         """The time is up, but the answers of the nodes may be on their way."""
@@ -8788,6 +9390,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+    def parse_request(self):
+        """Take UTF-8 in the address as if it were percent-encoded: curl does not do that.
+
+        http.server takes each byte for a character, and some of them for spaces.
+        """
+        self.raw_requestline = re.sub(
+            rb"[\x80-\xff]", lambda byte: b"%%%02X" % ord(byte[0]), self.raw_requestline
+        )
+        return super().parse_request()
 
     def _send(self, status, body, content_type, headers=None):
         if isinstance(body, str):
@@ -9047,6 +9659,58 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._guard(self._route_post)
 
+    def _events_response(self, qs):
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host") or ""
+        if (
+            origin is not None
+            and not MCP_LOCAL_ORIGIN.fullmatch(origin)
+            and not (host and origin.lower() == "https://" + host.lower())
+        ):
+            self._send_json(403, {"error": "Origin not allowed"})
+            return
+        once = (qs.get("once") or [""])[0].strip() in ("1", "true", "yes")
+        keepalive = _sse_keepalive_sec()
+        self.close_connection = True
+        self._send_head(
+            200,
+            "text/event-stream; charset=utf-8",
+            {
+                "Cache-Control": "no-cache",
+                "Connection": "close",
+                "X-Accel-Buffering": "no",
+            },
+        )
+        try:
+            with EVENTS_COND:
+                last_seq = EVENTS_SEQ
+                reason = "snapshot"
+            payload = events_snapshot_payload(last_seq, reason)
+            self.wfile.write(b"event: status\ndata: " + json_bytes(payload) + b"\n\n")
+            self.wfile.flush()
+            if once:
+                return
+            while not STOPPING.is_set():
+                with EVENTS_COND:
+                    if EVENTS_SEQ == last_seq and not STOPPING.is_set():
+                        EVENTS_COND.wait(timeout=keepalive)
+                    if STOPPING.is_set():
+                        break
+                    cur_seq = EVENTS_SEQ
+                    cur_reason = EVENTS_LAST_REASON
+                if cur_seq > last_seq:
+                    last_seq = cur_seq
+                    payload = events_snapshot_payload(last_seq, cur_reason)
+                    self.wfile.write(
+                        b"event: status\ndata: " + json_bytes(payload) + b"\n\n"
+                    )
+                    self.wfile.flush()
+                else:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            self.close_connection = True
+
     def _route_get(self):
         parsed = urlparse(self.path)
         path = parsed.path
@@ -9073,6 +9737,9 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/events":
+            self._events_response(qs)
+            return
         if path == "/sessions":
             self._send_json(*exec_sessions(self._from_node()))
             return
@@ -9271,9 +9938,31 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(*exec_archive(body, self._from_node()))
             return
 
+        if path == "/open":
+            self._send_json(*exec_open(body, self._from_node()))
+            return
+
         if path == "/stop":
             status, payload = exec_stop(body, self._from_node())
             self._send_json(status, payload)
+            return
+
+        if path == "/pause":
+            if not isinstance(body, dict):
+                self._send_json(400, {"error": "JSON object required"})
+                return
+            if "paused" in body:
+                if not isinstance(body["paused"], bool):
+                    self._send_json(400, {"error": "paused must be a boolean"})
+                    return
+                paused = body["paused"]
+            else:
+                paused = True
+            self._send_json(200, set_dispatch_paused(paused))
+            return
+
+        if path == "/unpause":
+            self._send_json(200, set_dispatch_paused(False))
             return
 
         if path in ("/resume", "/restart"):
@@ -9311,6 +10000,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     request_queue_size = 128  # With the default of 5, macOS refuses some of many.
+    daemon_threads = True
     ending = False
 
     def server_bind(self):
@@ -9329,6 +10019,10 @@ class Server(ThreadingHTTPServer):
 
     def end(self, _signum, _frame):
         self.ending = True
+        STOPPING.set()
+        with DISPATCH_GATE_COND:
+            DISPATCH_GATE_COND.notify_all()
+        notify_events("stopping")
 
 
 def listen_port():
@@ -9360,6 +10054,28 @@ def listen(port):
         raise SystemExit("cannot listen on %s:%s: %s" % (HOST, port, exc.strerror))
 
 
+class Stderr(object):
+    """Drops the lines that nobody takes: the disk of the service log may be full.
+
+    An error there would cut off every request, for each of them has its line.
+    """
+
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        try:
+            self.stream.write(text)
+        except OSError:
+            pass
+
+    def flush(self):
+        try:
+            self.stream.flush()
+        except OSError:
+            pass
+
+
 def end_signals():
     """The signals that end the program. nohup ignores SIGHUP; that has to stay so."""
     signals = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
@@ -9370,6 +10086,7 @@ def main():
     global FOLDER_ROOTS
     if CHECKING:
         raise SystemExit(check_plugin_command(sys.argv[1:]))
+    sys.stderr = Stderr(sys.stderr)
     keep_days = read_keep_days()
     port = listen_port()
     FOLDER_ROOTS = read_folder_roots()
@@ -9399,6 +10116,10 @@ def main():
             signal.signal(signum, signal.SIG_IGN)
         httpd.server_close()
         stop_all("paihuo stopped")
+        if httpd.ending:
+            # All that the disk takes is saved, and stderr keeps nothing back. At its
+            # own end, Python 3.9 can crash if a request is just starting a thread.
+            os._exit(0)
 
 
 if __name__ == "__main__":

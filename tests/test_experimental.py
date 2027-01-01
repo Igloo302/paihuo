@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import paihuo_cli
 from tests.experimental import FOLDER, TARGETS, ExperimentalCase
 from tests.harness import ROOT, load_module
 
@@ -213,8 +214,10 @@ class ReadmeTest(unittest.TestCase):
         for half, words in zip(self.halves, ("最多 %s 秒。", "up to %s seconds.")):
             self.assertTrue(words % sec in half, words % sec)
 
-    def test_the_entry_is_the_one_that_scan_names(self):
-        self.assertEqual(json.loads(self.entry), [{"name": "grokbot", "permission": "work"}])
+    def test_the_entries_are_those_that_scan_names(self):
+        known = {row["name"]: row["permission"] for row in json.loads(self.entry)}
+        self.assertEqual(sorted(known), sorted(TARGETS))
+        self.assertEqual(known, paihuo_cli.MOVED_PERMISSIONS)
 
 
 if __name__ == "__main__":

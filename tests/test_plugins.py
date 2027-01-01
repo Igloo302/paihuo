@@ -23,6 +23,11 @@ BAD_FIELDS = (
     ("targets", (["a b"], ["a/b"], ["a:b"], [".a"], ["a\n"], [LONG]), "targets"),
     ("targets", (["plain", "plain"],), "targets"),
     ("accepts", ("model", [5], ["run"], ["model", "text"], {"model": True}), "accepts"),
+    # The default of a test accepts nothing, so nothing can be accepted later.
+    ("accepts_on_send", ("model", [5], ["folder"], ["model"], {"model": 1}), "accepts_on_send"),
+    ("models", ("big", ["big"], [{}], [{"id": 5}], [{"id": ""}], {"id": "big"}), "models must"),
+    ("models", ([{"id": "big", "label": 5}], [{"id": "a\nb"}]), "models must"),
+    ("efforts", ("high", ["high"], [{"label": "High"}]), "efforts must"),
     ("multi_turn", (1, 0, "false", []), "multi_turn"),
     ("concurrent", (0, -1, 1.0, True, "1", [1]), "concurrent"),
     ("env", ("A", [5], [""], ["A B"], ["A=1"], ["1A"], {"A": "1"}), "env"),
@@ -53,6 +58,9 @@ class ManifestTest(PluginCase):
         self.add(
             about="Sends back what it is told",
             accepts=["folder", "model", "effort"],
+            accepts_on_send=["model"],
+            models=[{"id": "big", "label": "The big one", "extra": 1}, {"id": "small", "label": None}],
+            efforts=[{"id": "high"}],
             multi_turn=True,
             concurrent=2,
             env=["ECHO_TOKEN", "_x1"],
@@ -60,7 +68,16 @@ class ManifestTest(PluginCase):
             tier="experimental",
         )
         self.assertEqual(self.states(), {"echo": "ok"})
-        self.assertIn("echo:plain", self.ids())
+        rows = {row["id"]: row for row in self.rows("/targets")[1]["targets"]}
+        self.assertEqual(rows["echo:plain"]["models"][0], {"id": "big", "label": "The big one"})
+        self.assertEqual(rows["echo:plain"]["models"][1], {"id": "small"})
+        self.assertEqual(rows["echo:loud"]["efforts"], [{"id": "high"}])
+        self.assertNotIn("models", rows["acp:mock"])
+        self.add(models=None, efforts=[])
+        [row] = [row for row in self.rows("/targets")[1]["targets"] if row["id"] == "echo:plain"]
+        self.assertFalse({"models", "efforts"} & set(row))
+        self.add(accepts=5, accepts_on_send=["model"])  # Both are wrong, and both are said.
+        self.assertRegex(self.states()["echo"], "accepts must.*; accepts_on_send must")
 
     def test_every_bad_field_is_named(self):
         self.enable("echo")
@@ -71,7 +88,7 @@ class ManifestTest(PluginCase):
                     self.assertIn(word, self.reason())
 
     def test_optional_fields_may_be_left_out(self):
-        optional = ("about", "args", "accepts", "multi_turn", "concurrent", "env", "files", "tier")
+        optional = ("about", "args", "accepts", "accepts_on_send", "models", "efforts", "multi_turn", "concurrent", "env", "files", "tier")
         for value in (MISSING, None):
             self.add(**dict.fromkeys(optional, value))
             self.assertEqual(self.states(), {"echo": "ok"})

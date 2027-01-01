@@ -70,10 +70,9 @@ class FilesCase(PluginCase):
     @contextlib.contextmanager
     def refused(self, sid, count):
         """Inside, paihuo says that of so many files, and nothing else on stderr."""
-        with contextlib.redirect_stderr(io.StringIO()) as said:
+        with self.stderr() as said:
             yield
-        said = [line for line in said.getvalue().splitlines() if " HTTP/1.1" not in line]
-        self.assertEqual(said, ["%s: a file of the plugin is not listed" % sid] * count)
+        self.assertEqual(said(), ["%s: a file of the plugin is not listed" % sid] * count)
 
 
 class ListedTest(FilesCase):
@@ -86,7 +85,7 @@ class ListedTest(FilesCase):
         self.assertEqual(self.listed(sid), [self.folder(sid, name) for name in names])
         self.assertEqual(self.result(sid)["result"], "turn 1")
         self.assertEqual(self.show(sid)["markdown"], "RESULT: turn 1\n")
-        told = {"target": "files", "files": self.folder(sid)}
+        told = {"target": "files", "permission": "work", "files": self.folder(sid)}
         self.assertEqual(self.told("session/new"), told)
         self.assertTrue(os.path.isabs(told["files"]))
         self.assertEqual(stat.S_IMODE(os.stat(told["files"]).st_mode), 0o700)
@@ -242,7 +241,8 @@ class ListedTest(FilesCase):
             for field in ({"files": False}, {"files": None}):
                 self.add_files(**field)
                 self.assertIsNone(self.listed(self.turn(hand=[here])))
-                self.assertEqual(self.told("session/new"), {"target": "files"})
+                told = {"target": "files", "permission": "work"}
+                self.assertEqual(self.told("session/new"), told)
             sid = self.start("acp:files", text=json.dumps({"hand": [here]}))
             self.wait(sid)
             self.assertIsNone(self.listed(sid))
@@ -285,6 +285,18 @@ class TurnTest(FilesCase):
         self.assertEqual(self.wait(sid), "done")
         self.assertEqual(self.listed(sid), [self.folder(sid, "a.png")])
 
+    def test_a_turn_whose_end_waits_for_room_on_the_disk(self):
+        """Whoever hears that it is over reads its files at once, and maybe never again."""
+        for fields in ({}, {"multi_turn": False}):
+            self.add_files(**fields)
+            repair = self.full_disk()
+            sid = self.begin(make=["a.png"], hand=["file://$F/a.png"])
+            self.assertIn(self.wait(sid), ("waiting_for_input", "done"))
+            self.assertEqual(self.mod.registry_session(sid)["activity"], "processing")
+            self.assertEqual(self.listed(sid), [self.folder(sid, "a.png")])
+            repair()
+            self.mod.record_ends()
+
     def test_another_process_gets_the_same_folder(self):
         for way in ("resume", "load"):
             with self.subTest(way):
@@ -294,7 +306,7 @@ class TurnTest(FilesCase):
                 # session/load hands back once more all that is in the folder.
                 with self.refused(sid, 0):
                     self.assertIsNone(self.listed(self.turn(sid, make=["b.png"])))
-                told = {"target": "files", "files": self.folder(sid)}
+                told = {"target": "files", "permission": "work", "files": self.folder(sid)}
                 self.assertEqual(self.told("session/" + way), told)
                 self.turn(sid, hand=["file://$F/b.png", "file://$F/a.png"])
                 wanted = [self.folder(sid, name) for name in ("b.png", "a.png")]

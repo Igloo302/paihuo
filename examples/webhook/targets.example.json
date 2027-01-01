@@ -1,0 +1,14 @@
+{
+  "targets": [
+    {
+      "id": "feishu-aily",
+      "description": "飞书 Aily：查企业知识，或触发飞书里的流程。看不到本机文件，只答一轮，30 秒内要做完。",
+      "url_file": "~/.config/paihuo-webhook/feishu-aily.url",
+      "token_file": "~/.config/paihuo-webhook/feishu-aily.token",
+      "body_template": {"prompt": "{{prompt}}"},
+      "timeout_sec": 110,
+      "ok": {"data.code": "0"},
+      "response_path": "data.data.answer"
+    }
+  ]
+}
