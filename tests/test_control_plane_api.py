@@ -610,6 +610,33 @@ class ControlPlaneApiTest(ServerCase):
         status, _ = http_json(self.port, "POST", "/unpause", {}, key=self.mod.API_KEY)
         self.assertEqual(status, 200)
 
+    def test_pause_gate_still_returns_400_for_invalid_start_payloads(self) -> None:
+        status, _ = http_json(self.port, "POST", "/pause", {}, key=self.mod.API_KEY)
+        self.assertEqual(status, 200)
+
+        for payload in (
+            {},
+            {"target": "cli:echo"},
+            {"target": "cli:echo", "text": "x", "model": 123},
+            {"tasks": []},
+        ):
+            with self.subTest(payload=payload):
+                status, body = http_json(
+                    self.port, "POST", "/start", payload, key=self.mod.API_KEY
+                )
+                self.assertEqual(status, 400, body)
+
+        for payload in (
+            {"target": "cli:echo", "text": "ok"},
+            {"tasks": [{"target": "cli:echo", "text": "ok"}]},
+        ):
+            with self.subTest(payload=payload):
+                status, body = http_json(
+                    self.port, "POST", "/start", payload, key=self.mod.API_KEY
+                )
+                self.assertEqual(status, 503, body)
+                self.assertEqual(body.get("code"), "dispatch_paused", body)
+
 
 if __name__ == "__main__":
     unittest.main()
