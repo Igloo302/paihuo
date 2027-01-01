@@ -3753,7 +3753,7 @@ def run_in_terminal(cmd, timeout, **options):
             ended, late = proc.poll() is not None, time.monotonic() > deadline
             try:
                 part = os.read(ours, 4096)
-            except BlockingIOError:
+            except (BlockingIOError, OSError):  # Linux signals PTY hangup with EIO.
                 part = b""
             output = (output + part)[-MAX_CHARS:]
             if late or (ended and not part):
@@ -4559,8 +4559,6 @@ def moved_target(target, name):
 def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC):
     if not isinstance(body, dict):
         return 400, {"error": "JSON object required"}
-    if DISPATCH_PAUSED.is_set():
-        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     if "tasks" in body:
         return exec_start_batch(body, hop=hop, wait_default=wait_default)
     target = body.get("target")
@@ -4569,6 +4567,14 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
         return 400, {"error": "target required"}
     route = find_route(target.strip(), hop)
     if route:
+        if DISPATCH_PAUSED.is_set():
+            if not isinstance(text, str) or text == "":
+                return 400, {"error": "text required"}
+            try:
+                task_run(body)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
         return start_on_node(*route, target=target.strip(), body=body)
     if not isinstance(text, str) or text == "":
         return 400, {"error": "text required"}
@@ -4587,6 +4593,8 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
     if effort is not None:
         if not isinstance(effort, str) or not effort:
             return 400, {"error": "effort must be a string"}
+    if DISPATCH_PAUSED.is_set():
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     if target.startswith("acp:"):
         status, payload = start_acp_session(
             target[4:], text, run, folder, batch_yield=batch_yield
@@ -5750,11 +5758,11 @@ def _validate_batch_spec(body, wait_default):
 def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
     if STOPPING.is_set():
         return 503, {"error": "paihuo is stopping"}
-    if DISPATCH_PAUSED.is_set():
-        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     parsed, refusal = _validate_batch_spec(body, wait_default)
     if refusal is not None:
         return refusal
+    if DISPATCH_PAUSED.is_set():
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     existing_runs = load_registry().get("runs") or {}
     with BATCH_RUNS_LOCK:
         _prune_batch_runs_locked()
