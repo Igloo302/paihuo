@@ -229,7 +229,11 @@ export class Places<T extends { readonly sid: string }> {
       onTime();
     };
     const tell = (answer: Promise<Answer | null>): void => {
-      void answer.then(drop);
+      abort.abort();
+      callOff?.();
+      offPause?.();
+      offUnpause?.();
+      void answer.then(resolve);
     };
     offPause = pause?.onPause(freezeIfPaused);
     offUnpause = pause?.onUnpause(() => this.#serve());

@@ -193,6 +193,26 @@ describe("an idle session", () => {
     assert.deepEqual([b.answer, ended, places.all()], [null, ["a"], [b.one]]);
   });
 
+  test("a line waiter is not refused while waiting for an offered session to end", async () => {
+    const { places, clock, wants, waits } = placesFor(1);
+    const a = wants("a");
+    const b = waits("b", 1000);
+    await turn();
+    let end = (): void => undefined;
+    places.offer(a.one, {
+      comesBack: true,
+      end: () => new Promise((resolve) => (end = resolve)),
+    });
+    await turn();
+    assert.deepEqual([b.answer, places.get("b")], [undefined, b.one]);
+    await clock.advance(2000);
+    await turn();
+    assert.deepEqual([b.answer, places.get("b")], [undefined, b.one]);
+    end();
+    await turn();
+    assert.deepEqual([b.answer, places.all()], [null, [b.one]]);
+  });
+
   test("ends only when somebody needs its place, and that one waits for it", async () => {
     const { places, wants } = placesFor(1);
     const a = wants("a");
