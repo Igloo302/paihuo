@@ -3,6 +3,7 @@
 Only stubs: nothing here may ever start a real app or follow a real link.
 """
 
+import errno
 import json
 import os
 import signal
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from tests import test_restart  # Not its class: that would run here too.
 from tests.harness import ROOT, A2aCase, ServerCase, is_running
@@ -341,6 +343,30 @@ class TerminalTest(ServerCase):
         code = "import os, time\nfor fd in range(3): os.close(fd)\n"
         code += "time.sleep(0.3)\nos._exit(7)"
         self.assertEqual(self.run_code(code), (7, ""))
+
+    def test_pty_hangup_oserror_returns_exit_code(self):
+        real_openpty = os.openpty
+        real_read = os.read
+        ours_fds = []
+        reads = []
+
+        def tracked_openpty():
+            ours, its = real_openpty()
+            ours_fds.append(ours)
+            return ours, its
+
+        def fake_read(fd, n):
+            if fd in ours_fds:
+                reads.append(1)
+                if len(reads) == 1:
+                    return b"done\n"
+                raise OSError(errno.EIO, "Input/output error")
+            return real_read(fd, n)
+
+        code = "import time; time.sleep(0.05)"
+        with mock.patch.object(self.mod.os, "openpty", side_effect=tracked_openpty):
+            with mock.patch.object(self.mod.os, "read", side_effect=fake_read):
+                self.assertEqual(self.run_code(code), (0, "done\n"))
 
 
 class OpenA2aTest(Opens, A2aCase):
