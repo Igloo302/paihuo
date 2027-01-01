@@ -61,7 +61,7 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 ```
 
 - 结论在 `sessions[].result`。`run` 可以一次写几个目标，`sessions` 里各有一项。
-- 退出码：`0` 都做完了，`1` 有任务失败或对方在等回答（看 `code`：`task_failed`、`needs_input`、`refused`），`2` 命令写错了，`3` 服务没运行或连不上，`4` 还没有结论：任务还没做完（`still_running`），或已经结束但结论没取到（`no_conclusion`）。这时用返回的 `run` 再执行 `wait`，不要重新派。若接连多次仍是 `no_conclusion`，或 `error` 含 `another message has gone into the session`，停止反复 `wait <run>`，按 `hints` 处理或把 `error` 转告用户。
+- 退出码：`0` 都做完了，`1` 有任务失败或对方在等回答（看 `code`：`task_failed`、`needs_input`、`refused`），`2` 命令写错了，`3` 服务没运行或连不上，`4` 还没有结论：任务还没做完（`still_running`），或已经结束但结论没取到（`no_conclusion`）。这时用返回的 `run` 再执行 `wait`，不要重新派。接连几次仍是 `no_conclusion`，把 `sessions` 里的 `error` 转告用户。若 `error` 含 `another message has gone into the session`，停止对同一 `run` 反复 `wait`，照返回的 `hints` 去等最近一轮。
 - 完整流程（接着说、停下、出错怎么办）见 `skills/paihuo/SKILL.md`。
 
 ## 4. 常见错误码与处理

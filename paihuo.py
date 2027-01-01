@@ -7,6 +7,7 @@ It can also pass tasks on to the paihuo of other machines, and to plugins.
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -3753,7 +3754,11 @@ def run_in_terminal(cmd, timeout, **options):
             ended, late = proc.poll() is not None, time.monotonic() > deadline
             try:
                 part = os.read(ours, 4096)
-            except (BlockingIOError, OSError):  # Linux signals PTY hangup with EIO.
+            except BlockingIOError:
+                part = b""
+            except OSError as exc:  # Linux signals PTY hangup with EIO.
+                if exc.errno != errno.EIO:
+                    raise
                 part = b""
             output = (output + part)[-MAX_CHARS:]
             if late or (ended and not part):
@@ -4571,9 +4576,17 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
             if not isinstance(text, str) or text == "":
                 return 400, {"error": "text required"}
             try:
-                task_run(body)
+                task_options(body)
             except ValueError as exc:
                 return 400, {"error": str(exc)}
+            model = body.get("model")
+            effort = body.get("effort")
+            if model is not None:
+                if not isinstance(model, str) or not model:
+                    return 400, {"error": "model must be a string"}
+            if effort is not None:
+                if not isinstance(effort, str) or not effort:
+                    return 400, {"error": "effort must be a string"}
             return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
         return start_on_node(*route, target=target.strip(), body=body)
     if not isinstance(text, str) or text == "":

@@ -876,5 +876,35 @@ class WithoutNodesTest(unittest.TestCase):
         self.check("GET", "/targets", self.listed(folders=[], targets=targets))
 
 
+class PauseRemoteStartTest(NodeCase):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(lambda: self.mac.call("POST", "/unpause", {}))
+
+    def test_paused_remote_start_validates_locally_before_dispatch_paused(self):
+        status, _ = self.mac.call("POST", "/pause", {})
+        self.assertEqual(status, 200)
+
+        status, body = self.mac.call(
+            "POST",
+            "/start",
+            {"target": "tokyo/cli:echo", "text": "ok", "model": 123},
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(body.get("error"), "model must be a string")
+
+        status, body = self.mac.call("POST", "/start", {"target": "tokyo/cli:echo"})
+        self.assertEqual(status, 400)
+        self.assertEqual(body.get("error"), "text required")
+
+        status, body = self.mac.call(
+            "POST",
+            "/start",
+            {"target": "tokyo/cli:echo", "text": "blocked"},
+        )
+        self.assertEqual(status, 503)
+        self.assertEqual(body.get("code"), "dispatch_paused")
+
+
 if __name__ == "__main__":
     unittest.main()
