@@ -9,10 +9,11 @@ Chinese first, then [English](#english), with the same content.
 | [`grokbot`](grokbot/README.md) | `grokbot:desktop` | Grok Bot |
 | [`gemini`](gemini/README.md) | `gemini:web` | Chrome 里的 Gemini / Gemini in Chrome |
 | [`doubao`](doubao/README.md) | `doubao:desktop` | 豆包工作 / Doubao Work |
+| [`muse`](muse/README.md) | `muse:gadget` | Muse |
 
 ## 中文
 
-这些插件通过本机的调试端口操作一个桌面应用的窗口，或 Chrome 里的一个网页。它们依赖别人的界面，随时可能失效，所以不随 paihuo 安装：要用哪个，就自己装哪个。
+`grokbot`、`gemini` 和 `doubao` 通过本机的调试端口操作一个桌面应用的窗口，或 Chrome 里的一个网页。`muse` 不一样：它不用调试端口，而是和 Muse 的服务配对，也从来没有内置过；它要做的准备见[它的说明](muse/README.md)。这些插件都依赖别人的界面或服务，随时可能失效，所以不随 paihuo 安装：要用哪个，就自己装哪个。
 
 **调试端口开着时，本机上的任何程序都能以已登录的账号操作那个应用；Chrome 的话，是其中登录的所有网站。** 请用单独的账号，用完就退出应用。
 
@@ -20,7 +21,7 @@ Chinese first, then [English](#english), with the same content.
 
 ### 安装和更新
 
-两件事用同一段命令。`NAME` 是 `grokbot`、`gemini` 或 `doubao`，`PAIHUO` 是 paihuo 的安装目录：
+两件事用同一段命令。`NAME` 是 `grokbot`、`gemini`、`doubao` 或 `muse`，`PAIHUO` 是 paihuo 的安装目录：
 
 ```bash
 NAME=grokbot
@@ -58,7 +59,7 @@ mkdir -p plugins && rm -rf "plugins/${NAME:?}" && cp -R "experimental/$NAME" "pl
   - `gemini`：也写 `work`。它不动你电脑上的文件，但你在 Gemini 里连接了的应用（例如邮箱），Gemini 用不用，插件管不了。
   - `doubao`：任务在云端电脑里运行，在那里用什么工具都不会停。写 `readonly` 时，豆包工作换到你的电脑上，或者用了工具却看不出在哪里运行，任务几秒之内就停下，判为失败；写 `work` 时，这样也不停。`readonly` 管不了它在云端做什么，也收不回停下之前已经做了的。
 - 更新 paihuo 不会更新插件。要更新就再运行一次上面的命令；`chrome-profile/` 和 `doubao-profile/` 不受影响。
-- 插件用 paihuo 服务的 `PATH` 里的 `python3` 运行，需要 3.9 或更新的版本。找不到时，`/start` 返回 502，`stderr` 里有 `No such file or directory: 'python3'`。这时把完整路径写进 `plugin.json` 的 `cmd`；每次更新之后要再写一次。
+- 插件用 paihuo 服务的 `PATH` 里的 `python3` 运行，需要 3.9 或更新的版本。找不到时，`/start` 返回 502，`stderr` 里有 `No such file or directory: 'python3'`。这时把完整路径写进 `plugin.json` 的 `cmd`；每次更新之后要再写一次。`muse` 用的是 `node`，每次更新之后还要再运行一次 `npm ci --ignore-scripts`。
 - 环境变量 `PAIHUO_EXPERIMENTAL` 对它们有效，写冒号前的名字，例如 `gemini,grokbot`。
 - 要停用，就从 `plugins.json` 里删掉它。
 
@@ -77,7 +78,7 @@ mkdir -p plugins && rm -rf "plugins/${NAME:?}" && cp -R "experimental/$NAME" "pl
 
 ## English
 
-These plugins drive the window of a desktop app, or a page in Chrome, through a debug port of this computer. They depend on somebody else's window and may break at any time. So they are not installed with paihuo: install the one that you want to use.
+`grokbot`, `gemini` and `doubao` drive the window of a desktop app, or a page in Chrome, through a debug port of this computer. `muse` is different: it uses no debug port but is paired with Muse's service, and it was never built in; [its README](muse/README.md) says how to prepare it. All of them depend on somebody else's window or service and may break at any time. So they are not installed with paihuo: install the one that you want to use.
 
 **While a debug port is open, any program on this computer can act as the account that is signed in to that app; with Chrome, that is every site you are signed in to there.** Use a separate account, and quit the app when you are done.
 
@@ -85,7 +86,7 @@ These plugins drive the window of a desktop app, or a page in Chrome, through a 
 
 ### Install and update
 
-The same commands do both. `NAME` is `grokbot`, `gemini` or `doubao`, and `PAIHUO` is the folder that paihuo is installed in:
+The same commands do both. `NAME` is `grokbot`, `gemini`, `doubao` or `muse`, and `PAIHUO` is the folder that paihuo is installed in:
 
 ```bash
 NAME=grokbot
@@ -123,7 +124,7 @@ Copy it, do not link it: `gemini` and `doubao` find the folder with the sign-in 
   - `gemini`: write `work`, too. It does not touch the files of your computer, but it has no say in whether Gemini uses the apps that you have connected there, such as your mail.
   - `doubao`: a task runs on the cloud computer, where the app may use any tool. With `readonly`, the task is stopped within a few seconds and fails if Doubao Work switches to your computer, or uses a tool and does not show where; with `work`, it goes on. `readonly` does not limit what the app does in the cloud, and does not undo what it did before it was stopped.
 - An update of paihuo does not update the plugins. To update one, run the commands above again; `chrome-profile/` and `doubao-profile/` stay as they are.
-- A plugin runs with the `python3` on the `PATH` of the paihuo service, which has to be 3.9 or newer. If there is none, `/start` returns 502 with `No such file or directory: 'python3'` in `stderr`. Then write the full path into `cmd` of its `plugin.json`, again after each update.
+- A plugin runs with the `python3` on the `PATH` of the paihuo service, which has to be 3.9 or newer. If there is none, `/start` returns 502 with `No such file or directory: 'python3'` in `stderr`. Then write the full path into `cmd` of its `plugin.json`, again after each update. `muse` runs with `node`, and also needs `npm ci --ignore-scripts` again after each update.
 - The environment variable `PAIHUO_EXPERIMENTAL` counts for them, with the names before the colon, such as `gemini,grokbot`.
 - To switch one off, delete its entry in `plugins.json`.
 

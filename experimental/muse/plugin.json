@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "name": "muse",
+  "version": "1.0.0",
+  "about": "Experimental: gives a task to Muse as a paired gadget",
+  "cmd": "node",
+  "args": [
+    "plugin.mjs"
+  ],
+  "targets": [
+    "gadget"
+  ],
+  "concurrent": 1,
+  "tier": "experimental"
+}
