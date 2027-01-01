@@ -11,6 +11,7 @@ import type { A2aError, Answer, Caller } from "../src/core/core.ts";
 import type { Acp } from "../src/core/acp.ts";
 import type { Cli } from "../src/core/cli.ts";
 import { ClientTasks } from "../src/core/client-tasks.ts";
+import { ControlPlane } from "../src/core/control-plane.ts";
 import { Logs } from "../src/core/logs.ts";
 import { Store } from "../src/core/store.ts";
 import type { StoreParts } from "../src/core/store.ts";
@@ -373,7 +374,7 @@ test("a task whose session is removed while somebody waits for it is not found a
 
 /** The tasks of one session in the context "c", with an agent that does what the test says. */
 function pretended(place: Installation, store: Store, runner: object, logs = new Logs(place.folder), queue = new Queue()): ClientTasks {
-  return new ClientTasks({ store, logs, queue, clock: place.clock, ending: new AbortController().signal, acp: runner as Acp, cli: {} as Cli });
+  return new ClientTasks({ store, logs, queue, clock: place.clock, ending: new AbortController().signal, acp: runner as Acp, cli: {} as Cli, control: new ControlPlane() });
 }
 const turnOf = (state: string) => ({ state, result: "", changed: "2026-12-24T01:02:03.000Z" });
 const talk = (...states: string[]) => ({ target: "acp:x", kind: "acp", activity: "done", expired: false, inbound: { context: "c", turns: states.map(turnOf) } });

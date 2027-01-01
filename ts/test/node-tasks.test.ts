@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import type { Answer, Caller } from "../src/core/answer.ts";
 import { Batches, startBatch, waitForBatch } from "../src/core/batches.ts";
 import type { BatchQuestion } from "../src/core/batches.ts";
+import { ControlPlane } from "../src/core/control-plane.ts";
 import { Island } from "../src/core/island.ts";
 import { Messages } from "../src/core/messages.ts";
 import { failed, isRefused } from "../src/core/node-answers.ts";
@@ -33,7 +34,7 @@ async function begun(t: TestContext, options: FarOptions = {}) {
   const none = (): never => assert.fail("a task has gone elsewhere");
   // Only nodes get tasks here.
   const others = { acp: none, cli: none, a2a: none, plugins: { find: async () => undefined }, queue: parts.queue } as unknown as Pick<Parameters<typeof startBatch>[0], "acp" | "cli" | "a2a" | "plugins" | "queue">;
-  const all = { ...others, store, far, nodes, batches, clock: parts.clock, say: parts.say, ending: parts.ending, island: new Island(new HandCommand(), parts.clock) };
+  const all = { ...others, store, far, nodes, batches, clock: parts.clock, say: parts.say, ending: parts.ending, island: new Island(new HandCommand(), parts.clock), control: new ControlPlane() };
   t.after(() => batches.end("test over"));
   const batch = (tasks: readonly Task[], more: Partial<BatchQuestion> = {}, caller: Caller = me): Promise<Answer> => {
     return startBatch(all, caller, { run: "r", most: 4, timeout: 60, tasks: tasks.map(({ limit = null, ...task }, n) => ({ id: `t${n + 1}`, limit, task: { ...TASK, ...task } })), ...more });
