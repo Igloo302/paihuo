@@ -9,6 +9,7 @@
 import { utcStamp } from "../os/clock.ts";
 import type { Clock } from "../os/clock.ts";
 import { isTruthy } from "../os/json.ts";
+import type { Writable } from "../os/json.ts";
 import { isOnNode } from "./session.ts";
 import type { Store } from "./store.ts";
 
@@ -24,6 +25,19 @@ export interface StatusSnapshot {
   readonly attention: number;
   readonly failed: number;
   readonly ts: string;
+}
+
+/** SSE and JSON bodies need a Writable; the snapshot interface is not one by itself. */
+export function statusSnapshotWritable(snapshot: StatusSnapshot): Writable {
+  return {
+    seq: snapshot.seq,
+    reason: snapshot.reason,
+    paused: snapshot.paused,
+    running: snapshot.running,
+    attention: snapshot.attention,
+    failed: snapshot.failed,
+    ts: snapshot.ts,
+  };
 }
 
 export type ControlEventListener = (seq: number, reason: string) => void;

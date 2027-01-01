@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { writeSpeakers } from "./acp-help.ts";
 import { talker, writeTargets } from "./cli-help.ts";
@@ -63,7 +63,7 @@ function askRaw(
   });
 }
 
-async function setupServer(t: Parameters<Parameters<typeof test>[1]>[0]) {
+async function setupServer(t: TestContext) {
   const place = folder(t);
   writeSpeakers(place, { ok: 'open; while :; do say "RESULT: ok $line"; over; hear; done' }, httpVectors.a2a.acp as object[]);
   writeTargets(place, [

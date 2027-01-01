@@ -53,6 +53,7 @@ export type { ShowQuestion } from "./show.ts";
 export type { SendQuestion, StartQuestion } from "./tasks.ts";
 export { SIDS_MAX, WAIT_MAX_SEC } from "./wait.ts";
 export type { WaitQuestion } from "./wait.ts";
+export { statusSnapshotWritable } from "./control-plane.ts";
 
 const STOPPED = "paihuo stopped";
 

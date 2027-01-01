@@ -1,6 +1,7 @@
 /** The routes: which request asks the Core for what, and what is wrong with the others. */
 
 import type { Answer, Caller, Core } from "../core/core.ts";
+import { statusSnapshotWritable } from "../core/core.ts";
 import { isJsonObject, wellFormed, writeJson } from "../os/json.ts";
 import type { JsonObject } from "../os/json.ts";
 import { pythonRepr, strip } from "../os/text.ts";
@@ -121,12 +122,12 @@ function events(core: Core, request: Request, fields: Fields): Reply {
     text: null,
     stream: async (write, gone) => {
       let lastSeq = core.eventSeq;
-      if (!write(`event: status\ndata: ${writeJson(core.eventsSnapshot("snapshot"))}\n\n`)) return;
+      if (!write(`event: status\ndata: ${writeJson(statusSnapshotWritable(core.eventsSnapshot("snapshot")))}\n\n`)) return;
       if (once) return;
       let wake: (() => void) | null = null;
-      let pending: { readonly seq: number; readonly reason: string } | null = null;
+      const pending: { event: { readonly seq: number; readonly reason: string } | null } = { event: null };
       const unlisten = core.onControlEvent((seq, reason) => {
-        pending = { seq, reason };
+        pending.event = { seq, reason };
         wake?.();
       });
       const onAbort = (): void => { wake?.(); };
@@ -134,19 +135,19 @@ function events(core: Core, request: Request, fields: Fields): Reply {
       core.ending.addEventListener("abort", onAbort, { once: true });
       try {
         while (!gone.aborted && !core.ending.aborted) {
-          if (pending === null) {
+          if (pending.event === null) {
             await new Promise<void>((resolve) => {
               const timer = setTimeout(() => { wake = null; resolve(); }, core.sseKeepaliveMs);
               wake = () => { clearTimeout(timer); wake = null; resolve(); };
             });
           }
           if (gone.aborted || core.ending.aborted) break;
-          if (pending !== null) {
-            const next = pending;
-            pending = null;
+          const next = pending.event;
+          pending.event = null;
+          if (next !== null) {
             if (next.seq > lastSeq) {
               lastSeq = next.seq;
-              if (!write(`event: status\ndata: ${writeJson(core.eventsSnapshot(next.reason))}\n\n`)) break;
+              if (!write(`event: status\ndata: ${writeJson(statusSnapshotWritable(core.eventsSnapshot(next.reason)))}\n\n`)) break;
             }
           } else if (!write(": keepalive\n\n")) {
             break;
