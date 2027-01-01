@@ -134,10 +134,9 @@ describe("the line", () => {
     waits("b", 500, null, control);
     await clock.advance(500);
     await turn();
-    const before = control.listenerCounts();
     control.setPaused(true);
     control.setPaused(true);
-    assert.deepEqual(control.listenerCounts(), before);
+    assert.deepEqual(control.listenerCounts(), { pause: 0, unpause: 0 });
   });
 
   test("whoever has waited long enough is refused, and keeps no place from anybody", async () => {

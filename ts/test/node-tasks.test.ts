@@ -135,6 +135,22 @@ describe("a batch with tasks for nodes", () => {
     assert.ok(box.asked("/start").length >= 2);
   });
 
+  test("429 retry delay ends promptly on pause and paused time does not eat slot-wait budget", async (t) => {
+    const clock = new HandClock();
+    const { box, batch, control } = await begun(t, { clock, pace: { retryMs: 1000 } });
+    const full = said(429, { error: "cli concurrency limit" });
+    box.script("/start", full, null);
+    const run = batch([{ limit: 2 }], { run: "pause-budget" });
+    await until("first /start", () => box.asked("/start").length >= 1);
+    control.setPaused(true);
+    await clock.advance(1500);
+    assert.equal(box.asked("/start").length, 1);
+    control.setPaused(false);
+    await clock.advance(1000);
+    assert.deepEqual(told(await run), [["ok", "box/cli-stub-1", "fine"]]);
+    assert.equal(box.asked("/start").length, 2);
+  });
+
   test("asks again if there is no free place, for as long as a task may stand in line", async (t) => {
     const { box, batch } = await begun(t);
     const full = said(429, { error: "cli concurrency limit" });

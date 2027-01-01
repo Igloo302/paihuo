@@ -148,7 +148,15 @@ export class NodeSessions {
       const delay = Math.min(this.pace.retryMs, left);
       if (delay <= 0) return told;
       if (pause?.paused) continue;
-      await sleep(clock, delay, this.#closing.signal);
+      const halt = endForAll();
+      const { signal, drop } = firstOf(this.#closing.signal, halt.signal);
+      const off = pause?.onPause(() => halt.abort());
+      try {
+        await sleep(clock, delay, signal);
+      } finally {
+        drop();
+        off?.();
+      }
       if (this.#closing.signal.aborted) return null;
     }
     return null;
