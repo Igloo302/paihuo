@@ -13,6 +13,41 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install --no-cache-dir ruff
+      - name: Check Python 3.9 syntax and annotations
+        run: ruff check --target-version py39 --select E9,F63,F7,F82,FA102 .
+
+  ts-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Install devDependencies
+        run: npm install --no-audit --no-fund
+      - name: Type-check TypeScript server
+        run: npm run check
+      - name: Run core TS tests with coverage
+        run: node --test --experimental-test-coverage test/http.test.ts test/conformance.test.ts
+
   unittest:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20

@@ -157,7 +157,12 @@ class Client(object):
         if isinstance(came[0], Exception):
             raise came[0]
         self.answers += 1
-        if came[0].raw and not came[0].kind.lower().startswith("application/json"):
+        is_sse = (
+            method == "GET"
+            and path.partition("?")[0] == "/events"
+            and came[0].kind.lower().startswith("text/event-stream")
+        )
+        if came[0].raw and not is_sse and not came[0].kind.lower().startswith("application/json"):
             self.odd.append("%s %s: %s" % (method, path.partition("?")[0], came[0].kind))
         return came[0]
 

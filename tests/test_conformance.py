@@ -533,14 +533,15 @@ def basic_rules(key):
     listed = lambda call: call.path == "/mcp" and call.body[:1] == b"["  # noqa: E731
     mixed = lambda data: dict(data, sessions=data["sessions"][::-1])  # noqa: E731
     ok = {"status": 200, "body": FINE}
+    control = lambda c: c.path in ("/pause", "/unpause") or c.path.startswith("/events")  # noqa: E731
     return (
         ("key-required", asks(lambda c: keyless(c) and c.path == "/sessions", given(key))),
         ("key-required", asks(lambda c: keyless(c) and c.path == "/stop", given(key))),
-        ("key-required", answers(keyless, headers=JSON)),
+        ("key-required", answers(lambda c: keyless(c) and not control(c), headers=JSON)),
         ("key-required", answers(lambda c: keyless(c) and c.path == "/mcp", body=b"{}")),
-        ("key-wrong", asks(lambda c: wrong(c) and c.path != "/targets", given(key))),
+        ("key-wrong", asks(lambda c: wrong(c) and c.path != "/targets" and not control(c), given(key))),
         ("key-wrong", asks(lambda c: "Basic" in c.headers.get("authorization", ""), given(key))),
-        ("key-wrong", answers(wrong, body=b"{}")),
+        ("key-wrong", answers(lambda c: wrong(c) and not control(c), body=b"{}")),
         (
             "key-free",
             after(
@@ -573,8 +574,8 @@ def basic_rules(key):
         ),
         ("mcp-methods", answers(path("/mcp", "GET"), headers=JSON)),
         ("mcp-methods", answers(path("/mcp", "DELETE"), status=200)),
-        ("mcp-origin", asks(evil, no_header("origin"))),
-        ("mcp-origin", answers(evil, body=b"{}")),
+        ("mcp-origin", asks(lambda c: evil(c) and not control(c), no_header("origin"))),
+        ("mcp-origin", answers(lambda c: evil(c) and not control(c), body=b"{}")),
         ("mcp-origin", answers(lambda c: "localhost" in c.headers.get("origin", ""), status=403)),
         ("mcp-host", answers(lambda c: c.headers.get("origin", "").endswith(".test"), status=403)),
         ("mcp-errors", edits(lambda c: method_of(c) == "no/such", having(error={"code": 1}))),
@@ -609,7 +610,13 @@ def basic_rules(key):
         ("session-lists", rows("pending", lambda found: [{"id": "x"}])),
         ("session-lists", rows("pending", lambda found: [row])),
         ("start-refusals", answers(lambda c: path("/start")(c) and c.body == b"{}", **ok)),
-        ("start-unknown", answers(lambda c: about_nobody("/start")(c) and not tasks(c), **ok)),
+        (
+            "start-unknown",
+            answers(
+                lambda c: about_nobody("/start")(c) and not tasks(c) and b"control-gate-probe" not in c.body,
+                **ok,
+            ),
+        ),
         ("wait-refusals", answers(lambda c: "timeout=1&run=" in c.path, **ok)),
         (
             "wait-refusals",  # What SPEC.md once said: run counts if both are given.
@@ -657,6 +664,43 @@ def basic_rules(key):
         ("hop-second", asks(path("/start"), no_header("x-paihuo-hop"))),
         ("peer-errors", edits(lambda c: b"box/cli:" in c.body and not hop(c), without("node"))),
         ("peer-gone", answers(lambda c: b"dead/cli:" in c.body and not hop(c), status=500)),
+        (
+            "control-gate",
+            answers(lambda c: c.path == "/pause" and keyless(c), status=200, body=b'{"paused": true}'),
+        ),
+        ("control-gate", edits(path("/pause"), having(paused=False))),
+        (
+            "control-gate",
+            answers(
+                lambda c: path("/start")(c) and b"control-gate-probe" in c.body,
+                status=400,
+                body=b'{"error": "unknown target"}',
+            ),
+        ),
+        (
+            "control-events",
+            answers(
+                lambda c: c.path.startswith("/events") and keyless(c),
+                status=200,
+                headers={"Content-Type": "text/event-stream; charset=utf-8"},
+                body=b"event: status\ndata: {}\n\n",
+            ),
+        ),
+        (
+            "control-events",
+            asks(
+                lambda c: c.path.startswith("/events") and "evil" in c.headers.get("origin", ""),
+                no_header("origin"),
+            ),
+        ),
+        (
+            "control-events",
+            answers(
+                lambda c: path("/events")(c) and "origin" not in c.headers,
+                headers={"Content-Type": "text/event-stream; charset=utf-8"},
+                body=b"event: wrong\ndata: {}\n\n",
+            ),
+        ),
     )
 
 
