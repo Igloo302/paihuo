@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import unittest
 
 from tests.harness import ROOT, STUB_PLUGIN, load_module
@@ -32,10 +33,11 @@ class AgentGuideTest(unittest.TestCase):
         for phrase in (
             "Do not modify",
             "paihuo.py",
-            "Never read",
             "api-key.txt",
+            "~/.config/<your-plugin>",
             "implicit LLM",
-            "RESULT:",
+            "found: false",
+            "session/new` and `session/resume",
             "readonly",
             "127.0.0.1",
             "session/request_permission",
@@ -77,6 +79,8 @@ class ManifestContractTest(unittest.TestCase):
     def test_targets_must_be_nonempty_unique(self):
         data = dict(api=1, name="echo", version="1", cmd="x", targets=[])
         self.assertRegex(" ".join(self.problems(data)), "targets must")
+        dup = dict(api=1, name="echo", version="1", cmd="x", targets=["plain", "plain"])
+        self.assertIn("all different", " ".join(self.problems(dup)))
 
 
 class ResultLineContractTest(unittest.TestCase):
@@ -121,9 +125,8 @@ class PermissionContractTest(unittest.TestCase):
 
     def test_check_plugin_uses_readonly_and_reports_reject(self):
         """--check-plugin answers permission asks with reject_* (see docs/plugins.md)."""
-        folder = os.path.realpath(os.path.join(ROOT, "tests", "_contract_check"))
-        os.makedirs(folder, exist_ok=True)
-        self.addCleanup(lambda: shutil.rmtree(folder, True))
+        folder = tempfile.mkdtemp(prefix="paihuo-contract-check-")
+        self.addCleanup(shutil.rmtree, folder, True)
         shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
         heard = os.path.join(folder, "heard.txt")
         plugin = os.path.join(folder, "perm")
@@ -148,9 +151,8 @@ class EchoCheckContractTest(unittest.TestCase):
     """examples/plugin-echo satisfies initialize / session/new / session/prompt via --check-plugin."""
 
     def setUp(self):
-        self.dir = os.path.realpath(os.path.join(ROOT, "tests", "_contract_echo"))
-        os.makedirs(self.dir, exist_ok=True)
-        self.addCleanup(lambda: shutil.rmtree(self.dir, True))
+        self.dir = tempfile.mkdtemp(prefix="paihuo-contract-echo-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
         shutil.copy(os.path.join(ROOT, "paihuo.py"), self.dir)
 
     def test_smoke_check_plugin_prompt(self):
