@@ -46,7 +46,7 @@ jobs:
       - name: Type-check TypeScript server
         run: npm run check
       - name: Run core TS tests with coverage
-        run: node --test --experimental-test-coverage test/http.test.ts test/conformance.test.ts
+        run: node --test --experimental-test-coverage test/control-plane.test.ts test/start-pause.test.ts test/http.test.ts test/conformance.test.ts
 
   unittest:
     runs-on: ${{ matrix.os }}

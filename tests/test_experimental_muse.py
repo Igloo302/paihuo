@@ -45,6 +45,7 @@ APPROVAL = (
 QUESTION = (
     "FAIL needs_input: Muse shows a card. Answer it in the Muse app, or in words with /send"
 )
+ALLOW = 'Sending to Muse needs work permission: write "permission": "work" for muse in plugins.json'
 
 
 @functools.lru_cache(None)
@@ -686,6 +687,26 @@ class ConnectionTest(MuseCase):
         self.assertEqual(self.log(), "".join(lines))
 
 
+class PermissionTest(MuseCase):
+    """readonly must not send to Muse; work is unchanged."""
+
+    def test_readonly_refuses_without_sending(self):
+        self.enable("muse", permission="readonly")
+        self.scene(answer("RESULT: no"))
+        self.sid = self.start(TARGET, text="go")
+        activity, result, shown = self.ends(self.sid)
+        self.assertEqual(activity, "failed")
+        self.assertIn(ALLOW, FAILED + result + shown)
+        self.assertEqual(self.heard(), [])
+
+    def test_work_still_sends(self):
+        self.enable("muse", permission="work")
+        self.scene(answer("RESULT: ok"))
+        sid = self.start(TARGET, text="go")
+        self.assertEqual(self.ends(sid)[1], "ok")
+        self.assertEqual(len(self.heard("SEND")), 1)
+
+
 class StopTest(MuseCase):
     def begin(self, **rest):
         """A task that Muse has begun to answer."""
@@ -756,7 +777,8 @@ class StopTest(MuseCase):
         pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
         proc = subprocess.Popen(command, **pipes)
         self.addCleanup(proc.kill)
-        proc.stdin.write(b'{"id": 1, "method": "session/new"}\n')
+        meta = '{"_meta": {"paihuo": {"target": "gadget", "permission": "work"}}}'
+        proc.stdin.write(('{"id": 1, "method": "session/new", "params": %s}\n' % meta).encode())
         proc.stdin.flush()
         self.assertIn(b"sessionId", proc.stdout.readline())
         params = {"prompt": [{"type": "text", "text": "hi"}]}
@@ -846,9 +868,8 @@ class SetupTest(MuseCase):
         self.assertEqual(code, 0, said)
         self.assertIn("Ready to use", said)
         self.assertEqual(self.heard(), [])
-        code, said = self.check("--prompt", "2 + 2?")
-        self.assertEqual(code, 0, said)
-        self.assertIn("RESULT: 4", said)
+        sid = self.start(TARGET, text="2 + 2?")
+        self.assertEqual(self.ends(sid)[1], "4")
 
     def test_the_leaked_roots_are_not_trusted(self):
         code = """

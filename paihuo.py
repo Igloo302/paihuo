@@ -4587,6 +4587,7 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
             if effort is not None:
                 if not isinstance(effort, str) or not effort:
                     return 400, {"error": "effort must be a string"}
+        if DISPATCH_PAUSED.is_set():
             return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
         return start_on_node(*route, target=target.strip(), body=body)
     if not isinstance(text, str) or text == "":
@@ -5774,8 +5775,6 @@ def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
     parsed, refusal = _validate_batch_spec(body, wait_default)
     if refusal is not None:
         return refusal
-    if DISPATCH_PAUSED.is_set():
-        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     existing_runs = load_registry().get("runs") or {}
     with BATCH_RUNS_LOCK:
         _prune_batch_runs_locked()
@@ -5794,6 +5793,10 @@ def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
             spec["body"]["run"] = run
         batch = BatchRun(run, parsed["specs"], parsed["max_concurrent"], hop)
         BATCH_RUNS[run] = batch
+    if DISPATCH_PAUSED.is_set():
+        with BATCH_RUNS_LOCK:
+            BATCH_RUNS.pop(run, None)
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     batch.start()
     if parsed["wait"]:
         return batch.wait(parsed["timeout"], summary=True)

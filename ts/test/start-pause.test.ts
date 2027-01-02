@@ -1,0 +1,107 @@
+/** /start must validate before 503 and read core.isPaused immediately before dispatch. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { Answer, Caller, Core } from "../src/core/core.ts";
+import { start } from "../src/ingress/start.ts";
+import type { Fields } from "../src/ingress/questions.ts";
+import { WrongValue } from "../src/ingress/values.ts";
+import { parseJson } from "../src/os/json.ts";
+import type { JsonValue } from "../src/os/json.ts";
+
+const caller = { hop: false, may: "all", gone: () => false } as unknown as Caller;
+
+function fields(body: Record<string, JsonValue | undefined>): Fields {
+  return (name) => body[name];
+}
+
+test("/start re-reads pause after validation for a single task", async () => {
+  let paused = true;
+  let started = false;
+  const core = {
+    get isPaused() {
+      return paused;
+    },
+    async nodeRoute() {
+      paused = false;
+      return false;
+    },
+    async startFar() {
+      return null;
+    },
+    async start() {
+      started = true;
+      return { status: 200, body: { sid: "x" } } satisfies Answer;
+    },
+    async startBatch() {
+      throw new Error("unexpected batch");
+    },
+  } as unknown as Core;
+
+  const answer = await start(core, caller, fields({ target: "cli:echo", text: "ok" }), 60);
+  assert.equal(answer.status, 200);
+  assert.equal(started, true);
+});
+
+test("/start returns 503 when pause flips on during validation", async () => {
+  let paused = false;
+  let started = false;
+  const core = {
+    get isPaused() {
+      return paused;
+    },
+    async nodeRoute() {
+      paused = true;
+      return false;
+    },
+    async startFar() {
+      return null;
+    },
+    async start() {
+      started = true;
+      return { status: 200, body: {} } satisfies Answer;
+    },
+    async startBatch() {
+      throw new Error("unexpected batch");
+    },
+  } as unknown as Core;
+
+  const answer = await start(core, caller, fields({ target: "cli:echo", text: "ok" }), 60);
+  assert.equal(answer.status, 503);
+  assert.equal((answer.body as { code: string }).code, "dispatch_paused");
+  assert.equal(started, false);
+});
+
+test("/start batch validates invalid payloads before 503", async () => {
+  let batched = false;
+  const core = {
+    get isPaused() {
+      return true;
+    },
+    async nodeRoute() {
+      return false;
+    },
+    async startFar() {
+      return null;
+    },
+    async start() {
+      throw new Error("unexpected single");
+    },
+    async startBatch() {
+      batched = true;
+      return { status: 200, body: {} } satisfies Answer;
+    },
+  } as unknown as Core;
+
+  await assert.rejects(
+    () => start(core, caller, fields({ tasks: [] }), 60),
+    (error: unknown) => error instanceof WrongValue,
+  );
+  assert.equal(batched, false);
+
+  const batch = { tasks: parseJson('[{"target":"cli:echo","text":"ok"}]') } as Record<string, JsonValue | undefined>;
+  const paused = await start(core, caller, fields(batch), 60);
+  assert.equal(paused.status, 503);
+  assert.equal(batched, false);
+});

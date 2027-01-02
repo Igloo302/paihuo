@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 
 from tests.harness import ServerCase, http_json
 
@@ -636,6 +637,60 @@ class ControlPlaneApiTest(ServerCase):
                 )
                 self.assertEqual(status, 503, body)
                 self.assertEqual(body.get("code"), "dispatch_paused", body)
+
+    def test_start_rechecks_pause_after_validation(self) -> None:
+        original = self.mod.task_options
+
+        def late_pause(body):
+            self.mod.DISPATCH_PAUSED.set()
+            return original(body)
+
+        self.mod.DISPATCH_PAUSED.clear()
+        with mock.patch.object(self.mod, "task_options", late_pause):
+            status, body = self.mod.exec_start({"target": "cli:echo", "text": "ok"})
+        self.assertEqual(status, 503, body)
+        self.assertEqual(body.get("code"), "dispatch_paused")
+
+    def test_start_allows_when_unpaused_before_dispatch(self) -> None:
+        original = self.mod.task_options
+
+        def late_unpause(body):
+            self.mod.DISPATCH_PAUSED.clear()
+            return original(body)
+
+        self.mod.DISPATCH_PAUSED.set()
+        with mock.patch.object(self.mod, "task_options", late_unpause):
+            status, body = self.mod.exec_start({"target": "cli:echo", "text": "ok"})
+        self.assertEqual(status, 200, body)
+        self.assertIn("sid", body)
+
+    def test_batch_rechecks_pause_after_validation(self) -> None:
+        tasks = [{"target": "cli:echo", "text": "ok"}]
+        parsed = {
+            "run": None,
+            "specs": [
+                {
+                    "id": "t1",
+                    "target": "cli:echo",
+                    "body": {"target": "cli:echo", "text": "ok"},
+                    "timeout": None,
+                }
+            ],
+            "max_concurrent": 4,
+            "wait": False,
+            "timeout": None,
+        }
+        self.mod.DISPATCH_PAUSED.clear()
+
+        def validate_then_pause(body, wait_default):
+            self.mod.DISPATCH_PAUSED.set()
+            return parsed, None
+
+        with mock.patch.object(self.mod, "_validate_batch_spec", validate_then_pause):
+            status, body = self.mod.exec_start_batch({"tasks": tasks})
+        self.assertEqual(status, 503, body)
+        self.assertEqual(body.get("code"), "dispatch_paused")
+        self.assertEqual(self.mod.BATCH_RUNS, {})
 
 
 if __name__ == "__main__":
