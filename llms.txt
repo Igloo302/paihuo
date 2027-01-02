@@ -48,4 +48,5 @@ Default: `http://127.0.0.1:8977` | MCP (Streamable HTTP): `http://127.0.0.1:8977
 - `README.md` / `README_zh.md`: Overview, Non-Goals, target tiers, HTTP/MCP/A2A/nodes reference.
 - `skills/paihuo/SKILL.md`: Dispatch workflow with the `paihuo` command (or plain HTTP) for agents without MCP.
 - `docs/plugins.md`: Out-of-process adapter/plugin spec (ACP v1 subset).
+- `docs/adapter-v1.md`: Short-lived subprocess adapter Protocol v1 and `paihuo plugin test` verifier (T01-T11).
 - `CLAUDE.md` / `CONTRIBUTING.md`: Repo conventions and test commands.

@@ -160,6 +160,7 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） / show masked key and usage (`--raw` prints full key) |
 | `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
 | `paihuo check-plugin` | 自查插件清单与一轮协议交互（转发到 `paihuo.py --check-plugin`） / check a plugin manifest and one turn via `paihuo.py --check-plugin` |
+| `paihuo plugin test` | 按 Protocol v1 合约黑盒测试短命子进程适配器（T01–T11），见 [`docs/adapter-v1.md`](docs/adapter-v1.md) / run black-box Protocol v1 contract tests (T01–T11) on a subprocess adapter |
 | `paihuo uninstall` | 卸载服务和命令入口（加 `--purge` 一并删除数据目录） / remove service and wrapper (`--purge` deletes data) |
 
 ### 给 AI Agent / For AI Agents
@@ -1262,9 +1263,9 @@ When paihuo asks for a task and the connection breaks, or the answer is 429 or 5
 
 ## 插件 / Plugins
 
-插件给 paihuo 加新的目标，不用改 `paihuo.py`。它是一个文件夹，里面有一个小程序和一份说明 `plugin.json`。目标写成 `<插件名>:<目标>`，例如 `echo:plain`；`/start`、`/wait`、`/show`、`/send`、`/stop`、`/archive`、MCP 和多台机器都能用。想自己写一个，看 [`docs/plugins.md`](docs/plugins.md)。
+插件给 paihuo 加新的目标，不用改 `paihuo.py`。它是一个文件夹，里面有一个小程序和一份说明 `plugin.json`。目标写成 `<插件名>:<目标>`，例如 `echo:plain`；`/start`、`/wait`、`/show`、`/send`、`/stop`、`/archive`、MCP 和多台机器都能用。想自己写一个，看 [`docs/plugins.md`](docs/plugins.md)；也支持在 `plugins.json` 中显式配置 `"protocol": "subprocess-v1"` 的短命子进程适配器并用 `paihuo plugin test` 验证，见 [`docs/adapter-v1.md`](docs/adapter-v1.md)。
 
-A plugin adds new targets to paihuo without a change to `paihuo.py`. It is a folder with a small program and a description, `plugin.json`. Its targets are named `<plugin>:<target>`, such as `echo:plain`, and work with `/start`, `/wait`, `/show`, `/send`, `/stop`, `/archive`, MCP and several machines. To write one, read [`docs/plugins.md`](docs/plugins.md).
+A plugin adds new targets to paihuo without a change to `paihuo.py`. It is a folder with a small program and a description, `plugin.json`. Its targets are named `<plugin>:<target>`, such as `echo:plain`, and work with `/start`, `/wait`, `/show`, `/send`, `/stop`, `/archive`, MCP and several machines. To write one, read [`docs/plugins.md`](docs/plugins.md). Short-lived subprocess adapters (`"protocol": "subprocess-v1"` allowlisted in `plugins.json`) and `paihuo plugin test` are documented in [`docs/adapter-v1.md`](docs/adapter-v1.md).
 
 仓库里带了一个 [`examples/webhook`](examples/webhook/README.md)：把任务发给只有一个网址的服务，例如飞书 Aily、Dify、Coze、n8n、Make，或公司自己写的机器人，再把回答拿回来。
 

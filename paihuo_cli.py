@@ -69,7 +69,11 @@ USAGE_ERROR_CODES = frozenset(("invalid_args", "invalid_port", "invalid_label"))
 # They work with the running service, and are in paihuo_tasks.py.
 TASK_COMMANDS = ("targets", "run", "wait", "show", "send", "sessions", "cancel")
 # The commands that read their own arguments, and the module of each.
-PARTS = {**dict.fromkeys(TASK_COMMANDS, "paihuo_tasks"), "server": "paihuo_switch"}
+PARTS = {
+    **dict.fromkeys(TASK_COMMANDS, "paihuo_tasks"),
+    "server": "paihuo_switch",
+    "plugin": "paihuo_adapter_v1",
+}
 
 # The entries for the CLIs and ACP targets that init/scan look for.
 CLI_EXAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli-targets.example.json")
@@ -129,6 +133,7 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
   paihuo setup               执行完整初始化、注册服务并验证健康
   paihuo uninstall           卸载服务和命令行入口（默认保留数据；加 --purge 一并删除）
   paihuo check-plugin ...    转发给 paihuo.py --check-plugin 检查插件
+  paihuo plugin test <路径>  按 Protocol v1 合约黑盒测试短命子进程适配器（T01-T11）
   paihuo serve               在前台运行 paihuo（调试用）
   paihuo server              看用的是哪个服务：Python 版，或者试用中的新版
   paihuo server ts <压缩包>  换成新版试用；换回来：paihuo server python
@@ -808,6 +813,65 @@ def scan_all_targets(
             continue
         name = entry["name"].strip()
         listed.add(name)
+        if entry.get("protocol") == "subprocess-v1":
+            row_id = "plugin:" + name
+            raw_path = entry.get("path")
+            resolved_path = None
+            if isinstance(raw_path, str) and raw_path.strip():
+                expanded = os.path.expanduser(raw_path.strip())
+                resolved_path = (
+                    expanded
+                    if os.path.isabs(expanded)
+                    else os.path.abspath(os.path.join(install_dir, expanded))
+                )
+            else:
+                for cand in (
+                    os.path.join(install_dir, "plugins", name, "paihuo-adapter-" + name),
+                    os.path.join(install_dir, "plugins", "paihuo-adapter-" + name),
+                    shutil.which("paihuo-adapter-" + name, path=path_value),
+                ):
+                    if cand and os.path.isfile(cand):
+                        resolved_path = cand
+                        break
+            live_state = live_plugins.get(name) if isinstance(live_plugins, dict) else None
+            if live_state == EXPERIMENTAL_OFF:
+                add_target(row_id, "experimental", "plugin", "disabled", True, off_detail, off_fix)
+                continue
+            if isinstance(live_state, str) and live_state != "ok":
+                add_target(
+                    row_id,
+                    "standard",
+                    "plugin",
+                    "error",
+                    True,
+                    live_state,
+                    "运行 paihuo plugin test %s 排查适配器。" % (resolved_path or name),
+                )
+                continue
+            if not resolved_path or not os.path.isfile(resolved_path):
+                add_target(
+                    row_id,
+                    "standard",
+                    "plugin",
+                    "not_installed",
+                    True,
+                    "未找到适配器可执行文件 paihuo-adapter-%s" % name,
+                    "在 plugins.json 中配置正确的 path，或将 paihuo-adapter-%s 放到 plugins/%s/ 下。" % (name, name),
+                )
+                continue
+            if not os.access(resolved_path, os.X_OK):
+                add_target(
+                    row_id,
+                    "standard",
+                    "plugin",
+                    "error",
+                    True,
+                    "适配器缺少可执行权限：%s" % resolved_path,
+                    "运行 chmod +x %s 后重试。" % resolved_path,
+                )
+                continue
+            add_target(row_id, "standard", "plugin", "ready", True, resolved_path, "")
+            continue
         plugin_dir = os.path.join(install_dir, "plugins", name)
         manifest_path = os.path.join(plugin_dir, "plugin.json")
         manifest: Dict[str, object] = {}

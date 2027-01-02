@@ -101,7 +101,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | 标准 | `cli:<name>` | 每轮 argv 启动（无 shell） | `cli-targets.json`；默认超时 600s，最多 4 路并发，部分目标支持 `resume` 续话（如 `claude`、`codex`） |
 | 标准 | `acp:<name>` | stdio JSON-RPC (ACP v1) | `acp-targets.json`；多轮会话，最多 4 路并发，空闲 15 分钟结束，支持时可继续 `/send` |
 | 标准 | `a2a:<name>` | HTTP(S) JSON-RPC (A2A 1.0 / 0.3) | `a2a-targets.json`；也支持通过 `/a2a/<target>/` 对外暴露 ACP/CLI 目标 |
-| 标准 | `<plugin>:<target>` | stdio JSON-RPC (ACP v1 子集) | `plugins.json` + `plugins/<name>/`；写插件即可接入新目标，见 [docs/plugins.md](docs/plugins.md) |
+| 标准 | `<plugin>:<target>` | stdio JSON-RPC (ACP v1 子集) / `subprocess-v1` | `plugins.json` + `plugins/<name>/`（或显式白名单的短命子进程适配器）；见 [docs/plugins.md](docs/plugins.md) 与 [docs/adapter-v1.md](docs/adapter-v1.md) |
 | 标准 | `<node>/<target>` | HTTP(S) 单跳转发 | `nodes.json`；调用其他机器上的 `paihuo` |
 | 标准 | Island 目标 | `~/.vibe-island/bin/island --json` | 可选的 Vibe Island 桥接 |
 | 实验性插件 | `grokbot:desktop`、`gemini:web`、`doubao:desktop`、`muse:gadget` | 本机回环 CDP（`9333`、`9222`、`9334`）；`muse` 是配对后直连 Muse 的服务 | 操作 Grok Bot、豆包工作的桌面端和 Gemini 网页版，或把任务交给 Muse；不随 paihuo 安装，要用的照 [experimental/](experimental/README.md) 装一次 |
@@ -135,6 +135,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） |
 | `paihuo init --refresh` | 把新装的 CLI 工具追加到 `cli-targets.json` |
 | `paihuo check-plugin` | 自查插件清单与一轮协议交互 |
+| `paihuo plugin test` | 按 Protocol v1 合约黑盒测试短命子进程适配器（T01–T11） |
 | `paihuo uninstall` | 卸载服务和命令入口（加 `--purge` 一并删除数据目录） |
 
 所有子命令均支持 `--json`（或 `PAIHUO_JSON=1`），方便脚本和 AI Agent 调用。派活的命令怎么用、退出码是什么意思，见 `paihuo run --help`。
