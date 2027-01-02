@@ -19,6 +19,7 @@ const DISPATCH_PAUSED: Answer = { status: 503, body: { error: "dispatch paused",
 
 /** `usual` is the time of a wait, in seconds, if the batch wants one and names none. */
 export async function start(core: Core, caller: Caller, fields: Fields, usual: number): Promise<Answer> {
+  if (caller.may !== "all") return { status: 403, body: { error: "not allowed" } };
   const paused = core.isPaused === true;
   if (fields("tasks") !== undefined) {
     const batch = batchQuestion(fields, usual);

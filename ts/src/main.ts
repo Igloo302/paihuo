@@ -14,9 +14,9 @@ import { basename, dirname, resolve } from "node:path";
 import { isCheck } from "./check-arguments.ts";
 import { check } from "./check.ts";
 import { Core } from "./core/core.ts";
-import { Key, keyFile, readOrCreateKey, withoutKey } from "./ingress/admit.ts";
+import { Key, keyAuthenticator, keyFile, readOrCreateKey, withoutKey } from "./ingress/admit.ts";
 import { routes } from "./ingress/http.ts";
-import { HOST, listen } from "./ingress/listen.ts";
+import { HOST, loopbackTransport } from "./ingress/listen.ts";
 import { StartError, UnsupportedSystemError, describeError, errorCode } from "./os/errors.ts";
 import { LockError, lockFolder } from "./os/lock.ts";
 import { NODE_NEEDS, isLookingUp } from "./os/names.ts";
@@ -57,7 +57,8 @@ async function start(folder: string): Promise<void> {
   const sayWithoutKey = (line: string): void => say(hide(line));
   const ownKey = { is: (token: string) => key.is(token), file: keyFile(folder) };
   const core = await Core.prepare({ ...settings, folder, environment, ownKey, say: sayWithoutKey });
-  const server = await listen(port, routes(core, key, sayWithoutKey), sayWithoutKey);
+  const handler = routes(core, keyAuthenticator(key), sayWithoutKey);
+  const server = await loopbackTransport(port, sayWithoutKey).start(handler);
   const end = async (): Promise<void> => {
     server.close();
     await core.stopAgents(); // First: whoever waits for a turn is told how it has ended.

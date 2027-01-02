@@ -5,9 +5,8 @@
  * in the answer. Streams and push notifications are not there.
  */
 
-import type { Core } from "../core/core.ts";
+import type { Caller, Core } from "../core/core.ts";
 import { queryFields, unquote } from "../os/url.ts";
-import { callerOf } from "./admit.ts";
 import { answerTo } from "./a2a-calls.ts";
 import { cardReply } from "./a2a-card.ts";
 import { BODY_MAX, INVALID_REQUEST, refuse, refuseCall } from "./reply.ts";
@@ -24,14 +23,21 @@ export async function a2aCard(core: Core, path: string, request: Request): Promi
 }
 
 /** `say` takes a line for stderr. */
-export async function a2aCall(core: Core, path: string, query: string, request: Request, say: (line: string) => void): Promise<Reply> {
+export async function a2aCall(
+  core: Core,
+  caller: Caller,
+  path: string,
+  query: string,
+  request: Request,
+  say: (line: string) => void,
+): Promise<Reply> {
   const body = await request.body();
   const target = targetIn(path, CALL_ENDS);
   if ((await core.agent(target)) === null) return unknown();
   if (body === null) return refuseCall(413, INVALID_REQUEST, `The request is larger than ${BODY_MAX} bytes`);
   const version = request.header("A2A-Version") || queryFields(query).get("A2A-Version")?.[0] || "";
   const call = { target, body, type: request.header("Content-Type") ?? "", version };
-  return { status: 200, headers: {}, text: null, later: answerTo(core, callerOf(request), call, say) };
+  return { status: 200, headers: {}, text: null, later: answerTo(core, caller, call, say) };
 }
 
 function unknown(): Reply {

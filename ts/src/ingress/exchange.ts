@@ -113,9 +113,9 @@ export class Exchange implements Request {
   async body(): Promise<Buffer | null> {
     this.gone.throwIfAborted();
     if (this.#isLate) throw new LateError();
-    if (this.#isBroken) return Buffer.alloc(0);
-    const { socket } = this.#request;
     const announced = Number(this.header("Content-Length") ?? 0);
+    if (this.#isBroken) return announced > BODY_MAX ? null : Buffer.alloc(0);
+    const { socket } = this.#request;
     socket.setTimeout(this.#limits.silentMs);
     const { promise, resolve, reject } = Promise.withResolvers<Buffer | null>();
     const bytes = new Room();
