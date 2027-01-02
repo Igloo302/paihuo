@@ -8738,9 +8738,6 @@ def load_sub_plugin(name, entry):
             base_dir=BASE_DIR,
             extra_secret_names=TOKEN_ENV_NAMES.copy(),
         )
-        if cache_key is not None:
-            with SUB_DISCOVER_CACHE_LOCK:
-                SUB_DISCOVER_CACHE[cache_key] = (time.monotonic(), disc)
 
     if not disc.ok or not isinstance(disc.data, dict):
         msg = (disc.error or {}).get("message") or disc.code
@@ -8749,6 +8746,10 @@ def load_sub_plugin(name, entry):
     schema_errs = v1.validate_discover_schema(disc.data, expected_name=name)
     if schema_errs:
         return {"name": name, "problem": "; ".join(schema_errs)}
+
+    if cache_key is not None:
+        with SUB_DISCOVER_CACHE_LOCK:
+            SUB_DISCOVER_CACHE[cache_key] = (time.monotonic(), disc)
 
     tier = disc.data.get("tier") or ADAPTER_TIER_STANDARD
     if tier == ADAPTER_TIER_EXPERIMENTAL and not experimental_enabled(name):

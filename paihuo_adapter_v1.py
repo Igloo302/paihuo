@@ -427,22 +427,22 @@ def _communicate_bounded(
                 break
 
         if timed_out or stdout_overflow:
-            _notify_before_reap()
             terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
         else:
             rem_wait = max(0.0, deadline - time.monotonic())
-            _notify_before_reap()
             try:
                 proc.wait(timeout=rem_wait)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
 
+        _notify_before_reap()
+
         final_stderr = bytes(stderr_tail[-stderr_tail_bytes:]) if len(stderr_tail) > stderr_tail_bytes else bytes(stderr_tail)
         return b"".join(stdout_chunks), final_stderr, timed_out, stdout_overflow
     except BaseException:
-        _notify_before_reap()
         terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
+        _notify_before_reap()
         raise
     finally:
         try:
@@ -450,7 +450,6 @@ def _communicate_bounded(
         except Exception:
             pass
         _close_pipes(proc)
-        _notify_before_reap()
 
 
 def _parse_pure_json_stdout(stdout_bytes: bytes) -> Tuple[bool, Optional[Dict[str, Any]], str, str]:
