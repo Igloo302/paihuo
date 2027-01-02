@@ -36,6 +36,7 @@ type HistoryRow = Writable & {
 
 function isDispatch(entry: Entry | undefined): boolean {
   if (entry === undefined) return false;
+  if (strip(textOf(entry.get("node"))) !== "") return false;
   const target = textOf(entry.get("target"));
   if (target === "") return false;
   return LOCAL_KINDS.some((kind) => isKind(entry, kind));
@@ -131,7 +132,7 @@ async function collectRows(store: Store, logs: Logs, question: RangeQuestion): P
       activity,
       duration_sec: entry?.get("duration_sec") ?? null,
       exit_code: entry?.get("process_exit_code") ?? null,
-      raw_output_chars: await logs.size(sid),
+      raw_output_chars: await logs.characterCount(sid),
       conclusion_chars: await conclusionChars(sid, entry, logs),
       sid,
       ...(typeof run === "string" && strip(run) !== "" ? { run: run.trim() } : {}),

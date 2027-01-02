@@ -1365,6 +1365,11 @@ def log_size(sid):
         return 0
 
 
+def log_char_count(sid):
+    """Unicode code points in logs/<sid>.md (same rule as TS countCharacters on the log text)."""
+    return len(read_acp_log(sid))
+
+
 def extract_result_from_text(text):
     found = None
     if not isinstance(text, str):
@@ -6349,7 +6354,7 @@ def exec_history(limit, since=None, until=None, target=None):
         sessions,
         limit=limit,
         parse_created=created_sec,
-        raw_chars_for=log_size,
+        raw_chars_for=log_char_count,
         conclusion_chars_for=_history_conclusion_chars,
         since=since_sec,
         until=until_sec,
@@ -6366,7 +6371,7 @@ def exec_stats(since=None, until=None, target=None):
     payload = history_stats.stats_payload(
         sessions,
         parse_created=created_sec,
-        raw_chars_for=log_size,
+        raw_chars_for=log_char_count,
         conclusion_chars_for=_history_conclusion_chars,
         since=since_sec,
         until=until_sec,

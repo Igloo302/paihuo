@@ -20,6 +20,9 @@ LOCAL_KINDS = frozenset(("cli", "acp", "a2a", "grokbot", "gemini", "doubao"))
 def is_dispatch_entry(entry: Any) -> bool:
     if not isinstance(entry, dict):
         return False
+    node = entry.get("node")
+    if isinstance(node, str) and node.strip():
+        return False
     target = entry.get("target")
     if not isinstance(target, str) or not target.strip():
         return False

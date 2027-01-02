@@ -7,6 +7,7 @@ import { refusal } from "./answer.ts";
 import type { Answer, Caller } from "./answer.ts";
 import { toolsFor } from "./core-parts.ts";
 import type { CoreParts, Opened, Tools } from "./core-parts.ts";
+import type { IslandState } from "./island-health.ts";
 
 export abstract class CoreControl {
   readonly #parts: CoreParts;
@@ -78,5 +79,26 @@ export abstract class CoreControl {
   /** True after begin() has opened the store (GET /events waits for this). */
   async awaitOpened(): Promise<boolean> {
     return (await this.#openedWhen()) !== null;
+  }
+
+  /** How many targets the config files have. It needs no key, so it says nothing else. */
+  async counts(): Promise<Readonly<Record<"acp" | "cli" | "a2a" | "plugins" | "nodes", number>>> {
+    const { targets, plugins, nodes } = this.#tools;
+    const [counts, some, others] = await Promise.all([targets.counts(), plugins.count(), nodes.count()]);
+    return { ...counts, plugins: some, nodes: others };
+  }
+
+  /** Whether Vibe Island can be used. It may take a few seconds to find out, and needs no key either. */
+  islandState(): Promise<IslandState> {
+    return this.#tools.island.state();
+  }
+
+  /**
+   * The `acp:` or `cli:` target of this machine with this id, or null. It needs no key either:
+   * whoever asks for the card of an agent knows its name.
+   */
+  async agent(id: string): Promise<{ readonly remembers: boolean } | null> {
+    const target = await this.#tools.targets.agent(id);
+    return target === undefined ? null : { remembers: !("conversation" in target) || target.conversation !== null };
   }
 }

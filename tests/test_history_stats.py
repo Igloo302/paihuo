@@ -75,6 +75,52 @@ class HistoryStatsLogicTest(unittest.TestCase):
         self.assertEqual(body["success_rate"], 0.5)
         self.assertGreater(body["compression_ratio"], 1)
 
+    def test_plugin_acp_rows_and_node_sessions_omitted(self):
+        sessions = {
+            "acp-eeeeeeee-1111-2222-3333-444444444444": {
+                "target": "echo:one",
+                "kind": "acp",
+                "plugin": "echo 1.0",
+                "at": "2026-01-01T10:00:00Z",
+                "activity": "done",
+                "result": "RESULT: hi",
+                "settled": True,
+            },
+            "cli-ffffffff-1111-2222-3333-444444444444": {
+                "target": "cli:mock",
+                "kind": "cli",
+                "node": "tokyo",
+                "at": "2026-01-01T09:00:00Z",
+                "activity": "done",
+                "result": "RESULT: remote",
+                "settled": True,
+            },
+            "cli-aaaaaaaa-1111-2222-3333-444444444444": {
+                "target": "cli:mock",
+                "kind": "cli",
+                "at": "2026-01-01T08:00:00Z",
+                "activity": "done",
+                "result": "RESULT: local",
+                "settled": True,
+            },
+        }
+        zero = lambda *_args, **_kw: 0
+        rows = history_stats.collect_rows(
+            sessions,
+            parse_created=_at_sec,
+            raw_chars_for=lambda _sid: 0,
+            conclusion_chars_for=zero,
+        )
+        sids = {row["sid"] for row in rows}
+        self.assertEqual(
+            sids,
+            {
+                "acp-eeeeeeee-1111-2222-3333-444444444444",
+                "cli-aaaaaaaa-1111-2222-3333-444444444444",
+            },
+        )
+        self.assertFalse(history_stats.is_dispatch_entry(sessions["cli-ffffffff-1111-2222-3333-444444444444"]))
+
 
 class HistoryStatsHttpTest(ServerCase):
     def write_registry(self, sessions):
@@ -108,7 +154,8 @@ class HistoryStatsHttpTest(ServerCase):
                 }
             }
         )
-        self.write_log(sid, "noise\nRESULT: done well\n")
+        log_text = "noise\nRESULT: done well\n"
+        self.write_log(sid, log_text)
         status, body = http_json(
             self.port,
             "GET",
@@ -121,7 +168,7 @@ class HistoryStatsHttpTest(ServerCase):
         self.assertEqual(row["target"], "acp:mock")
         self.assertEqual(row["status"], "ok")
         self.assertEqual(row["exit_code"], 0)
-        self.assertGreater(row["raw_output_chars"], 0)
+        self.assertEqual(row["raw_output_chars"], len(log_text))
         self.assertEqual(row["conclusion_chars"], len("done well"))
         self.assertEqual(row["run"], "run-abc123456789")
 

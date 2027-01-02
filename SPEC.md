@@ -271,7 +271,7 @@ Read-only views over `registry.json` and log sizes on this machine. They MUST NO
 - `GET /history` (Bearer): Recent local dispatch rows, newest first.
   - Query: `limit` *(integer, optional)* defaults to **`20`**, minimum `1`, maximum **`100`**. Invalid values return `400`.
   - Optional filters: `since` and `until` as UTC timestamps like `2026-01-01T12:00:00Z` (invalid values return `400`; `since` after `until` returns `400`). `target` filters to one target id (empty `target` is `400`).
-  - Answer `200`: `{"total": <int>, "history": [<row>, ...]}`. Each row has `target`, `status` (`ok` / `failed` / `running`), `activity`, `duration_sec`, `exit_code` (`process_exit_code`), `raw_output_chars` (bytes of `logs/<sid>.md`), `conclusion_chars`, `sid`, and optional `run`, `at`.
+  - Answer `200`: `{"total": <int>, "history": [<row>, ...]}`. Each row has `target`, `status` (`ok` / `failed` / `running`), `activity`, `duration_sec`, `exit_code` (`process_exit_code`), `raw_output_chars` (Unicode code points in `logs/<sid>.md`, same rule as TS `countCharacters`), `conclusion_chars`, `sid`, and optional `run`, `at`. Rows are local dispatches only: sessions with a `node` field (remote hop) are omitted; plugin sessions (`kind` `acp`) are included.
 - `GET /stats` (Bearer): Aggregate over the same local rows (same optional `since`, `until`, `target`).
   - Answer `200`: top-level `count`, `finished`, `ok`, `failed`, `success_rate` (among finished rows), `raw_output_chars`, `conclusion_chars`, `compression_ratio` (`raw_output_chars / conclusion_chars`, or `null` when there is no conclusion text), `duration_sec` `{min, max, mean, p50, p90}`, echo of filters when given, and `targets` map of the same fields per target id.
 

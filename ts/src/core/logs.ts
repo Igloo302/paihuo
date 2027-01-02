@@ -8,7 +8,7 @@ import { describeError, unlessGone } from "../os/errors.ts";
 import { addLastLine, ensurePrivateFolder, openPrivate, readEnd, readStart } from "../os/files.ts";
 import { realPath } from "../os/paths.ts";
 import { removeFile, removeFolder } from "../os/remove.ts";
-import { logText, strip } from "../os/text.ts";
+import { countCharacters, logText, strip } from "../os/text.ts";
 
 /**
  * Of one log, in bytes. That of a command has no limit, and Python reads all of it. Here nobody
@@ -138,6 +138,16 @@ export class Logs {
   /** In bytes; 0 if nobody can tell. */
   async size(sid: string): Promise<number> {
     return (await stat(this.output(sid)).catch(() => null))?.size ?? 0;
+  }
+
+  /** Unicode code points in the log file (for history/stats; same rule as Python len on decoded text). */
+  async characterCount(sid: string): Promise<number> {
+    try {
+      const piece = await readStart(this.output(sid), LOG_READ_MAX);
+      return countCharacters(logText(piece?.bytes ?? Buffer.alloc(0)));
+    } catch {
+      return 0;
+    }
   }
 
   /** When something was last written, in seconds since 1970; null if there is no log. */
