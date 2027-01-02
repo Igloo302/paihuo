@@ -37,6 +37,36 @@ class WindowsUriTest(unittest.TestCase):
                 os.path.normpath(r"C:\Users\me\cat 20.png"),
             )
 
+class FlockWindowsTest(unittest.TestCase):
+    @staticmethod
+    def _fake_msvcrt():
+        fake = mock.Mock()
+        fake.LK_LOCK = 0
+        fake.LK_RLCK = 1
+        fake.LK_NBLCK = 2
+        fake.LK_NBRLCK = 3
+        fake.LK_UNLCK = 4
+        return fake
+
+    def test_shared_uses_read_lock_mode(self):
+        msvcrt = self._fake_msvcrt()
+        calls = []
+        msvcrt.locking = lambda fd, mode, count: calls.append((fd, mode, count))
+
+        with mock.patch.object(pos, "IS_WINDOWS", True), mock.patch.object(pos, "msvcrt", msvcrt):
+            pos.flock(7, pos.LOCK_SH | pos.LOCK_NB)
+        self.assertEqual(calls, [(7, msvcrt.LK_NBRLCK, 1)])
+
+    def test_exclusive_uses_write_lock_mode(self):
+        msvcrt = self._fake_msvcrt()
+        calls = []
+        msvcrt.locking = lambda fd, mode, count: calls.append((fd, mode, count))
+
+        with mock.patch.object(pos, "IS_WINDOWS", True), mock.patch.object(pos, "msvcrt", msvcrt):
+            pos.flock(7, pos.LOCK_EX)
+        self.assertEqual(calls, [(7, msvcrt.LK_LOCK, 1)])
+
+
 class WhichCmdTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "needs native PATHEXT resolution")
     def test_finds_cmd_shim(self):

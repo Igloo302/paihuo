@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
-import fcntl
 import functools
 import http.client
 import importlib
@@ -1169,11 +1168,11 @@ def is_lock_held(install_dir: str) -> bool:
     try:
         fd = os.open(lock_path, os.O_RDONLY)
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            pos.flock(fd, pos.LOCK_SH | pos.LOCK_NB)
         except BlockingIOError:
             return True
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            pos.funlock(fd)
         except OSError:
             pass
         return False
@@ -3138,7 +3137,8 @@ def only_one_switch(install_dir: str, switching: bool = False) -> Iterator[None]
         return
     try:
         try:
-            fcntl.flock(fd, (fcntl.LOCK_EX if switching else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            op = pos.LOCK_EX if switching else pos.LOCK_SH
+            pos.flock(fd, op | pos.LOCK_NB)
         except BlockingIOError:
             who = "另一个 paihuo 命令正在启动、停止或更换服务" if switching else "paihuo server 正在换服务"
             hints = ["等它做完，再试一次。"]

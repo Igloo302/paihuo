@@ -81,10 +81,21 @@ def file_uri_to_path(uri: str) -> str:
     return path
 
 
+def _coerce_fd(fd: int) -> int:
+    getter = getattr(fd, "fileno", None)
+    if getter is not None:
+        return getter()
+    return fd
+
+
 def _msvcrt_lock(fd: int, exclusive: bool, nonblocking: bool) -> None:
     if msvcrt is None:
         return
-    mode = msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK
+    if exclusive:
+        mode = msvcrt.LK_NBLCK if nonblocking else msvcrt.LK_LOCK
+    else:
+        # LK_RLCK / LK_NBRLCK are read locks (closest stdlib equivalent to LOCK_SH).
+        mode = msvcrt.LK_NBRLCK if nonblocking else msvcrt.LK_RLCK
     try:
         msvcrt.locking(fd, mode, 1)
     except OSError as exc:
@@ -95,11 +106,12 @@ def _msvcrt_lock(fd: int, exclusive: bool, nonblocking: bool) -> None:
 
 def flock(fd: int, operation: int) -> None:
     if IS_WINDOWS:
+        if operation & LOCK_UN:
+            funlock(_coerce_fd(fd))
+            return
         nonblocking = bool(operation & LOCK_NB)
-        exclusive = not (operation & LOCK_SH)
-        if not exclusive:
-            exclusive = True
-        _msvcrt_lock(fd, exclusive, nonblocking)
+        exclusive = bool(operation & LOCK_EX) or not (operation & LOCK_SH)
+        _msvcrt_lock(_coerce_fd(fd), exclusive, nonblocking)
         return
     if fcntl is None:
         return
@@ -111,7 +123,7 @@ def funlock(fd: int) -> None:
         if msvcrt is None:
             return
         try:
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            msvcrt.locking(_coerce_fd(fd), msvcrt.LK_UNLCK, 1)
         except OSError:
             pass
         return
