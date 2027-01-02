@@ -1,5 +1,6 @@
 /** How a cli turn runs its command: stops must win over a spawn that finishes late. */
 
+import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -37,4 +38,7 @@ test("a stop that returns before spawn settles does not leave the process group 
   gate.resolve();
   await place.over(sid);
   await until("no process group remains", () => !alive(pid()));
+  assert.deepEqual(place.field(sid, "result"), "FAIL stopped");
+  assert.notEqual(place.field(sid, "duration_sec"), null);
+  assert.notEqual(place.field(sid, "process_exit_code"), null);
 });

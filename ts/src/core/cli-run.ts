@@ -114,8 +114,8 @@ async function ranCommand(parts: RunParts, turn: Turn, { target, args, folder, f
     }
     turn.begin(agent);
     if (turn.stopped !== null) {
-      await agent.ended;
-      return NEVER_BEGUN;
+      const ended = await agent.ended;
+      return { exit: ended.exit, spent: store.stopClock(sid), isLate: false };
     }
     const isLate = await untilExit(agent, target.timeout * 1000, clock);
     const spent = store.stopClock(sid);
