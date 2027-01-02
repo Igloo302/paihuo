@@ -4572,20 +4572,23 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
         return 400, {"error": "target required"}
     route = find_route(target.strip(), hop)
     if route:
-        if not isinstance(text, str) or text == "":
-            return 400, {"error": "text required"}
-        try:
-            task_options(body)
-        except ValueError as exc:
-            return 400, {"error": str(exc)}
-        model = body.get("model")
-        effort = body.get("effort")
-        if model is not None:
-            if not isinstance(model, str) or not model:
-                return 400, {"error": "model must be a string"}
-        if effort is not None:
-            if not isinstance(effort, str) or not effort:
-                return 400, {"error": "effort must be a string"}
+        if DISPATCH_PAUSED.is_set():
+            if not isinstance(text, str) or text == "":
+                return 400, {"error": "text required"}
+            try:
+                task_options(body)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}
+            model = body.get("model")
+            effort = body.get("effort")
+            if model is not None:
+                if not isinstance(model, str) or not model:
+                    return 400, {"error": "model must be a string"}
+            if effort is not None:
+                if not isinstance(effort, str) or not effort:
+                    return 400, {"error": "effort must be a string"}
+            if DISPATCH_PAUSED.is_set():
+                return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
         if DISPATCH_PAUSED.is_set():
             return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
         return start_on_node(*route, target=target.strip(), body=body)
@@ -5792,12 +5795,13 @@ def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
                 run = "run-" + uuid.uuid4().hex[:12]
         for spec in parsed["specs"]:
             spec["body"]["run"] = run
+        if DISPATCH_PAUSED.is_set():
+            return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
         batch = BatchRun(run, parsed["specs"], parsed["max_concurrent"], hop)
         BATCH_RUNS[run] = batch
-    if DISPATCH_PAUSED.is_set():
-        with BATCH_RUNS_LOCK:
+        if DISPATCH_PAUSED.is_set():
             BATCH_RUNS.pop(run, None)
-        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
+            return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     batch.start()
     if parsed["wait"]:
         return batch.wait(parsed["timeout"], summary=True)

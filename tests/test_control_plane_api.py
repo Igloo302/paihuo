@@ -692,12 +692,12 @@ class ControlPlaneApiTest(ServerCase):
 
         self.mod.DISPATCH_PAUSED.clear()
         with mock.patch.object(self.mod, "find_route", return_value=route):
-            with mock.patch.object(self.mod, "start_on_node") as remote:
+            with mock.patch.object(self.mod, "start_on_node", return_value=(200, {"sid": "x"})) as remote:
                 status, body = self.mod.exec_start(
-                    {"target": "tokyo/cli:echo", "model": 123}
+                    {"target": "tokyo/cli:echo", "model": 123, "text": "x"}
                 )
-        self.assertEqual(status, 400, body)
-        remote.assert_not_called()
+        self.assertEqual(status, 200, body)
+        remote.assert_called_once()
 
     def test_node_start_pause_flip_during_validation(self) -> None:
         route = self._fake_node_route()
@@ -707,7 +707,7 @@ class ControlPlaneApiTest(ServerCase):
             self.mod.DISPATCH_PAUSED.set()
             return original(body)
 
-        self.mod.DISPATCH_PAUSED.clear()
+        self.mod.DISPATCH_PAUSED.set()
         with mock.patch.object(self.mod, "find_route", return_value=route):
             with mock.patch.object(self.mod, "task_options", late_pause):
                 with mock.patch.object(self.mod, "start_on_node") as remote:

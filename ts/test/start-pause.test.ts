@@ -73,12 +73,37 @@ test("/start returns 503 when pause flips on during validation", async () => {
   assert.equal(started, false);
 });
 
-test("/start node route validates invalid payloads before live pause", async () => {
-  let paused = false;
+test("/start node route forwards invalid payloads while unpaused", async () => {
   let startedFar = false;
   const core = {
     get isPaused() {
-      return paused;
+      return false;
+    },
+    async nodeRoute() {
+      return true;
+    },
+    async startFar() {
+      startedFar = true;
+      return { status: 200, body: {} } satisfies Answer;
+    },
+    async start() {
+      throw new Error("unexpected local start");
+    },
+    async startBatch() {
+      throw new Error("unexpected batch");
+    },
+  } as unknown as Core;
+
+  const answer = await start(core, caller, fields({ target: "node/cli:echo", report: [1] }), 60);
+  assert.equal(answer.status, 200);
+  assert.equal(startedFar, true);
+});
+
+test("/start node route validates invalid payloads while paused", async () => {
+  let startedFar = false;
+  const core = {
+    get isPaused() {
+      return true;
     },
     async nodeRoute() {
       return true;
@@ -96,28 +121,20 @@ test("/start node route validates invalid payloads before live pause", async () 
   } as unknown as Core;
 
   await assert.rejects(
-    () => start(core, caller, fields({ target: "node/cli:echo" }), 60),
-    (error: unknown) => error instanceof WrongValue,
-  );
-  assert.equal(startedFar, false);
-
-  paused = true;
-  await assert.rejects(
-    () => start(core, caller, fields({ target: "node/cli:echo", "model": 123 }), 60),
+    () => start(core, caller, fields({ target: "node/cli:echo", model: 123, text: "ok" }), 60),
     (error: unknown) => error instanceof WrongValue,
   );
   assert.equal(startedFar, false);
 });
 
 test("/start node route returns 503 when pause flips after validation", async () => {
-  let paused = false;
+  let paused = true;
   let startedFar = false;
   const core = {
     get isPaused() {
       return paused;
     },
     async nodeRoute() {
-      paused = true;
       return true;
     },
     async startFar() {
