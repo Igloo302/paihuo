@@ -31,7 +31,7 @@ export interface WaitMeans {
  * `again` is true if the turn goes on, or if another try may help. If only the last question gets no
  * answer, the node is slow, and what it said before counts. It ends early if `signal` is aborted.
  */
-export async function* waits({ clock, pace, ask }: WaitMeans, route: Route, ms: number, signal: AbortSignal): AsyncGenerator<Told> {
+export async function* waits({ clock, pace, ask }: WaitMeans, route: Route, ms: number, signal: AbortSignal, onAttention = false): AsyncGenerator<Told> {
   const end = clock.now() + ms;
   let known: Told | null = null;
   while (!signal.aborted) {
@@ -40,7 +40,8 @@ export async function* waits({ clock, pace, ask }: WaitMeans, route: Route, ms: 
     const seconds = Math.max(1, Math.floor(Math.min(left, pace.waitMs) / 1000 + 0.5));
     const limitMs = Math.min(seconds * 1000 + CONNECT_MS, left + pace.graceMs);
     const connectMs = Math.min(limitMs, CONNECT_MS, Math.max(1000, left));
-    let told = meaningOf(route, await ask(route, { path: `/wait?${queryOf({ sid: route.name, timeout: seconds })}`, limitMs, connectMs, signal }));
+    const query = onAttention ? { sid: route.name, timeout: seconds, attention: 1 } : { sid: route.name, timeout: seconds };
+    let told = meaningOf(route, await ask(route, { path: `/wait?${queryOf(query)}`, limitMs, connectMs, signal }));
     if (signal.aborted) return;
     if (told.status === 504 && told.again && known !== null && clock.now() >= end) told = { ...known, again: true };
     known = told.status === 200 ? told : null;
@@ -61,7 +62,8 @@ function meaningOf({ node }: Route, told: Told): Told {
 /** What a node says of a session, as it stands in a row. */
 function rowOf(sid: string, activity: JsonValue, said: JsonObject): WaitRow {
   const [error, stderr] = [said.get("error"), said.get("stderr")];
-  return { sid, activity, ...detailsOf(said), error: isTruthy(error) ? error : undefined, stderr: isTruthy(stderr) ? stderr : undefined };
+  const { attention, waiting, ...numbers } = detailsOf(said);
+  return { sid, activity, ...numbers, attention, waiting, error: isTruthy(error) ? error : undefined, stderr: isTruthy(stderr) ? stderr : undefined };
 }
 
 const NOTHING: JsonObject = new Map();
@@ -76,7 +78,10 @@ export class NodeWatch {
   #open = 0;
 
   /** A session without a route is on a node that is gone. `end` is aborted by close(), so it has to belong to this watch alone. */
-  constructor(means: WaitMeans, sessions: ReadonlyMap<string, Route | null>, ms: number, end: AbortController, say: (error: unknown) => void) {
+  readonly #onAttention: boolean;
+
+  constructor(means: WaitMeans, sessions: ReadonlyMap<string, Route | null>, ms: number, end: AbortController, say: (error: unknown) => void, onAttention = false) {
+    this.#onAttention = onAttention;
     this.#means = means;
     this.#end = end;
     for (const [sid, route] of sessions) {
@@ -115,18 +120,23 @@ export class NodeWatch {
     for (const wake of this.#wakes) wake();
   }
 
+  #poke(): void {
+    this.#wake();
+  }
+
   async #follow(sid: string, route: Route, ms: number): Promise<void> {
     const { clock, pace } = this.#means;
     /** Since when the node does not know the session. */
     let lost: number | null = null;
-    for await (const { status, said } of waits(this.#means, route, ms, this.#end.signal)) {
+    for await (const { status, said } of waits(this.#means, route, ms, this.#end.signal, this.#onAttention)) {
       const isLost = status === 404 && said.get("error") === NOT_FOUND;
       lost = isLost ? (lost ?? clock.now()) : null;
       // Vibe Island may not list a session at once that has just begun.
       const isMissing = lost !== null && (isLocalSid(route.name) || clock.now() - lost >= pace.missingMs);
       const activity = isMissing ? MISSING : status === 200 ? (said.get("activity") ?? null) : null;
       this.#rows.set(sid, rowOf(sid, activity, isLost ? NOTHING : said));
-      if (isRowOver(this.row(sid))) return;
+      this.#poke();
+      if (isRowOver(this.row(sid), this.#onAttention)) return;
     }
   }
 }

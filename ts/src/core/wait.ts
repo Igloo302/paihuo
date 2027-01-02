@@ -23,7 +23,7 @@ import type { NodeWatch } from "./node-waits.ts";
 import { SECOND_HOP } from "./nodes.ts";
 import type { Route } from "./nodes.ts";
 import { NOT_FOUND, detailsOf, entryNow, isOnNode, isWaitOver, orElse, sidOf, sidProblem, stateOf } from "./session.ts";
-import { MISSING, countsOf, isRowOver, isTurnOver, summaryOf } from "./summary.ts";
+import { MISSING, countsOf, isRowOver, isTurnOver, summaryOf, turnsStillRunning } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
 import { changesOf, untilOver } from "./until-over.ts";
 import type { Asked, Listen, Look, UntilParts } from "./until-over.ts";
@@ -130,7 +130,7 @@ async function waitForRun(parts: WaitParts, caller: Caller, run: string, sids: r
   const found = await untilAllOver(parts, caller, { ours, onNodes, island: others.length === 0 ? null : askedByOne(watch) }, end, (nodes) => {
     return places.map((place) => rowOf(place, nodes));
   }, onAttention);
-  return "status" in found ? found : { status: 200, body: { run, sessions: found.rows, timed_out: !found.isOver } };
+  return "status" in found ? found : { status: 200, body: { run, sessions: found.rows, timed_out: turnsStillRunning(found.rows) } };
 }
 
 /** Trouble with one session does not hide the others: its row tells of it. */
@@ -146,7 +146,7 @@ async function waitForSeveral(parts: WaitParts, caller: Caller, asked: readonly 
   const onNodes = zipped(sids, places.map((place) => (isRoute(place) ? place : undefined)));
   const found = await untilAllOver(parts, caller, { ours, onNodes, island }, end, (nodes) => rows.map(({ rowNow }) => rowNow(nodes)), onAttention);
   if ("status" in found) return found;
-  const timed_out = !found.isOver;
+  const timed_out = turnsStillRunning(found.rows);
   if (!summary) return { status: 200, body: { sessions: found.rows.map(withoutConclusion), timed_out } };
   const sessions = await withConclusions(parts, caller, found.rows, rows);
   return { status: 200, body: { sessions, timed_out, counts: countsOf(sessions), summary: summaryOf(sessions) } };
@@ -176,7 +176,7 @@ async function untilAllOver(
   const left = (): number => Math.max(0, end - parts.clock.now()) / 1000;
   let nodes = null as NodeWatch | null;
   /** The nodes are asked as soon as Vibe Island has answered, and then for a second at least. */
-  const watch = (): NodeWatch => (nodes ??= parts.far.watch(onNodes, left()));
+  const watch = (): NodeWatch => (nodes ??= parts.far.watch(onNodes, left(), onAttention));
   const listen: Listen = (wake) => {
     const offs = [changes(wake), watch().on(wake)];
     return () => offs.forEach((off) => off());

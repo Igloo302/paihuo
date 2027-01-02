@@ -177,7 +177,7 @@ export class AcpSession {
 
   /** Runs a turn that is recorded already. Its first one goes on with what the agent has said so far. */
   run(text: string, isFirst = false, told: Fields = {}): void {
-    this.#waiting.reset();
+    this.#waiting.bind(this.#parts.store.turnOf(this.sid));
     this.#told = told;
     const old = isFirst ? this.#said : null;
     const { said, fault } = old === null ? listenAnew(this.#parts.logs.output(this.sid), filesFor(this.#parts, this.sid, this.#job)) : { said: old, fault: null };
@@ -216,6 +216,8 @@ export class AcpSession {
       news = await recordOf(this.#parts, this.sid, stopped ?? fields, more, said.files);
     } while (stopped !== this.#stopped); // Somebody has stopped it just now.
     store.change(this.sid, "end", news, number);
+    void store.recordWithout(this.sid, "end", ["waiting"]);
+    this.#waiting.reset();
     if (this.#isClosed) this.#leave();
     else this.rest(news["activity"] === "failed");
   }

@@ -117,6 +117,6 @@ export async function recordOf(parts: TurnParts, sid: string, fields: Fields, mo
   const spent = new Float(spentSeconds(store.spent(sid) ?? 0));
   const all = { ...fields, duration_sec: spent, ...more };
   const result = await conclusionOf(sid, withFields(undefined, all), logs, say);
-  const settled = { result: typeof result === "string" ? result.toWellFormed() : result, settled: true, files };
+  const settled = { result: typeof result === "string" ? result.toWellFormed() : result, settled: true, files, attention: "" };
   return withInbound(sid, store.get(sid), { ...all, ...settled }, logs, clock);
 }

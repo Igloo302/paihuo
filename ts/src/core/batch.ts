@@ -11,9 +11,10 @@ import type { Clock } from "../os/clock.ts";
 import { describeError, errorCode, traceOf } from "../os/errors.ts";
 import { Float, isTruthy } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
-import { textOf } from "../os/loose.ts";
 import { firstCharacters, oneLine } from "../os/text.ts";
 import { WORDS_MAX, refusal } from "./answer.ts";
+import { failedRow, failure, reasonOf, rowOf, wordsOf } from "./batch-rows.ts";
+import type { BatchTask } from "./batch-rows.ts";
 import type { Answer } from "./answer.ts";
 import { concluded } from "./elsewhere.ts";
 import type { ControlPlane } from "./control-plane.ts";
@@ -27,22 +28,15 @@ import { conclusionIn, isRowOver, isTurnOver } from "./summary.ts";
 import { ACTIVITY, messageOfEntry, timeoutResult } from "./waiting-approval.ts";
 import type { WaitRow } from "./summary.ts";
 import { startTask, stopSession } from "./tasks.ts";
-import type { StartQuestion, TaskParts } from "./tasks.ts";
+import type { TaskParts } from "./tasks.ts";
 import { rowNow } from "./wait-rows.ts";
+
+export type { BatchTask } from "./batch-rows.ts";
 
 /** Seconds in line for a place, for a task that has no limit of its own. */
 const LINE_SEC = 60;
 /** So long the next task waits until the one before it has a place or stands in line. */
 const JOIN_MS = 1000;
-
-export interface BatchTask {
-  /** Its name in the batch. */
-  readonly id: string;
-  /** Its label is that of the batch. */
-  readonly task: Omit<StartQuestion, "run">;
-  /** Seconds for its turn, and before that for its time in line. Null if it has no limit of its own. */
-  readonly limit: number | null;
-}
 
 export interface BatchParts extends TaskParts {
   readonly clock: Clock;
@@ -93,6 +87,11 @@ export class Batch {
   on(wake: () => void): () => void {
     this.#wakes.add(wake);
     return () => void this.#wakes.delete(wake);
+  }
+
+  /** Wakes a `/wait` without settling a task (e.g. `attention` appeared during the turn). */
+  #poke(): void {
+    for (const wake of this.#wakes) wake();
   }
 
   /**
@@ -195,7 +194,10 @@ export class Batch {
       resolve();
     };
     const unlisten = store.on((change) => {
-      if (change.sid === sid) look();
+      if (change.sid === sid) {
+        this.#poke();
+        look();
+      }
     });
     const late = (): void => {
       hold(); // As long as its agent has not ended, it still runs.
@@ -207,11 +209,15 @@ export class Batch {
     await over;
     if (isRowOver(held ?? {})) return;
     const entry = store.get(sid);
-    const reason = entry?.get("activity") === ACTIVITY ? timeoutResult(messageOfEntry(entry)) : `task timeout after ${limit}s`;
-    const row = failedRow(task, reason);
     const exit = store.get(sid)?.get("process_exit_code") ?? null;
     const spent = new Float(spentSeconds(clock.now() - began));
-    this.#settle(n, { ...row, sid, status: "timed_out", duration_sec: spent, process_exit_code: exit, ignored });
+    const numbers = { sid, status: "timed_out" as const, duration_sec: spent, process_exit_code: exit, ignored };
+    if (entry?.get("activity") === ACTIVITY) {
+      const result = timeoutResult(messageOfEntry(entry));
+      this.#settle(n, rowOf(task, { activity: "failed", result: conclusionIn(result), error: oneLine(result), ...numbers }));
+      return;
+    }
+    this.#settle(n, { ...failedRow(task, `task timeout after ${limit}s`), ...numbers });
   }
 
   /** The same for a session on another machine or in Vibe Island, which has to be asked again and again. */
@@ -225,7 +231,13 @@ export class Batch {
     this.#rows[n] = () => now({ activity: "processing", status: "running" });
     const place = await far.placeOf(sid, false);
     if (place !== null && !isRoute(place)) return settle(failure(place.body["error"]));
-    const turn: FarTurn = { began, limit, ending, needs: (found) => void (attention = isTruthy(found) ? found : undefined) };
+    const turn: FarTurn = {
+      began, limit, ending,
+      needs: (found) => {
+        attention = isTruthy(found) ? found : undefined;
+        this.#poke();
+      },
+    };
     const end = await (place === null ? followInIsland(this.#parts, sid, turn) : followOnNode(far, clock, place, turn));
     switch (end.how) {
       case "ended": // Its session goes on, and nobody here ends it.
@@ -263,31 +275,4 @@ export class Batch {
     this.#rows[n] = () => kept;
     for (const wake of this.#wakes) wake();
   }
-}
-
-/** The fields of a row in their order. Those that are undefined are not there. */
-function rowOf({ id, task: { target } }: BatchTask, { sid = null, activity, status, ...more }: WaitRow): WaitRow {
-  const { result = "", duration_sec = null, process_exit_code = null, attention, waiting, error, stderr, ignored } = more;
-  return { id, sid, target, activity, status, result, duration_sec, process_exit_code, attention, waiting, error, stderr, ignored };
-}
-
-function failedRow(task: BatchTask, reason: string, stderr?: Answer["body"][string]): WaitRow {
-  return rowOf(task, failure(reason, stderr));
-}
-
-function failure(reason: Answer["body"][string], stderr?: Answer["body"][string]): WaitRow {
-  const error = oneLine(wordsOf(reason)) || "failed";
-  const more = firstCharacters(wordsOf(stderr), WORDS_MAX) || undefined;
-  return { activity: "failed", status: "failed", result: conclusionIn(`FAIL ${error}`), error, stderr: more };
-}
-
-/** Why a task has no session. Vibe Island may have failed, and that is a 200 as well. */
-function reasonOf({ status, body: { error, stderr, stdout } }: Answer): string {
-  const words = status === 200 ? [stderr, stdout, error, "start failed"] : [error, stderr, `start failed (HTTP ${status})`];
-  return words.map(wordsOf).find((word) => word !== "") ?? "";
-}
-
-/** What a node calls an error may be anything. */
-function wordsOf(value: Answer["body"][string]): string {
-  return textOf(value as JsonValue | undefined);
 }

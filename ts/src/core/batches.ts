@@ -12,7 +12,7 @@ import type { Answer, Caller } from "./answer.ts";
 import { Batch } from "./batch.ts";
 import type { BatchParts, BatchTask } from "./batch.ts";
 import { isOnNode } from "./session.ts";
-import { countsOf, isRowOver, summaryOf } from "./summary.ts";
+import { countsOf, isRowOver, summaryOf, turnsStillRunning } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
 import { untilOver } from "./until-over.ts";
 import { wait } from "./wait.ts";
@@ -110,7 +110,7 @@ export async function waitForBatch(parts: BatchParts & WaitParts, caller: Caller
     const sessions = batch.rows();
     const isOver = sessions.every((row) => isRowOver(row, onAttention));
     const words = wantsNone ? {} : { counts: countsOf(sessions), summary: summaryOf(sessions) };
-    const body = { run, max_concurrent: most, sessions, timed_out: !isOver, ...words };
+    const body = { run, max_concurrent: most, sessions, timed_out: turnsStillRunning(sessions), ...words };
     return { isOver, answer: () => ({ status: 200, body }) };
   });
 }

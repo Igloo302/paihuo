@@ -201,10 +201,10 @@ export class NodeSessions {
   }
 
   /** The rows of several sessions, which change until somebody closes it. One without a route is on a node that is gone. */
-  watch(sessions: ReadonlyMap<string, Place>, seconds: number): NodeWatch {
+  watch(sessions: ReadonlyMap<string, Place>, seconds: number, onAttention = false): NodeWatch {
     // However long the caller has been busy with others, the nodes get a second.
     const routes = new Map([...sessions].map(([sid, place]) => [sid, isRoute(place) ? place : null]));
-    return new NodeWatch(this.#means, routes, Math.max(1000, seconds * 1000), endForAll(), (error) => this.#parts.say(traceOf(error)));
+    return new NodeWatch(this.#means, routes, Math.max(1000, seconds * 1000), endForAll(), (error) => this.#parts.say(traceOf(error)), onAttention);
   }
 
   /** What comes of every question whether a turn is over, for so many milliseconds. */

@@ -46,6 +46,11 @@ export function isRowOver({ activity, attention }: WaitRow, onAttention = false)
   return isWaitOver(activity, attention, onAttention) || activity === MISSING;
 }
 
+/** Section 9.1: a wait that returns for `attention` still has `timed_out` while the turn runs. */
+export function turnsStillRunning(rows: readonly WaitRow[]): boolean {
+  return rows.some(({ activity }) => !isTurnOver(activity) && activity !== MISSING);
+}
+
 export function countsOf(rows: readonly WaitRow[]): Counts {
   const none = { total: rows.length, ok: 0, failed: 0, timed_out: 0, running: 0, queued: 0 };
   const count = (status: Status): number => rows.filter((row) => row["status"] === status).length;
