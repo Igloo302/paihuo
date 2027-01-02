@@ -106,6 +106,19 @@ export class Exchange implements Request {
     return at < 0 ? null : (rawHeaders[at + 1] ?? null);
   }
 
+  headers(name: string): readonly string[] {
+    const target = name.toLowerCase();
+    const { rawHeaders } = this.#request;
+    const found: string[] = [];
+    for (let index = 0; index < rawHeaders.length; index += 2) {
+      if ((rawHeaders[index] ?? "").toLowerCase() === target) {
+        const value = rawHeaders[index + 1];
+        if (value !== undefined) found.push(value);
+      }
+    }
+    return found;
+  }
+
   get #isChunked(): boolean {
     return this.header("Transfer-Encoding") !== null;
   }
@@ -113,9 +126,9 @@ export class Exchange implements Request {
   async body(): Promise<Buffer | null> {
     this.gone.throwIfAborted();
     if (this.#isLate) throw new LateError();
-    if (this.#isBroken) return Buffer.alloc(0);
-    const { socket } = this.#request;
     const announced = Number(this.header("Content-Length") ?? 0);
+    if (this.#isBroken) return announced > BODY_MAX ? null : Buffer.alloc(0);
+    const { socket } = this.#request;
     socket.setTimeout(this.#limits.silentMs);
     const { promise, resolve, reject } = Promise.withResolvers<Buffer | null>();
     const bytes = new Room();

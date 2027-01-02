@@ -17,6 +17,7 @@ import { Exchange, LateError, answerRaw, dropRest } from "./exchange.ts";
 import type { Limits } from "./exchange.ts";
 import { refuse } from "./reply.ts";
 import type { Handler, Reply } from "./reply.ts";
+import type { Ingress, Transport } from "./transport.ts";
 
 export { DROP_MAX } from "./exchange.ts";
 export type { Limits } from "./exchange.ts";
@@ -31,12 +32,18 @@ const HEADERS_MAX = 99;
 const LOOK_MS = 30_000;
 const TOO_LATE = [408, "the request took too long"] as const;
 
-export interface Listener {
+export interface Listener extends Ingress {
+  readonly host: string;
   readonly port: number;
-  /** Lets nobody in any more. The requests that are here already go on. */
-  close(): void;
-  /** The same, and waits a moment for the answers under way. */
-  end(): Promise<void>;
+}
+
+/** Loopback-only HTTP transport (127.0.0.1). */
+export function loopbackTransport(
+  port: number,
+  say: (line: string) => void,
+  changed: Partial<Limits> = {},
+): Transport<Listener> {
+  return { start: (handler) => listen(port, handler, say, changed) };
 }
 
 /** Port 0 stands for any that is free. `say` takes a line for stderr. */
@@ -55,8 +62,8 @@ export async function listen(
   });
   // One client that cannot be let in must not end paihuo.
   front.server.on("error", (error) => say(`cannot take a connection: ${systemWords(error)}`));
-  const { port: own } = front.server.address() as AddressInfo;
-  return { port: own, close: () => front.close(), end: () => front.end() };
+  const { address, port: own } = front.server.address() as AddressInfo;
+  return { host: address, port: own, close: () => front.close(), end: () => front.end() };
 }
 
 class Front {

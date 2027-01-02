@@ -1,10 +1,10 @@
 /** The entry for MCP: Streamable HTTP with one JSON body for each request, and without sessions. */
 
-import type { Core } from "../core/core.ts";
+import type { Caller, Core } from "../core/core.ts";
 import { Pieces } from "../os/clock.ts";
 import { isJsonList, isJsonObject, wellFormed } from "../os/json.ts";
 import type { Writable } from "../os/json.ts";
-import { callerOf, isOwnPage } from "./admit.ts";
+import { isOwnPage } from "./admit.ts";
 import { VERSIONS, answerTo } from "./mcp-calls.ts";
 import { INVALID_REQUEST, PARSE_ERROR, jsonIn, refuse, refuseCall, reply } from "./reply.ts";
 import type { Reply, Request } from "./reply.ts";
@@ -17,21 +17,28 @@ function refusedPage(request: Request): Reply | null {
   return refuseCall(403, INVALID_REQUEST, "Origin not allowed");
 }
 
-export function mcpGet(request: Request): Reply {
+export function mcpGet(request: Request, caller: Caller): Reply {
   const headers = { Allow: "POST, DELETE" };
-  return refusedPage(request) ?? refuse(405, "SSE stream not supported on GET; use POST /mcp", headers);
+  const refused = refusedPage(request);
+  if (refused !== null) return refused;
+  if (caller.may !== "all") return refuseCall(403, INVALID_REQUEST, "not allowed");
+  return refuse(405, "SSE stream not supported on GET; use POST /mcp", headers);
 }
 
 /** Would end a session, but there are none. */
-export function mcpDelete(request: Request): Reply {
-  return refusedPage(request) ?? { status: 204, headers: {}, text: null };
+export function mcpDelete(request: Request, caller: Caller): Reply {
+  const refused = refusedPage(request);
+  if (refused !== null) return refused;
+  if (caller.may !== "all") return refuseCall(403, INVALID_REQUEST, "not allowed");
+  return { status: 204, headers: {}, text: null };
 }
 
 /** `say` takes a line for stderr. */
-export async function mcpPost(core: Core, request: Request, say: (line: string) => void): Promise<Reply> {
-  const raw = await request.body();
+export async function mcpPost(core: Core, caller: Caller, request: Request, say: (line: string) => void): Promise<Reply> {
   const refused = refusedPage(request);
   if (refused !== null) return refused;
+  if (caller.may !== "all") return refuseCall(403, INVALID_REQUEST, "not allowed");
+  const raw = await request.body();
   if (raw === null) return refuseCall(413, INVALID_REQUEST, "Body too large");
   if (raw.length === 0) return refuseCall(400, PARSE_ERROR, "Empty or incomplete body");
   const given = jsonIn(raw);
@@ -50,7 +57,7 @@ export async function mcpPost(core: Core, request: Request, say: (line: string) 
   const pieces = new Pieces(); // It may have thousands.
   // One after the other: a list may start something, wait for it and show it.
   for (const one of isList ? message : [message]) {
-    const answer = await answerTo(one, core, callerOf(request), say);
+    const answer = await answerTo(one, core, caller, say);
     if (answer !== null) answers.push(answer);
     if (pieces.isLong) await pieces.pause();
   }

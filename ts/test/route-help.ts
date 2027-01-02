@@ -7,7 +7,7 @@ import type { TestContext } from "node:test";
 
 import { Core } from "../src/core/core.ts";
 import type { Caller } from "../src/core/core.ts";
-import { Key } from "../src/ingress/admit.ts";
+import { Key, keyAuthenticator } from "../src/ingress/admit.ts";
 import { routes } from "../src/ingress/http.ts";
 import type { Handler, Reply, Request } from "../src/ingress/reply.ts";
 import { installation } from "./core-help.ts";
@@ -83,7 +83,7 @@ export async function refusal(answer: Promise<Reply>): Promise<readonly [number,
 
 /** The routes for the key of these tests. */
 export function routesOf(core: Core, say: (line: string) => void = (line) => assert.fail(line)): Handler {
-  return routes(core, new Key(KEY), say);
+  return routes(core, keyAuthenticator(new Key(KEY)), say);
 }
 
 /** A Core that does nothing but write down what it is asked: the method, who asks, and all else. */

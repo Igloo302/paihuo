@@ -8,17 +8,15 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 
-import type { Caller } from "../core/core.ts";
 import { StartError, describeError } from "../os/errors.ts";
 import { createPrivate, makePrivate, readStart } from "../os/files.ts";
 import { strictText, strip } from "../os/text.ts";
-import type { Request } from "./reply.ts";
+
+export { callerOf, keyAuthenticator } from "./transport.ts";
 
 const FILE = "api-key.txt";
 const FILE_MAX = 65_536; // Bytes. A key that is longer does not fit into a header.
 const KEY_BYTES = 32;
-/** Only its presence counts. */
-const HOP_HEADER = "X-Paihuo-Hop";
 const LOCAL_PAGE = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/i;
 
 /** The path of the file with the key. */
@@ -91,11 +89,6 @@ export function withoutKey(key: string): (line: string) => string {
     });
     return kept.join("[key]");
   };
-}
-
-/** What the Core has to know about somebody who has shown the key. */
-export function callerOf(request: Request): Caller {
-  return { hop: request.header(HOP_HEADER) !== null, may: "all", gone: request.gone };
 }
 
 /**

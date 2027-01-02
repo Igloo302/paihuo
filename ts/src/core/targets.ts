@@ -160,6 +160,7 @@ export class Targets {
   /** The `acp:` or `cli:` target with this id. It writes nothing either. */
   async agent(id: string): Promise<AcpTarget | CliTarget | undefined> {
     const colon = id.indexOf(":");
+    if (colon < 0) return undefined;
     const [kind, name] = [id.slice(0, colon), id.slice(colon + 1)];
     const targets = kind === "acp" ? await this.acp() : kind === "cli" ? await this.cli() : [];
     return targets.find((target) => target.name === name);

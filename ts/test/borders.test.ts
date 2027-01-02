@@ -56,6 +56,15 @@ test("ingress/ knows of core/ only what core.ts has for it", () => {
   }
 });
 
+test("only listen.ts and exchange.ts touch node:http or socket modules in ingress/", () => {
+  for (const { name, text } of modules("ingress")) {
+    if (name === "ingress/listen.ts" || name === "ingress/exchange.ts") continue;
+    for (const from of imported(text)) {
+      assert.doesNotMatch(from, /^node:(?:http|https|http2|net|tls|dgram)$/, `${name} imports ${from}`);
+    }
+  }
+});
+
 test("there is no package that somebody has to install", () => {
   for (const { name, text } of modules(".")) {
     for (const from of imported(text)) assert.match(from, /^\.{1,2}\/[a-z0-9/-]+\.ts$|^node:/, `${name} imports ${from}`);
