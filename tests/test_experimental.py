@@ -53,11 +53,12 @@ class FolderTest(unittest.TestCase):
             self.assertIn("README.md", os.listdir(folder))
 
     def test_a_folder_is_complete_without_the_others(self):
-        copies = set()
-        for name in PYTHON:
-            with open(os.path.join(FOLDER, name, "acp_loop.py"), "rb") as fh:
-                copies.add(fh.read())
-        self.assertEqual(len(copies), 1, "acp_loop.py has to be the same everywhere")
+        for shared in ("acp_loop.py", "cdp_base.py"):
+            copies = set()
+            for name in PYTHON:
+                with open(os.path.join(FOLDER, name, shared), "rb") as fh:
+                    copies.add(fh.read())
+            self.assertEqual(len(copies), 1, "%s has to be the same everywhere" % shared)
         for name in NAMES:
             folder = os.path.join(FOLDER, name)
             others = self.ours() - {row[:-3] for row in tree(folder)}

@@ -3,42 +3,38 @@
 
 from __future__ import annotations
 
-import base64
 import fcntl
 import glob
-import hashlib
 import importlib.util
 import json
 import os
 import re
-import socket
-import struct
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from urllib.parse import urlparse
+
+
+def _load_cdp_base():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cdp_base.py")
+    spec = importlib.util.spec_from_file_location("_paihuo_cdp_base_gemini", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load cdp_base.py from %s" % path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+cdp_base = _load_cdp_base()
+
+socket = cdp_base.socket
+_port = cdp_base.parse_port
+_nonneg_int = cdp_base.parse_nonneg_int
 
 # The folder of paihuo, seen from plugins/gemini. An update replaces the folder of the
 # plugin, and the sign-in has to last.
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-
-
-def _port(name, default):
-    raw = os.environ.get(name) or default
-    if not re.fullmatch("[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535:
-        raise SystemExit("%s must be a number from 1 to 65535, not %.40r" % (name, raw))
-    return int(raw)
-
-
-def _nonneg_int(name, default):
-    raw = os.environ.get(name)
-    raw = default if raw is None or raw == "" else raw.strip()
-    if not re.fullmatch("[0-9]{1,9}", raw):
-        raise SystemExit("%s must be a non-negative integer, not %.40r" % (name, raw))
-    return int(raw)
 
 
 CDP_PORT = _port("GEMINI_CDP_PORT", "9222")
@@ -73,14 +69,13 @@ POLL_TRIES = 5  # so many failed polls in a row end the turn
 SEND_CHECK_SEC = 8
 STOP_TRY_SEC = 4  # less than the 5 seconds until paihuo kills the plugin
 STOP_AGAIN_SEC = 0.3
-WS_MAX_BYTES = 100 * 1024 * 1024  # upper bound for a single CDP WebSocket message
+WS_MAX_BYTES = cdp_base.WS_MAX_BYTES
 DEVTOOLS_ACTIVE_PORT_PATHS = (
     os.path.expanduser("~/Library/Application Support/Google/Chrome/DevToolsActivePort"),
     os.path.expanduser("~/.config/google-chrome/DevToolsActivePort"),
     os.path.join(BASE_DIR, "DevToolsActivePort"),
 )
-# A proxy from the environment is of no use for a port of this computer.
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+OPENER = cdp_base.OPENER
 
 # What the page calls them. The names for a task are in plugin.json, too.
 _MODEL_ALIASES = {
@@ -109,11 +104,11 @@ _IMAGE_PROMPT_RE = re.compile(
 _LAST_TURN = time.monotonic()
 
 
-class GeminiWebError(Exception):
+class GeminiWebError(cdp_base.CdpError):
     pass
 
 
-class Stopped(GeminiWebError):
+class Stopped(cdp_base.CdpStopped, GeminiWebError):
     """The stop_event of the turn is set."""
 
 
@@ -123,10 +118,7 @@ class _PromptNotSent(GeminiWebError):
 
 def _pause(stop_event, seconds=0):
     """Sleep, but raise Stopped as soon as the turn is to end."""
-    if stop_event is None:
-        time.sleep(seconds)
-    elif stop_event.wait(seconds):
-        raise Stopped("stopped")
+    cdp_base.pause_until(stop_event, seconds, stopped_cls=Stopped)
 
 
 def missing():
@@ -138,10 +130,7 @@ def missing():
 
 
 def _http_json(url, method="GET", timeout=3):
-    req = urllib.request.Request(url, method=method)
-    with OPENER.open(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", "replace")
-        return json.loads(raw) if raw.strip() else None
+    return cdp_base.http_json(url, method=method, timeout=timeout, error_cls=GeminiWebError)
 
 
 def _read_devtools_active_port_detail():
@@ -171,42 +160,20 @@ def _read_devtools_active_port():
 
 
 def list_targets(port=None):
-    port = CDP_PORT if port is None else port
-    try:
-        data = _http_json("http://127.0.0.1:%s/json/list" % port, timeout=2)
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
-        return None
-    if not isinstance(data, list):
-        return None
-    return data
+    return cdp_base.list_targets(CDP_PORT if port is None else port, timeout=2)
 
 
 def get_version(port=None):
-    port = CDP_PORT if port is None else port
-    try:
-        data = _http_json("http://127.0.0.1:%s/json/version" % port, timeout=2)
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
-        return None
-    return data if isinstance(data, dict) else None
+    return cdp_base.get_version(CDP_PORT if port is None else port, timeout=2)
 
 
 def _port_is_open(port):
     """Whether a program listens there. Chrome leaves its port file when it ends."""
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
-    except (OSError, OverflowError):
-        return False
-    return True
+    return cdp_base.port_is_open(port, timeout=2)
 
 
 def _validate_loopback_ws(url):
-    parsed = urlparse(url)
-    if parsed.scheme != "ws":
-        raise GeminiWebError("CDP WebSocket URL must use ws:// scheme")
-    host = (parsed.hostname or "").lower()
-    if host not in ("127.0.0.1", "::1", "localhost"):
-        raise GeminiWebError("CDP WebSocket URL must target loopback host")
-    return parsed
+    return cdp_base.validate_loopback_ws(url, error_cls=GeminiWebError)
 
 
 def cdp_status(port=None):
@@ -325,212 +292,23 @@ def _open_own_chrome(port, stop_event):
         launch_profile_chrome(port, stop_event=stop_event, for_task=True)
 
 
-class _WS(object):
+class _WS(cdp_base._WS):
+    error_cls = GeminiWebError
+    stopped_cls = Stopped
+
     def __init__(self, url, timeout=10, stop_event=None):
-        parsed = _validate_loopback_ws(url)
-        host = parsed.hostname
-        port = parsed.port or 80
-        path = parsed.path or "/"
-        if parsed.query:
-            path += "?" + parsed.query
-        self.sock = socket.create_connection((host, port), timeout=timeout)
-        try:
-            self.sock.settimeout(timeout)
-            key = base64.b64encode(os.urandom(16)).decode("ascii")
-            req = (
-                "GET %s HTTP/1.1\r\n"
-                "Host: %s:%s\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                "Sec-WebSocket-Key: %s\r\n"
-                "Sec-WebSocket-Version: 13\r\n"
-                "\r\n" % (path, host, port, key)
-            )
-            self.sock.sendall(req.encode("ascii"))
-            deadline = time.time() + timeout
-            buf = b""
-            while b"\r\n\r\n" not in buf:
-                _pause(stop_event)  # A Chrome that hangs takes the connection and is silent.
-                if time.time() >= deadline:
-                    raise GeminiWebError("CDP websocket handshake timed out")
-                self._rx = bytearray()
-                if self.wait(0.2):
-                    buf += self._rx
-            header, rest = buf.split(b"\r\n\r\n", 1)
-            if b"101" not in header.split(b"\r\n", 1)[0]:
-                raise GeminiWebError("CDP websocket handshake failed")
-            accept = base64.b64encode(
-                hashlib.sha1(
-                    (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
-                ).digest()
-            )
-            if accept not in header:
-                raise GeminiWebError("CDP websocket accept mismatch")
-            self._rx = bytearray(rest)
-        except Exception:
-            self.close()
-            raise
+        super().__init__(url, timeout=timeout, stop_event=stop_event)
 
-    def send_text(self, text, timeout=30):
-        self.sock.settimeout(timeout)
-        payload = text.encode("utf-8")
-        header = bytearray([0x81])
-        n = len(payload)
-        mask_bit = 0x80
-        if n < 126:
-            header.append(mask_bit | n)
-        elif n < 65536:
-            header.append(mask_bit | 126)
-            header.extend(struct.pack("!H", n))
-        else:
-            header.append(mask_bit | 127)
-            header.extend(struct.pack("!Q", n))
-        mask = os.urandom(4)
-        header.extend(mask)
-        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
-
-    def _read_exact(self, n):
-        while len(self._rx) < n:
-            chunk = self.sock.recv(max(4096, n - len(self._rx)))
-            if not chunk:
-                raise GeminiWebError("CDP websocket closed")
-            self._rx.extend(chunk)
-        out = bytes(self._rx[:n])
-        del self._rx[:n]
-        return out
-
-    def wait(self, timeout):
-        """Whether something to read has come within this time."""
-        if not self._rx:
-            self.sock.settimeout(timeout)
-            try:
-                chunk = self.sock.recv(4096)
-            except socket.timeout:
-                return False
-            if not chunk:
-                raise GeminiWebError("CDP websocket closed")
-            self._rx.extend(chunk)
-        return True
-
-    def recv_text(self, timeout=None):
-        if timeout is not None:
-            self.sock.settimeout(timeout)
-        fragments = None
-        frag_size = 0
-        while True:
-            hdr = self._read_exact(2)
-            fin = bool(hdr[0] & 0x80)
-            opcode = hdr[0] & 0x0F
-            masked = hdr[1] & 0x80
-            n = hdr[1] & 0x7F
-            if n == 126:
-                n = struct.unpack("!H", self._read_exact(2))[0]
-            elif n == 127:
-                n = struct.unpack("!Q", self._read_exact(8))[0]
-            if n > WS_MAX_BYTES:
-                raise GeminiWebError("CDP websocket message exceeds size limit")
-            mask = self._read_exact(4) if masked else b""
-            payload = self._read_exact(n)
-            if masked:
-                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-            if opcode == 0x8:
-                raise GeminiWebError("CDP websocket closed")
-            if opcode == 0x9:
-                self._send_pong(payload)
-                continue
-            if opcode == 0xA:
-                continue
-            if opcode in (0x1, 0x2):
-                if fin:
-                    return payload.decode("utf-8", "replace")
-                fragments = [payload]
-                frag_size = len(payload)
-            elif opcode == 0x0 and fragments is not None:
-                frag_size += len(payload)
-                if frag_size > WS_MAX_BYTES:
-                    raise GeminiWebError("CDP websocket message exceeds size limit")
-                fragments.append(payload)
-                if fin:
-                    return b"".join(fragments).decode("utf-8", "replace")
-
-    def _send_pong(self, payload):
-        payload = payload[:125]
-        header = bytearray([0x8A])
-        n = len(payload)
-        header.append(0x80 | n)
-        mask = os.urandom(4)
-        header.extend(mask)
-        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
-
-    def close(self):
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+    def _max_bytes(self):
+        return WS_MAX_BYTES
 
 
-class CDP(object):
+class CDP(cdp_base.CDP):
     """Every call raises Stopped as soon as the stop_event is set."""
 
-    def __init__(self, ws, session_id=None, stop_event=None):
-        self.ws = ws
-        self.session_id = session_id
-        self.stop_event = stop_event
-        self.next_id = 0
-        self.opened = False  # Whether connect_tab() has opened this tab itself.
-
-    def send(self, method, params=None, timeout=30, session_id=None):
-        _pause(self.stop_event)
-        self.next_id += 1
-        msg_id = self.next_id
-        payload = {"id": msg_id, "method": method, "params": params or {}}
-        use_sid = self.session_id if session_id is None else session_id
-        if use_sid:
-            payload["sessionId"] = use_sid
-        self.ws.send_text(json.dumps(payload), timeout)
-        deadline = time.time() + timeout
-        while True:
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                raise GeminiWebError("%s timed out" % method)
-            _pause(self.stop_event)
-            if not self.ws.wait(min(remaining, 0.2)):
-                continue
-            raw = self.ws.recv_text(timeout=remaining)
-            try:
-                msg = json.loads(raw)
-            except (ValueError, json.JSONDecodeError):
-                continue
-            if msg.get("id") != msg_id:
-                continue
-            if "error" in msg:
-                err = msg.get("error") or {}
-                raise GeminiWebError(err.get("message") or str(err))
-            return msg.get("result")
-
-    def eval(self, expression, timeout=30):
-        result = self.send(
-            "Runtime.evaluate",
-            {
-                "expression": expression,
-                "awaitPromise": True,
-                "returnByValue": True,
-            },
-            timeout=timeout,
-        )
-        if not isinstance(result, dict):
-            raise GeminiWebError("Runtime.evaluate returned no result")
-        details = result.get("exceptionDetails")
-        if details:
-            exc = details.get("exception") or {}
-            raise GeminiWebError(exc.get("description") or details.get("text") or "eval failed")
-        inner = result.get("result") or {}
-        return inner.get("value")
-
-    def close(self):
-        self.ws.close()
+    error_cls = GeminiWebError
+    stopped_cls = Stopped
+    ws_cls = _WS
 
 
 def _create_tab_http(port, url):
@@ -845,8 +623,7 @@ def _reconnect(cdp, target_id, port):
     fresh, _target_id = connect_tab(
         target_id=target_id, port=port, stop_event=cdp.stop_event
     )
-    cdp.close()
-    cdp.ws, cdp.session_id = fresh.ws, fresh.session_id
+    cdp.adopt(fresh)
 
 
 def _dismiss_popups(cdp):
@@ -1064,22 +841,20 @@ def _snapshot_responses(cdp, timeout=15):
 
 def _poll(cdp, target_id, port):
     """A snapshot. The page may reload: only errors in a row are the end."""
-    failed = 0
-    while True:
-        try:
-            if failed:
-                _reconnect(cdp, target_id, port)
-            snap = _snapshot_responses(cdp)
-            if isinstance(snap, dict):
-                return snap
-            raise GeminiWebError("the Gemini page returned nothing")
-        except Stopped:
-            raise
-        except Exception:
-            failed += 1
-            if failed >= POLL_TRIES:
-                raise
-        _pause(cdp.stop_event, POLL_SEC)
+    def snap_once():
+        snap = _snapshot_responses(cdp)
+        if isinstance(snap, dict):
+            return snap
+        raise GeminiWebError("the Gemini page returned nothing")
+
+    return cdp_base.poll_with_retry(
+        snap_once,
+        tries=POLL_TRIES,
+        delay=POLL_SEC,
+        stop_event=cdp.stop_event,
+        reconnect_fn=lambda: _reconnect(cdp, target_id, port),
+        stopped_cls=Stopped,
+    )
 
 
 def _history(cdp, conversation, reopened):
@@ -1262,15 +1037,7 @@ def strip_report_suffix_for_image(prompt):
     return prompt
 
 
-def extract_result(text):
-    found = None
-    if not isinstance(text, str):
-        return None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("RESULT:"):
-            found = stripped[7:].strip()
-    return found
+extract_result = cdp_base.extract_result
 
 
 _IMAGE_HELPER = None
