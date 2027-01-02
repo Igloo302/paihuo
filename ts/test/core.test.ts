@@ -378,6 +378,7 @@ folder, root = sys.argv[1:]
 os.environ["HOME"] = "/nonexistent/home"
 path = os.path.join(folder, "paihuo.py")
 shutil.copy(os.path.join(root, "paihuo.py"), path)
+shutil.copy(os.path.join(root, "paihuo_platform.py"), os.path.join(os.path.dirname(path), "paihuo_platform.py"))
 spec = importlib.util.spec_from_file_location("paihuo_there_and_back", path)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)

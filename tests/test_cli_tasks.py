@@ -572,6 +572,7 @@ class WaitTest(TasksCase):
 
         return proc, ours, hears
 
+    @unittest.skipIf(os.name == "nt", "PTY is Unix-specific")
     def test_at_a_terminal(self):
         """There it says how to end the text, and that Ctrl-C does not stop a task."""
         proc, terminal, hears = self.at_a_terminal("run", "cli:gate", "-")

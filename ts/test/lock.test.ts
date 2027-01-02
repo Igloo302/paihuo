@@ -8,6 +8,7 @@ import type { TestContext } from "node:test";
 import { SYSTEM_WAY, isLocked, lockFolder, lockLog } from "../src/os/lock.ts";
 import type { LockWay } from "../src/os/lock.ts";
 import { PYTHON, folder, helper, python, until } from "./help.ts";
+import { copyPaihuoRuntime } from "./http-help.ts";
 
 const ROOT = join(import.meta.dirname, "../..");
 const source = (name: string): string => JSON.stringify(join(import.meta.dirname, "../src/os", name));
@@ -55,7 +56,7 @@ except BlockingIOError:
 
 function place(t: TestContext): string {
   const path = folder(t);
-  fs.copyFileSync(join(ROOT, "paihuo.py"), join(path, "paihuo.py"));
+  copyPaihuoRuntime(path);
   return path;
 }
 

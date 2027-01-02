@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import errno
-import fcntl
 import hashlib
 import hmac
 import http.client
@@ -36,6 +35,8 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlencode
 from urllib.parse import urljoin, urlparse, urlsplit
+
+import paihuo_platform as pos
 
 VERSION = "0.1.0"
 HOST = "127.0.0.1"
@@ -292,6 +293,10 @@ def resolve_acp_exec_path(value, folder=None):
     )
     if looks_like_path and not raw.startswith("@"):
         return os.path.abspath(os.path.join(folder or BASE_DIR, expanded))
+    if pos.IS_WINDOWS:
+        found = pos.executable_in_path(raw, os.environ.get("PATH", ""))
+        if found:
+            return found
     return raw
 
 
@@ -415,16 +420,13 @@ def run_in_own_group(cmd, timeout, **options):
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        start_new_session=True,
-        **options
+        **pos.popen_group_kwargs(),
+        **options,
     ) as proc:
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                proc.kill()
+            pos.kill_process_group(proc)
             raise
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
@@ -597,7 +599,7 @@ def with_registry(mutator):
     with REGISTRY_THREAD_LOCK:
         fd = os.open(REGISTRY_PATH, os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            pos.flock(fd, pos.LOCK_EX)
             with os.fdopen(os.dup(fd), "r", encoding="utf-8") as fh:
                 raw = fh.read()
             if raw.strip():
@@ -616,7 +618,7 @@ def with_registry(mutator):
             return result
         finally:
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                pos.funlock(fd)
             except OSError:
                 pass
             os.close(fd)
@@ -1461,7 +1463,7 @@ def handed_file(content, folder):
         uri = urlsplit(str(content.get("uri")))
         if uri.scheme != "file" or uri.netloc not in ("", "localhost"):
             return None
-        path = unquote(uri.path, errors="strict")
+        path = pos.file_uri_to_path(str(content.get("uri")))
         if uri.query or uri.fragment or BAD_IN_PATH.search(path):
             return None
         # One that long is never listed, and realpath() may take minutes for it.
@@ -1486,26 +1488,7 @@ def kill_process_group(proc):
 
     Returns whether the SIGTERM was enough.
     """
-
-    def signal_group(signum):
-        try:
-            os.killpg(proc.pid, signum)
-            return True
-        except OSError:
-            return False
-
-    signal_group(signal.SIGTERM)
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        if proc.poll() is not None and not signal_group(0):
-            return True
-        time.sleep(0.02)
-    signal_group(signal.SIGKILL)
-    try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        sys.stderr.write("process %d did not exit\n" % proc.pid)
-    return False
+    return pos.kill_process_group(proc)
 
 
 class AcpError(RuntimeError):
@@ -1594,7 +1577,7 @@ class AcpClient(object):
             acp_stderr_path(self.sid), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600
         )
         # The agent inherits the lock and keeps it if paihuo dies before it.
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        pos.flock(fd, pos.LOCK_EX)
         self.stderr_fh = os.fdopen(fd, "ab")
         cmd = [self.target["cmd"]] + list(self.target["args"])
         env = child_env()
@@ -1603,18 +1586,22 @@ class AcpClient(object):
         with self.lock:
             if self.closed:
                 raise RuntimeError("session was stopped before it started")
-            self.proc = subprocess.Popen(
-                cmd,
+            popen_kw = dict(
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=self.cwd,
                 env=env,
-                start_new_session=True,
-                pass_fds=(fd,),
                 bufsize=0,
+                **pos.popen_group_kwargs(),
             )
-        os.set_blocking(self.proc.stdin.fileno(), False)
+            # Unix: pass the locked stderr fd so an agent outlives paihuo still holds the lock.
+            # Windows: stderr is a pipe; see paihuo_platform module doc (orphan-lock gap).
+            if not pos.IS_WINDOWS:
+                popen_kw["pass_fds"] = (fd,)
+            self.proc = subprocess.Popen(cmd, **popen_kw)
+        if not pos.IS_WINDOWS:
+            pos.set_nonblocking(self.proc.stdin.fileno(), True)
         self.reader = threading.Thread(target=self._read_stdout, daemon=True)
         self.err_reader = threading.Thread(target=self._read_stderr, daemon=True)
         self.reader.start()
@@ -1849,21 +1836,35 @@ class AcpClient(object):
         try:
             if not self.proc or not self.proc.stdin or self.proc.stdin.closed:
                 raise RuntimeError("acp process stdin closed")
-            fd = self.proc.stdin.fileno()
-            poller = select.poll()
-            poller.register(fd, select.POLLOUT)
-            while data:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(stuck)
-                # Something the agent has started can still hold the pipe open.
-                if self.closed and self._exited():
-                    raise RuntimeError("acp process exited")
-                if poller.poll(int(min(0.2, remaining) * 1000) + 1):
+            if pos.IS_WINDOWS:
+                fd = self.proc.stdin.fileno()
+                pos.set_nonblocking(fd, True)
+                while data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(stuck)
+                    if self.closed and self._exited():
+                        raise RuntimeError("acp process exited")
                     try:
                         data = data[os.write(fd, data[:65536]) :]
                     except BlockingIOError:
-                        pass
+                        time.sleep(0.02)
+            else:
+                fd = self.proc.stdin.fileno()
+                poller = select.poll()
+                poller.register(fd, select.POLLOUT)
+                while data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(stuck)
+                    # Something the agent has started can still hold the pipe open.
+                    if self.closed and self._exited():
+                        raise RuntimeError("acp process exited")
+                    if poller.poll(int(min(0.2, remaining) * 1000) + 1):
+                        try:
+                            data = data[os.write(fd, data[:65536]) :]
+                        except BlockingIOError:
+                            pass
         finally:
             self.write_lock.release()
 
@@ -2242,7 +2243,7 @@ class AcpClient(object):
         if stderr_fh:
             try:
                 # A program that the agent has left behind may have the lock too.
-                fcntl.flock(stderr_fh, fcntl.LOCK_UN)
+                pos.funlock(stderr_fh.fileno())
                 stderr_fh.close()
             except OSError:
                 pass
@@ -3176,6 +3177,10 @@ def resolve_cli_exec_path(value):
         looks_like_path = False
     if looks_like_path and not raw.startswith("@") and "{prompt}" not in raw:
         return os.path.abspath(os.path.join(BASE_DIR, expanded))
+    if pos.IS_WINDOWS:
+        found = pos.executable_in_path(raw, os.environ.get("PATH", ""))
+        if found:
+            return found
     return raw
 
 
@@ -3407,9 +3412,7 @@ def wait_for_group(job, proc):
         limit = CLI_STOP_WAIT_SEC if job["stopped"] else CLI_CHILD_WAIT_SEC
         if time.monotonic() - began > limit:
             return
-        try:
-            os.killpg(proc.pid, 0)
-        except OSError:
+        if not pos.process_group_alive(proc.pid):
             return
         time.sleep(0.02)
 
@@ -3457,11 +3460,12 @@ def end_cli_process(proc, target):
     if "resume" in target:
         deadline = time.monotonic() + CLI_INTERRUPT_SEC
         try:
-            os.killpg(proc.pid, signal.SIGINT)
+            pos.signal_process_group(proc, signal.SIGINT)
             # Wait for all: the command may be a wrapper that ends before the agent.
             while time.monotonic() < deadline:
                 proc.poll()
-                os.killpg(proc.pid, 0)
+                if not pos.process_group_alive(proc.pid):
+                    break
                 time.sleep(0.02)
         except OSError:
             pass  # They have ended.
@@ -3476,7 +3480,7 @@ def still_runs(log):
     """
     try:
         with open(log, "rb") as fh:
-            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            pos.flock(fh, pos.LOCK_SH | pos.LOCK_NB)
     except FileNotFoundError:
         pass
     except BlockingIOError:
@@ -3496,7 +3500,7 @@ def run_cli_process(sid, job, target, args, prompt, cwd):
     ) as err:
         # The command inherits the lock, and keeps it if paihuo dies before it.
         # Only still_runs() may have it now, and only for a moment.
-        fcntl.flock(out, fcntl.LOCK_EX)
+        pos.flock(out, pos.LOCK_EX)
         try:
             with CLI_LIVE_LOCK:
                 if job["stopped"]:
@@ -3509,8 +3513,8 @@ def run_cli_process(sid, job, target, args, prompt, cwd):
                     stderr=err,
                     cwd=cwd,
                     env=child_env(),
-                    start_new_session=True,
                     shell=False,
+                    **pos.popen_group_kwargs(),
                 )
                 job["began"] = began
         except (OSError, ValueError) as exc:
@@ -3523,7 +3527,7 @@ def run_cli_process(sid, job, target, args, prompt, cwd):
         except subprocess.TimeoutExpired:
             end_cli_process(proc, target)
             timed_out = True
-        fcntl.flock(out, fcntl.LOCK_UN)
+        pos.funlock(out)
     job["duration"] = time_spent(began)
     if not timed_out:
         wait_for_group(job, proc)
@@ -3739,12 +3743,19 @@ def run_in_terminal(cmd, timeout, **options):
     that takes too long is ended with all that it started; when paihuo stops, that is
     soon.
     """
+    if pos.IS_WINDOWS:
+        return _run_captured(cmd, timeout, **options)
     ours, its = os.openpty()
     try:
-        os.set_blocking(ours, False)
+        pos.set_nonblocking(ours, True)
         deadline = time.monotonic() + timeout
         proc = subprocess.Popen(
-            cmd, stdin=its, stdout=its, stderr=its, start_new_session=True, **options
+            cmd,
+            stdin=its,
+            stdout=its,
+            stderr=its,
+            **pos.popen_group_kwargs(),
+            **options,
         )
         output = b""
         while True:
@@ -3777,9 +3788,48 @@ def run_in_terminal(cmd, timeout, **options):
         threading.Thread(target=read_on, args=(ours,), daemon=True).start()
 
 
+def _run_captured(cmd, timeout, **options):
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        **pos.popen_group_kwargs(),
+        **options,
+    )
+    output = b""
+    while proc.stdout is not None:
+        if STOPPING.is_set():
+            deadline = min(deadline, time.monotonic() + A2A_LAST_ANSWER_SEC)
+        ended = proc.poll() is not None
+        late = time.monotonic() > deadline
+        remaining = deadline - time.monotonic()
+        slice_sec = min(0.2, max(remaining, 0)) if remaining > 0 else 0
+        part = pos.read_pipe_chunk(proc.stdout, 4096, slice_sec)
+        if not part and ended:
+            text = _terminal_text(output)
+            return proc.returncode if proc.returncode is not None else 0, text
+        if part:
+            output = (output + part)[-MAX_CHARS:]
+        if late:
+            kill_process_group(proc)
+            raise subprocess.TimeoutExpired(cmd, timeout, _terminal_text(output))
+        if not part:
+            time.sleep(0.02)
+    return proc.wait(), _terminal_text(output)
+
+
+def _terminal_text(output):
+    """Drop terminal control sequences from captured bytes."""
+    codes = r"\r|\x1b\][^\x07\x1b]*(\x07|\x1b\\)"
+    codes += r"|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]"
+    return re.sub(codes, "", output.decode("utf-8", "replace"))
+
+
 def read_on(ours):
     """Until nobody has the other end: an app that writes there would get an error."""
-    os.set_blocking(ours, True)
+    pos.set_nonblocking(ours, False)
     with open(ours, "rb", buffering=0) as terminal:
         try:
             while terminal.read(4096):
@@ -4554,6 +4604,8 @@ def with_dispatch(payload, sid, target, run, extra=None):
 
 def moved_target(target, name):
     """/start with a target that is a plugin now, and that plugins.json does not list."""
+    if pos.cdp_plugin_blocked(name):
+        return 400, {"error": pos.WINDOWS_CDP_UNSUPPORTED}
     if not experimental_enabled(name):
         return 400, {"error": "unknown %s target: %s" % (name, EXPERIMENTAL_OFF)}
     if PLUGINS_PROBLEM:  # It may be installed: the list cannot be read.
@@ -8589,6 +8641,8 @@ def load_plugin(name, entry):
             % TARGET_TIMEOUT_MAX_SEC
         )
     data, folder = {}, os.path.join(PLUGINS_DIR, name)
+    if pos.cdp_plugin_blocked(name):
+        problems.append(pos.WINDOWS_CDP_UNSUPPORTED)
     if PLUGIN_NAME.fullmatch(name):
         data, more = read_manifest(folder, "plugins/" + name, name)
         problems += more
@@ -8997,7 +9051,8 @@ def check_plugin_command(args):
     finally:
         # A window that is closed can send two. The second one must not disturb
         # the end of Python either, which goes back to the default handlers.
-        signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        if hasattr(signal, "pthread_sigmask"):
+            signal.pthread_sigmask(signal.SIG_BLOCK, signals)
 
 
 # Nodes: a node is the paihuo of another machine. A target or a sid with its name
@@ -10062,7 +10117,7 @@ def lock_folder():
     """
     lock = open_private(LOCK_PATH, 0)
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pos.flock(lock, pos.LOCK_EX | pos.LOCK_NB)
     except BlockingIOError:
         raise SystemExit("another paihuo is already running in " + BASE_DIR)
     return lock
@@ -10099,12 +10154,12 @@ class Stderr(object):
 
 def end_signals():
     """The signals that end the program. nohup ignores SIGHUP; that has to stay so."""
-    signals = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
-    return [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
+    return pos.shutdown_signal_numbers()
 
 
 def main():
     global FOLDER_ROOTS
+    pos.prefer_utf8_stdio()
     if CHECKING:
         raise SystemExit(check_plugin_command(sys.argv[1:]))
     sys.stderr = Stderr(sys.stderr)

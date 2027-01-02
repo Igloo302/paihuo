@@ -51,8 +51,12 @@ jobs:
   unittest:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     env:
       PYTHON: ${{ matrix.python == 'system' && '/usr/bin/python3' || 'python' }}
+      PYTHONUTF8: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +66,7 @@ jobs:
           - { os: macos-latest, python: "3.14" }
           # No 3.9 build for Apple silicon: use the system Python, as launchd does.
           - { os: macos-latest, python: system }
+          - { os: windows-latest, python: "3.12" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

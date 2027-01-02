@@ -6,13 +6,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import errno
-import fcntl
 import functools
 import http.client
 import importlib
 import json
 import os
 import platform
+
+import paihuo_platform as pos
 import plistlib
 import re
 import secrets
@@ -38,7 +39,15 @@ HEALTH_REPLY_SEC = 12.0  # /health may wait 2 s for ps, 5 s for Vibe Island and 
 STOP_TIMEOUT_SEC = 6.0
 MANAGER_SEC = 10  # For one answer of launchctl or systemctl.
 LAUNCHD_STILL_ENDING = 36  # EINPROGRESS: bootout did not wait for the end of the service.
-BREAKS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # Ctrl-C, `kill` and a terminal that is closed.
+BREAKS = tuple(
+    num
+    for num in (
+        getattr(signal, "SIGINT", None),
+        getattr(signal, "SIGTERM", None),
+        getattr(signal, "SIGHUP", None),
+    )
+    if num is not None
+)  # Ctrl-C, `kill` and a terminal that is closed (no SIGHUP on Windows).
 
 CONFIG_FILES = (
     "acp-targets.json",
@@ -497,7 +506,7 @@ def _resolve_cmd_path(cmd: str, install_dir: str, search_path: str) -> Optional[
     if looks_like_path and not raw.startswith("@"):
         candidate = os.path.abspath(os.path.join(install_dir, expanded))
         return candidate if os.path.isfile(candidate) else None
-    return shutil.which(raw, path=search_path)
+    return pos.executable_in_path(raw, search_path)
 
 
 def _token_source_present(entry: Dict[str, object], install_dir: str) -> Tuple[bool, str]:
@@ -826,6 +835,17 @@ def scan_all_targets(
         row_id = moved or "plugin:" + name
         experimental = manifest.get("tier") == "experimental" or bool(moved and not manifest)
         tier = "experimental" if experimental else "standard"
+        if pos.cdp_plugin_blocked(name):
+            add_target(
+                row_id,
+                tier,
+                "plugin",
+                "not_installed",
+                True,
+                pos.WINDOWS_CDP_UNSUPPORTED,
+                "CDP 实验插件仅支持 macOS / Linux；Windows 上请用 CLI / ACP 标准目标。",
+            )
+            continue
         live_state = live_plugins.get(name) if isinstance(live_plugins, dict) else None
         if live_state == EXPERIMENTAL_OFF or (live_state is None and experimental and not _experimental_env_enabled(name)):
             add_target(row_id, tier, "plugin", "disabled", True, off_detail, off_fix)
@@ -851,6 +871,17 @@ def scan_all_targets(
         add_target(row_id, tier, "plugin", "ready", True, detail, "")
     for name, row_id in MOVED_PLUGINS.items():
         if name in listed or plugins_cfg_err:
+            continue
+        if pos.cdp_plugin_blocked(name):
+            add_target(
+                row_id,
+                "experimental",
+                "plugin",
+                "not_installed",
+                False,
+                pos.WINDOWS_CDP_UNSUPPORTED,
+                "CDP 实验插件仅支持 macOS / Linux；Windows 上请用 CLI / ACP 标准目标。",
+            )
             continue
         if not _experimental_env_enabled(name):
             add_target(row_id, "experimental", "plugin", "disabled", False, off_detail, off_fix)
@@ -1145,11 +1176,11 @@ def is_lock_held(install_dir: str) -> bool:
     try:
         fd = os.open(lock_path, os.O_RDONLY)
         try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            pos.flock(fd, pos.LOCK_SH | pos.LOCK_NB)
         except BlockingIOError:
             return True
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            pos.funlock(fd)
         except OSError:
             pass
         return False
@@ -3107,23 +3138,42 @@ def only_one_switch(install_dir: str, switching: bool = False) -> Iterator[None]
 
     All other commands that start or stop may do so at the same time, as ever, but not while somebody switches.
     """
-    try:
-        fd = os.open(install_dir, os.O_RDONLY)
-    except OSError:  # There is no folder yet.
+    if not os.path.isdir(install_dir):
         yield
         return
+    fd = None
     try:
-        try:
-            fcntl.flock(fd, (fcntl.LOCK_EX if switching else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        except BlockingIOError:
-            who = "另一个 paihuo 命令正在启动、停止或更换服务" if switching else "paihuo server 正在换服务"
-            hints = ["等它做完，再试一次。"]
-            raise CliError("%s，这里什么都没有改动。" % who, hints, code="switch_running") from None
-        except OSError:
-            pass  # Some file systems have no lock for a folder.
+        if pos.IS_WINDOWS:
+            fd = pos.open_switch_lock(install_dir, switching)
+        else:
+            try:
+                fd = os.open(install_dir, os.O_RDONLY)
+            except OSError:
+                yield
+                return
+            try:
+                op = pos.LOCK_EX if switching else pos.LOCK_SH
+                pos.flock(fd, op | pos.LOCK_NB)
+            except BlockingIOError:
+                raise
+            except OSError:
+                pass  # Some file systems have no lock for a folder.
+    except BlockingIOError:
+        who = "另一个 paihuo 命令正在启动、停止或更换服务" if switching else "paihuo server 正在换服务"
+        hints = ["等它做完，再试一次。"]
+        raise CliError("%s，这里什么都没有改动。" % who, hints, code="switch_running") from None
+    try:
         yield
     finally:
-        os.close(fd)
+        if fd is not None:
+            try:
+                pos.funlock(fd)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _not_during_a_switch(command: Callable[[argparse.Namespace], int]) -> Callable[[argparse.Namespace], int]:
@@ -4545,6 +4595,7 @@ def _guess_command(argv: Sequence[str]) -> str:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    pos.prefer_utf8_stdio()
     global JSON_MODE
     args_list = list(sys.argv[1:] if argv is None else argv)
     prev_json_mode = JSON_MODE

@@ -87,8 +87,14 @@ MODES = (
 )
 
 
-def write_state_dir(path):
+def copy_paihuo_runtime(path):
+    """paihuo.py and its platform helper, for an isolated state directory."""
     shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
+    shutil.copy(os.path.join(ROOT, "paihuo_platform.py"), path)
+
+
+def write_state_dir(path):
+    copy_paihuo_runtime(path)
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(path, "examples"))
     targets = [
         {

@@ -587,18 +587,19 @@ class MockedServiceManagersTest(unittest.TestCase):
         self.assertIsNotNone(proc.poll())
 
     def test_concurrent_is_lock_held_and_purge_and_wrapper_guards(self):
-        import fcntl
-
         lock_path = os.path.join(self.install_dir, "paihuo.lock")
         with open(lock_path, "w", encoding="utf-8"):
             pass
-        # Shared probe must not block another shared probe on an unlocked file.
-        fd = os.open(lock_path, os.O_RDONLY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            self.assertFalse(paihuo_cli.is_lock_held(self.install_dir))
-        finally:
-            os.close(fd)
+        if os.name != "nt":
+            import fcntl
+
+            # Shared probe must not block another shared probe on an unlocked file.
+            fd = os.open(lock_path, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                self.assertFalse(paihuo_cli.is_lock_held(self.install_dir))
+            finally:
+                os.close(fd)
 
         # Non-paihuo dir and symlink are rejected by _is_safe_to_purge.
         non_paihuo = os.path.join(self.tmp, "random-dir")

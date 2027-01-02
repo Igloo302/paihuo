@@ -187,6 +187,7 @@ class SideBySideTest(unittest.TestCase):
         self.assertRegex(said, r"ERROR: tests\.test_slow\.ATest")
         self.assertIn("exit code: none after 0.5 seconds", said)
 
+    @unittest.skipIf(os.name == "nt", "process groups and preexec_fn are Unix-specific")
     def test_ctrl_c_starts_no_more_classes(self):
         top, command = self.folder(test_slow=SLOW)
         with mock.patch.dict(os.environ, TEST_JOBS="1"):

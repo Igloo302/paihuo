@@ -1,6 +1,5 @@
 """CLI targets that go on with a conversation: a new process for every turn."""
 
-import fcntl
 import json
 import os
 import shutil
@@ -240,16 +239,17 @@ class TurnTest(SessionCase):
 
     def test_somebody_may_look_at_the_lock_as_a_turn_begins(self):
         sid = self.first()
-        real = fcntl.flock
+        pos = self.mod.pos
+        real = pos.flock
 
-        def flock(fh, how):
-            if how & fcntl.LOCK_EX:
+        def flock(fd, how):
+            if how & pos.LOCK_EX:
                 look = open(self.mod.acp_log_path(sid), "rb")
-                real(look, fcntl.LOCK_SH)
+                real(look, pos.LOCK_SH)
                 threading.Timer(0.1, look.close).start()
-            return real(fh, how)
+            return real(fd, how)
 
-        with mock.patch.object(self.mod.fcntl, "flock", flock):
+        with mock.patch.object(pos, "flock", flock):
             self.assertEqual(self.turn(sid, "two"), "2 turns")
 
     def test_a_child_left_behind_does_not_write_into_the_next_turn(self):

@@ -11,7 +11,7 @@
 
 ## 30 秒上手
 
-需要 macOS 或同类 Unix、Python 3.9+（仅用标准库）。
+需要 Python 3.9+（仅用标准库）。macOS / Linux 完整支持**标准**目标（CLI、ACP、A2A、非 CDP 插件、节点）。**原生 Windows** 可运行同一套 Python 服务，核心单元测试与 `tests/smoke.py` 在 CI 的 `windows-latest` 上验证；请使用 CLI / ACP 标准目标。实验性 CDP 桌面/网页插件（`grokbot:desktop`、`gemini:web`、`doubao:desktop`）**不支持**原生 Windows。Vibe Island 仍仅 macOS。
 
 ```bash
 # 1. 一键安装并启动（默认 ~/.paihuo，监听 127.0.0.1:8977）
@@ -91,6 +91,19 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 `acp:mock` 是仅用标准库写的 ACP 自测桩，不是真实 Agent。
 
 ---
+
+## 平台支持
+
+| 层级 | macOS | Linux | 原生 Windows |
+| --- | --- | --- | --- |
+| **Tier 1 — 标准**（`cli:`、`acp:`、`a2a:`、非 CDP 插件、`nodes.json`） | 支持 | 支持 | 支持（Python 服务；后台进程安装） |
+| **Tier 2 — Island 桥接** | 支持（Vibe Island 应用） | 不可用 | 不可用 |
+| **Tier 3 — 实验性 CDP**（`grokbot:desktop`、`gemini:web`、`doubao:desktop`） | 装插件 | 装插件 | **不支持** |
+| **跨机实时 peer**（如 macOS Hub → Linux/Windows `paihuo`） | — | — | **[#70](https://github.com/Igloo302/paihuo/issues/70) 第一切片范围外**，需第二台实体机联调 |
+
+CI 在 `ubuntu-*`、`macos-latest`、`windows-latest` 上运行 `python -m unittest discover -t . -s tests` 与 `tests/smoke.py`（Windows 作业设置 `PYTHONUTF8=1`）。
+
+原生 Windows 上 ACP 标准错误走管道，不能像 Unix 那样通过 `pass_fds` 继承带锁的日志 fd，因而「孤儿进程占锁」检测弱于 macOS/Linux；结束进程树使用 `taskkill /F /T`。
 
 ## 支持的目标
 

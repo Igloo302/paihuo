@@ -182,10 +182,16 @@ def compiled(source):
 
 def load(folder):
     """paihuo.py as a module of its own. It writes its key next to itself, so not here."""
-    path = shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+    shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+    shutil.copy(os.path.join(ROOT, "paihuo_platform.py"), folder)
+    path = os.path.join(folder, "paihuo.py")
     module = importlib.util.module_from_spec(importlib.util.spec_from_file_location("paihuo_for_vectors", path))
+    namespace = vars(module)
+    namespace["__file__"] = path
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
     with open(path, "rb") as fh:
-        exec(compiled(fh.read()), vars(module))
+        exec(compiled(fh.read()), namespace)
     return module
 
 

@@ -59,16 +59,17 @@ class QuickTest(unittest.TestCase):
         return path
 
     def real(self, args, env=None, fed=b""):
-        return subprocess.run(
-            [sys.executable] + args,
+        options = dict(
             cwd=self.dir,
             env=env,
             input=fed,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=60,
-            preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
         )
+        if os.name != "nt":
+            options["preexec_fn"] = lambda: signal.signal(signal.SIGINT, signal.SIG_DFL)
+        return subprocess.run([sys.executable] + args, **options)
 
     def same(self, args, **options):
         """Both ways give the same. Returns what that is."""

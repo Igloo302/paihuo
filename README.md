@@ -8,7 +8,7 @@ One local dispatch entry for the AI agents on your machine. Your primary agent s
 
 ## Quick Start
 
-Requires macOS or similar Unix and Python 3.9+ (standard library only). Listens on `127.0.0.1:8977` with both an HTTP API and native MCP Streamable HTTP (`/mcp`).
+Requires Python 3.9+ (standard library only). Listens on `127.0.0.1:8977` with both an HTTP API and native MCP Streamable HTTP (`/mcp`). macOS and Linux are fully supported for the **standard** target stack (CLI, ACP, A2A, plugins without CDP, nodes). **Native Windows** runs the same Python server and passes CI for core unit tests and `tests/smoke.py`; use CLI / ACP standard targets there. Experimental CDP desktop/web plugins (`grokbot:desktop`, `gemini:web`, `doubao:desktop`) are **not** supported on native Windows. Vibe Island remains macOS-only.
 
 ```bash
 # 1. Install and start (defaults to ~/.paihuo, port 8977)
@@ -72,6 +72,19 @@ Run `paihuo scan` to see which of these are ready on this machine. These agents 
 `acp:mock` is a stdlib ACP test stub for self-checks, not a real agent.
 
 ---
+
+## Platform support
+
+| Tier | macOS | Linux | Native Windows |
+| --- | --- | --- | --- |
+| **Tier 1 — Standard** (`cli:`, `acp:`, `a2a:`, non-CDP plugins, `nodes.json`) | Supported | Supported | Supported (Python server; background process install) |
+| **Tier 2 — Island bridge** | Supported (Vibe Island app) | Not available | Not available |
+| **Tier 3 — Experimental CDP** (`grokbot:desktop`, `gemini:web`, `doubao:desktop`) | Plugin install | Plugin install | **Not supported** |
+| **Cross-machine live peer** (e.g. macOS Hub → Linux/Windows `paihuo`) | — | — | **Out of scope for [#70](https://github.com/Igloo302/paihuo/issues/70) slice 1** until a second physical machine is available for joint testing |
+
+GitHub Actions runs `python -m unittest discover -t . -s tests` and `tests/smoke.py` on `ubuntu-*`, `macos-latest`, and `windows-latest` (with `PYTHONUTF8=1` on Windows).
+
+On Windows, ACP stderr uses a pipe instead of Unix `pass_fds` log inheritance, so crash orphan detection via log file locks is weaker than on macOS/Linux; process trees are ended with `taskkill /F /T`.
 
 ## Architecture & Target Tiers
 
