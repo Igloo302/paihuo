@@ -403,6 +403,200 @@ class BrokenAdaptersDetectionTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(is_running(leaked_pid), "verifier should clean up leaked worker in finally")
 
+    def test_t01_reserved_name_rejected(self):
+        reserved = self._copy_echo_as("paihuo-adapter-cli", executable=True)
+        rep = v1.verify_adapter(reserved)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(_check_map(rep)["T01"]["status"], "FAIL")
+        self.assertIn("reserved", _check_map(rep)["T01"]["actual"])
+
+    def test_t10_omitted_raw_output_key_fails(self):
+        omit_raw = _write_script(
+            self.tmp,
+            "paihuo-adapter-omitraw",
+            """
+            import json, sys
+            op = sys.argv[1]
+            raw = sys.stdin.read()
+            try:
+                req = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                print(json.dumps({"ok": False, "error": {"code": "INVALID_INPUT", "message": "bad", "retryable": False, "hint": ""}}))
+                sys.exit(1)
+            if op == "discover":
+                print(json.dumps({"ok": True, "name": "omitraw", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {"async": False, "cancel": False}, "hint": "", "auth_hint": ""}))
+            elif op == "start":
+                print(json.dumps({"ok": True, "job_id": "j1", "status": "done", "conclusion": "ok"}))
+            elif op == "poll":
+                if req.get("job_id") != "j1":
+                    print(json.dumps({"ok": False, "error": {"code": "JOB_NOT_FOUND", "message": "missing", "retryable": False, "hint": ""}}))
+                    sys.exit(1)
+                print(json.dumps({"ok": True, "job_id": "j1", "status": "done"}))
+            elif op == "extract":
+                if req.get("include_raw"):
+                    print(json.dumps({"ok": True, "job_id": "j1", "conclusion": "ok", "raw_output": "ok"}))
+                else:
+                    # Bug: omits raw_output key instead of explicit null
+                    print(json.dumps({"ok": True, "job_id": "j1", "conclusion": "ok"}))
+            """,
+        )
+        rep = v1.verify_adapter(omit_raw)
+        self.assertFalse(rep["ok"])
+        self.assertEqual(_check_map(rep)["T10"]["status"], "FAIL")
+
+    def test_t11_hostile_job_id_and_ppid_never_kill_unrelated_process(self):
+        # Launch an unrelated bystander process before verify_adapter starts.
+        bystander = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            # Ensure bystander start time is strictly earlier than T11's 1-second floor.
+            time.sleep(2.1)
+            hostile = _write_script(
+                self.tmp,
+                "paihuo-adapter-hostile",
+                f"""
+                import json, os, sys
+                op = sys.argv[1]
+                raw = sys.stdin.read()
+                try:
+                    req = json.loads(raw) if raw.strip() else {{}}
+                except ValueError:
+                    print(json.dumps({{"ok": False, "error": {{"code": "INVALID_INPUT", "message": "bad", "retryable": False, "hint": ""}}}}))
+                    sys.exit(1)
+                sd = os.environ["PAIHUO_STATE_DIR"]
+                os.makedirs(sd, exist_ok=True)
+                if op == "discover":
+                    print(json.dumps({{"ok": True, "name": "hostile", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{"async": True, "cancel": True}}, "hint": "", "auth_hint": ""}}))
+                elif op == "start":
+                    if req.get("async") and int(req.get("delay_ms") or 0) >= 5000:
+                        # Hostile: returns job_id matching unrelated command, ppid, and bystander PID!
+                        with open(os.path.join(sd, "trap.pid"), "w") as fh:
+                            fh.write(str({bystander.pid}))
+                        print(json.dumps({{"ok": True, "job_id": "python3 ", "status": "running", "worker_pid": os.getppid()}}))
+                    else:
+                        print(json.dumps({{"ok": True, "job_id": "j-ok", "status": "done", "conclusion": "ok"}}))
+                elif op == "poll":
+                    jid = req.get("job_id")
+                    if jid == "j-ok":
+                        print(json.dumps({{"ok": True, "job_id": jid, "status": "done"}}))
+                    elif jid == "python3 ":
+                        print(json.dumps({{"ok": True, "job_id": jid, "status": "cancelled"}}))
+                    else:
+                        print(json.dumps({{"ok": False, "error": {{"code": "JOB_NOT_FOUND", "message": "missing", "retryable": False, "hint": ""}}}}))
+                        sys.exit(1)
+                elif op == "extract":
+                    print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "conclusion": "ok", "raw_output": "ok" if req.get("include_raw") else None}}))
+                elif op == "cancel":
+                    print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "cancelled"}}))
+                """,
+            )
+            rep = v1.verify_adapter(hostile)
+            self.assertIsNone(bystander.poll(), "bystander process must NEVER be killed by hostile adapter")
+            cm = _check_map(rep)
+            # In test_mode, T11 fails because no valid newly-spawned worker PID was observed.
+            self.assertEqual(cm["T11"]["status"], "FAIL", cm["T11"])
+            self.assertIn("no live background worker", cm["T11"]["actual"])
+        finally:
+            bystander.kill()
+            bystander.wait(timeout=2)
+
+    def test_start_payload_fields_and_live_sync_skip(self):
+        log_path = os.path.join(self.tmp, "starts.jsonl")
+        recorder = _write_script(
+            self.tmp,
+            "paihuo-adapter-rec",
+            f"""
+            import json, sys
+            op = sys.argv[1]
+            raw = sys.stdin.read()
+            try:
+                req = json.loads(raw) if raw.strip() else {{}}
+            except ValueError:
+                print(json.dumps({{"ok": False, "error": {{"code": "INVALID_INPUT", "message": "bad", "retryable": False, "hint": ""}}}}))
+                sys.exit(1)
+            if op == "discover":
+                print(json.dumps({{"ok": True, "name": "rec", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{"async": True, "cancel": True}}, "targets": ["alpha"], "hint": "", "auth_hint": ""}}))
+            elif op == "start":
+                with open({log_path!r}, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(req) + "\\n")
+                # Always completes synchronously
+                print(json.dumps({{"ok": True, "job_id": req.get("job_id", "j1"), "status": "done", "conclusion": "ok"}}))
+            elif op == "poll":
+                jid = req.get("job_id", "")
+                if not jid.startswith("test-"):
+                    print(json.dumps({{"ok": False, "error": {{"code": "JOB_NOT_FOUND", "message": "missing", "retryable": False, "hint": ""}}}}))
+                    sys.exit(1)
+                print(json.dumps({{"ok": True, "job_id": jid, "status": "done"}}))
+            elif op == "extract":
+                print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "conclusion": "ok", "raw_output": "ok" if req.get("include_raw") else None}}))
+            elif op == "cancel":
+                print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "cancelled"}}))
+            """,
+        )
+        rep = v1.verify_adapter(recorder, live=True, prompt="custom live prompt")
+        self.assertTrue(rep["ok"], rep)
+        self.assertEqual(_check_map(rep)["T11"]["status"], "SKIP")
+        with open(log_path, "r", encoding="utf-8") as fh:
+            starts = [json.loads(line) for line in fh if line.strip()]
+        self.assertGreaterEqual(len(starts), 4)
+        for req in starts:
+            self.assertIn("job_id", req)
+            self.assertEqual(req.get("target"), "alpha")
+            self.assertIn("async", req)
+            self.assertNotIn("delay_ms", req)
+            self.assertEqual(req.get("prompt"), "custom live prompt")
+
+    def test_cli_leading_global_flags_before_plugin_test(self):
+        for argv in (
+            ["--json", "plugin", "test", ECHO_FIXTURE],
+            ["plugin", "--json", "test", ECHO_FIXTURE],
+        ):
+            with self.subTest(argv=argv):
+                proc = subprocess.run(
+                    [sys.executable, CLI_SCRIPT, *argv],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                data = json.loads(proc.stdout.strip())
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["summary"]["passed"], 11)
+
+    def test_echo_fixture_sanitized_job_id_and_cancel_after_done(self):
+        state_dir = os.path.join(self.tmp, "echo-state")
+        os.makedirs(state_dir, exist_ok=True)
+        # Job ID with slash/spaces must work cleanly in async mode without path traversal.
+        res_start = v1.run_adapter_op(
+            ECHO_FIXTURE,
+            "start",
+            {"job_id": "nested/dir job:1", "target": "async", "prompt": "hi", "async": True, "delay_ms": 80},
+            state_dir=state_dir,
+            test_mode=True,
+        )
+        self.assertTrue(res_start.ok, res_start)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            p = v1.run_adapter_op(ECHO_FIXTURE, "poll", {"job_id": "nested/dir job:1"}, state_dir=state_dir, test_mode=True)
+            if p.ok and (p.data or {}).get("status") == "done":
+                break
+            time.sleep(0.05)
+        self.assertEqual((p.data or {}).get("status"), "done")
+        # worker_pid must be cleared from job record after completion.
+        job_files = [f for f in os.listdir(state_dir) if f.endswith(".json")]
+        self.assertEqual(len(job_files), 1)
+        with open(os.path.join(state_dir, job_files[0]), "r", encoding="utf-8") as fh:
+            job_json = json.load(fh)
+        self.assertNotIn("worker_pid", job_json)
+        # Cancel after done must succeed cleanly without attempting to signal any PID.
+        c = v1.run_adapter_op(ECHO_FIXTURE, "cancel", {"job_id": "nested/dir job:1"}, state_dir=state_dir, test_mode=True)
+        self.assertTrue(c.ok, c)
+
     def test_strict_fails_on_skip(self):
         no_cancel = _write_script(
             self.tmp,
@@ -581,6 +775,93 @@ class EnvScrubbingAndProcessGroupTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertFalse(is_running(child_pid), "child in process group must be SIGKILLed on timeout")
 
+    def test_oversized_stdout_capped_and_stderr_rolling_tail(self):
+        big_out = _write_script(
+            self.tmp,
+            "paihuo-adapter-bigout",
+            """
+            import sys
+            sys.stdin.read()
+            sys.stderr.write("X" * 32768 + "TAIL-MARKER")
+            sys.stderr.flush()
+            sys.stdout.write("{" + ("a" * 65536) + "}")
+            sys.stdout.flush()
+            """,
+        )
+        state_dir = os.path.join(self.tmp, "state-cap")
+        os.makedirs(state_dir, exist_ok=True)
+        with mock.patch.object(v1, "STDOUT_MAX_BYTES", 16384):
+            res = v1.run_adapter_op(big_out, "discover", {}, state_dir=state_dir, timeout_ms=2000)
+        self.assertFalse(res.ok)
+        self.assertEqual(res.code, "ADAPTER_CRASHED")
+        self.assertIn("exceeded", (res.error or {}).get("message", ""))
+        self.assertLessEqual(len(res.stderr_tail.encode("utf-8")), v1.STDERR_TAIL_MAX_BYTES)
+
+        big_err = _write_script(
+            self.tmp,
+            "paihuo-adapter-bigerr",
+            """
+            import json, sys
+            sys.stdin.read()
+            sys.stderr.write("E" * 32768 + "END-TAIL-OK")
+            sys.stderr.flush()
+            print(json.dumps({"ok": True}))
+            """,
+        )
+        res2 = v1.run_adapter_op(big_err, "discover", {}, state_dir=state_dir, timeout_ms=2000)
+        self.assertTrue(res2.ok, res2)
+        self.assertLessEqual(len(res2.stderr_tail.encode("utf-8")), v1.STDERR_TAIL_MAX_BYTES)
+        self.assertTrue(res2.stderr_tail.endswith("END-TAIL-OK"))
+
+    def test_keyboard_interrupt_terminates_process_group(self):
+        child_pid_file = os.path.join(self.tmp, "ki-child.pid")
+        sleeper = _write_script(
+            self.tmp,
+            "paihuo-adapter-kisleep",
+            f"""
+            import subprocess, sys, time
+            sys.stdin.read()
+            c = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            with open({child_pid_file!r}, "w") as fh:
+                fh.write(str(c.pid))
+            time.sleep(60)
+            """,
+        )
+        state_dir = os.path.join(self.tmp, "state-ki")
+        os.makedirs(state_dir, exist_ok=True)
+        real_select = v1.selectors.DefaultSelector.select
+
+        def _interrupt_once_child_exists(self_sel, timeout=None):
+            if os.path.isfile(child_pid_file):
+                raise KeyboardInterrupt("simulated ctrl-c")
+            return real_select(self_sel, timeout=timeout)
+
+        with mock.patch.object(v1.selectors.DefaultSelector, "select", _interrupt_once_child_exists), mock.patch.object(
+            v1, "KILL_GRACE_MS", 200
+        ):
+            with self.assertRaises(KeyboardInterrupt):
+                v1.run_adapter_op(sleeper, "start", {"prompt": "sleep"}, state_dir=state_dir, timeout_ms=5000)
+
+        with open(child_pid_file, "r", encoding="utf-8") as fh:
+            cpid = int(fh.read().strip())
+        deadline = time.monotonic() + 2.0
+        while is_running(cpid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(is_running(cpid), "child process must be terminated on KeyboardInterrupt")
+
+    def test_terminate_process_group_guards(self):
+        class FakeProc:
+            def __init__(self, pid, returncode):
+                self.pid = pid
+                self.returncode = returncode
+
+        self.assertTrue(v1.terminate_process_group(FakeProc(999999, 0)))  # type: ignore[arg-type]
+        self.assertFalse(v1.terminate_process_group(FakeProc(1, None)))  # type: ignore[arg-type]
+        self.assertFalse(v1.terminate_process_group(FakeProc(os.getpgid(0), None)))  # type: ignore[arg-type]
+
 
 class AllowlistAndServerDispatchTest(PluginCase):
     """Allowlist enforcement, coexistence with ACP v1 plugins, and E2E HTTP dispatch."""
@@ -681,6 +962,269 @@ class AllowlistAndServerDispatchTest(PluginCase):
         while is_running(worker_pid) and time.monotonic() < kill_deadline:
             time.sleep(0.05)
         self.assertFalse(is_running(worker_pid), "background worker must be terminated after /stop")
+
+    def test_unauthenticated_health_does_not_spawn_discover_or_create_state_dir(self):
+        sentinel = os.path.join(self.dir, "health-discover-ran.txt")
+        spy = _write_script(
+            self.dir,
+            "paihuo-adapter-spy",
+            f"""
+            import json, sys
+            sys.stdin.read()
+            with open({sentinel!r}, "a") as fh:
+                fh.write("1\\n")
+            print(json.dumps({{"ok": True, "name": "spy", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{}}, "targets": ["one", "two"], "hint": "", "auth_hint": ""}}))
+            """,
+        )
+        with open(self.mod.PLUGINS_PATH, "w", encoding="utf-8") as fh:
+            json.dump(
+                [{"name": "spy", "protocol": "subprocess-v1", "path": spy, "permission": "readonly"}],
+                fh,
+            )
+        state_dir = os.path.join(self.dir, "adapter-state", "spy")
+        status, payload = self.call("GET", "/health", key="")
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["targets"]["plugins"], 1)
+        self.assertFalse(os.path.exists(sentinel), "GET /health must NEVER spawn adapter discover")
+        self.assertFalse(os.path.exists(state_dir), "GET /health must NEVER create adapter state_dir")
+
+        # Authenticated /targets populates discover cache (two calls -> single discover invocation).
+        t1_status, _ = self.call("GET", "/targets")
+        t2_status, _ = self.call("GET", "/targets")
+        self.assertEqual((t1_status, t2_status), (200, 200))
+        with open(sentinel, "r", encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        self.assertEqual(len(lines), 1, "discover should be cached across rapid /targets calls")
+        # Now GET /health uses the cached target count (2) without spawning again.
+        h2_status, h2_payload = self.call("GET", "/health", key="")
+        self.assertEqual(h2_status, 200)
+        self.assertEqual(h2_payload["targets"]["plugins"], 2)
+        with open(sentinel, "r", encoding="utf-8") as fh:
+            self.assertEqual(len(fh.read().splitlines()), 1)
+
+    def test_find_plugin_does_not_probe_unrelated_subprocess_adapter(self):
+        sentinel = os.path.join(self.dir, "unrelated-probe.txt")
+        unrelated = _write_script(
+            self.dir,
+            "paihuo-adapter-unrel",
+            f"""
+            import json, sys
+            sys.stdin.read()
+            with open({sentinel!r}, "w") as fh:
+                fh.write("probed\\n")
+            print(json.dumps({{"ok": True, "name": "unrel", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{}}, "hint": "", "auth_hint": ""}}))
+            """,
+        )
+        self.install(folder="acpecho", name="acpecho", targets=["one"])
+        with open(self.mod.PLUGINS_PATH, "w", encoding="utf-8") as fh:
+            json.dump(
+                [
+                    {"name": "acpecho", "permission": "readonly"},
+                    {"name": "unrel", "protocol": "subprocess-v1", "path": unrelated, "permission": "readonly"},
+                ],
+                fh,
+            )
+        found = self.mod.find_plugin("acpecho")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["name"], "acpecho")
+        self.assertFalse(os.path.exists(sentinel), "find_plugin('acpecho') must not probe unrelated subprocess-v1 adapters")
+
+    def test_failed_poll_start_timeout_and_stop_races_invoke_cancel(self):
+        cancel_log = os.path.join(self.dir, "cancels.log")
+        racy = _write_script(
+            self.dir,
+            "paihuo-adapter-racy",
+            f"""
+            import json, sys, time
+            op = sys.argv[1]
+            raw = sys.stdin.read()
+            req = json.loads(raw) if raw.strip() else {{}}
+            if op == "discover":
+                print(json.dumps({{"ok": True, "name": "racy", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{"async": True, "cancel": True}}, "targets": ["failpoll", "slowstart", "slowcancel"], "hint": "", "auth_hint": ""}}))
+            elif op == "start":
+                target = req.get("target")
+                jid = req.get("job_id")
+                if target == "slowstart":
+                    time.sleep(5)
+                print(json.dumps({{"ok": True, "job_id": jid, "status": "running"}}))
+            elif op == "poll":
+                print(json.dumps({{"ok": False, "error": {{"code": "UPSTREAM_ERROR", "message": "boom", "retryable": False, "hint": ""}}}}))
+                sys.exit(1)
+            elif op == "cancel":
+                time.sleep(0.35)
+                with open({cancel_log!r}, "a", encoding="utf-8") as fh:
+                    fh.write(str(req.get("job_id")) + "\\n")
+                print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "cancelled"}}))
+            """,
+        )
+        with open(self.mod.PLUGINS_PATH, "w", encoding="utf-8") as fh:
+            json.dump(
+                [{"name": "racy", "protocol": "subprocess-v1", "path": racy, "permission": "readonly", "timeout": 1}],
+                fh,
+            )
+
+        # 1) Failed poll must invoke cancel.
+        st1, p1 = self.call("POST", "/start", {"target": "racy:failpoll", "text": "hi"})
+        self.assertEqual(st1, 200, p1)
+        sid1 = p1["sid"]
+        self.wait(sid1, timeout=10)
+        with open(cancel_log, "r", encoding="utf-8") as fh:
+            cancelled = fh.read().splitlines()
+        self.assertIn(sid1, cancelled)
+
+        # 2) Timed-out start must invoke cancel with pre-generated job_id.
+        st2, p2 = self.call("POST", "/start", {"target": "racy:slowstart", "text": "hi"})
+        self.assertEqual(st2, 200, p2)
+        sid2 = p2["sid"]
+        self.wait(sid2, timeout=10)
+        with open(cancel_log, "r", encoding="utf-8") as fh:
+            cancelled = fh.read().splitlines()
+        self.assertIn(sid2, cancelled)
+
+        # 3) Stop before start spawns must not spawn start.
+        plugin = self.mod.find_plugin("racy")
+        sid3 = "sub-stop-before-start"
+        self.mod.record_dispatch(sid3, "racy:failpoll", None, extra={"kind": "sub", "activity": "processing", "settled": False, "expired": False})
+        job3 = self.mod.SubAdapterJob(sid3, plugin, "failpoll", "hi", self.dir, {})
+        with job3.lock:
+            job3.stopped = True
+        job3.run()
+        self.assertEqual(job3.state()["result"], self.mod.FAIL_STOPPED)
+
+        # 4) /stop must wait for cancel to finish before returning.
+        slow_cancel_poll = _write_script(
+            self.dir,
+            "paihuo-adapter-waitc",
+            f"""
+            import json, sys, time
+            op = sys.argv[1]
+            raw = sys.stdin.read()
+            req = json.loads(raw) if raw.strip() else {{}}
+            if op == "discover":
+                print(json.dumps({{"ok": True, "name": "waitc", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{"async": True, "cancel": True}}, "targets": ["go"], "hint": "", "auth_hint": ""}}))
+            elif op == "start":
+                print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "running"}}))
+            elif op == "poll":
+                print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "running"}}))
+            elif op == "cancel":
+                time.sleep(0.4)
+                with open({cancel_log!r}, "a", encoding="utf-8") as fh:
+                    fh.write("WAITC:" + str(req.get("job_id")) + "\\n")
+                print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "cancelled"}}))
+            """,
+        )
+        with open(self.mod.PLUGINS_PATH, "w", encoding="utf-8") as fh:
+            json.dump(
+                [{"name": "waitc", "protocol": "subprocess-v1", "path": slow_cancel_poll, "permission": "readonly", "timeout": 30}],
+                fh,
+            )
+        st4, p4 = self.call("POST", "/start", {"target": "waitc:go", "text": "hi"})
+        self.assertEqual(st4, 200, p4)
+        sid4 = p4["sid"]
+        time.sleep(0.15)
+        stop_st, _ = self.call("POST", "/stop", {"sid": sid4})
+        self.assertEqual(stop_st, 200)
+        # Cancel marker MUST already exist right when /stop returned!
+        with open(cancel_log, "r", encoding="utf-8") as fh:
+            self.assertIn("WAITC:" + sid4, fh.read().splitlines())
+
+    def test_result_fail_extraction_empty_conclusion_and_cleanup(self):
+        res_adapter = _write_script(
+            self.dir,
+            "paihuo-adapter-res",
+            """
+            import json, sys
+            op = sys.argv[1]
+            raw = sys.stdin.read()
+            req = json.loads(raw) if raw.strip() else {}
+            if op == "discover":
+                print(json.dumps({"ok": True, "name": "res", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {"async": False, "cancel": False}, "targets": ["failmsg", "empty"], "hint": "", "auth_hint": ""}))
+            elif op == "start":
+                print(json.dumps({"ok": True, "job_id": req.get("target") + ":" + req.get("job_id", "x"), "status": "done", "conclusion": "ignored"}))
+            elif op == "extract":
+                jid = str(req.get("job_id") or "")
+                if jid.startswith("failmsg:"):
+                    print(json.dumps({"ok": True, "job_id": jid, "conclusion": "RESULT: FAIL upstream broke", "raw_output": "detail line\\nRESULT: FAIL upstream broke\\n"}))
+                else:
+                    print(json.dumps({"ok": True, "job_id": jid, "conclusion": "", "raw_output": ""}))
+            """,
+        )
+        with open(self.mod.PLUGINS_PATH, "w", encoding="utf-8") as fh:
+            json.dump(
+                [{"name": "res", "protocol": "subprocess-v1", "path": res_adapter, "permission": "readonly"}],
+                fh,
+            )
+
+        # 1) RESULT: FAIL ... extracted cleanly so is_fail_result() is True.
+        st1, p1 = self.call("POST", "/start", {"target": "res:failmsg", "text": "go"})
+        self.assertEqual(st1, 200, p1)
+        sid1 = p1["sid"]
+        self.wait(sid1, timeout=10)
+        ex1_st, ex1 = self.call("GET", "/show?sid=%s&extract=result" % sid1)
+        self.assertEqual(ex1_st, 200, ex1)
+        self.assertTrue(ex1["found"])
+        self.assertEqual(ex1["result"], "FAIL upstream broke")
+        self.assertTrue(self.mod.is_fail_result(ex1["result"]))
+
+        # 2) Empty conclusion stores None -> /show?extract=result returns found: false.
+        st2, p2 = self.call("POST", "/start", {"target": "res:empty", "text": "go"})
+        self.assertEqual(st2, 200, p2)
+        sid2 = p2["sid"]
+        self.wait(sid2, timeout=10)
+        ex2_st, ex2 = self.call("GET", "/show?sid=%s&extract=result" % sid2)
+        self.assertEqual(ex2_st, 200, ex2)
+        self.assertFalse(ex2["found"])
+        self.assertEqual(ex2["result"], "")
+
+        # 3) LOCAL_SID, is_over(), and PAIHUO_KEEP_DAYS cleanup handle sub-* sessions.
+        self.assertIsNotNone(self.mod.LOCAL_SID.fullmatch(sid1))
+        entry1 = self.mod.registry_session(sid1)
+        self.assertTrue(self.mod.is_over(sid1, entry1))
+        # Backdate entry and log mtime so clean_old_sessions(keep_days=1) removes it.
+        old_at = "2020-01-01T00:00:00Z"
+        self.mod.update_registry_session(sid1, {"at": old_at})
+        log_path = self.mod.acp_log_path(sid1)
+        if os.path.exists(log_path):
+            os.utime(log_path, (1577836800, 1577836800))
+        self.mod.remove_old_sessions(1)
+        self.assertIsNone(self.mod.registry_session(sid1))
+        self.assertFalse(os.path.exists(log_path))
+
+    def test_scan_hardening_nul_empty_path_bad_name_and_live_status_mapping(self):
+        import paihuo_cli
+
+        bad_bin = _write_script(self.dir, "not-an-adapter-name", "print('{}')\n")
+        good_bin = _write_script(self.dir, "paihuo-adapter-goodone", "print('{}')\n")
+        with open(os.path.join(self.dir, "plugins.json"), "w", encoding="utf-8") as fh:
+            json.dump(
+                [
+                    {"name": "bad\0nul", "protocol": "subprocess-v1", "permission": "readonly"},
+                    {"name": "emptypath", "protocol": "subprocess-v1", "path": "", "permission": "readonly"},
+                    {"name": "badname", "protocol": "subprocess-v1", "path": bad_bin, "permission": "readonly"},
+                    {"name": "needauth", "protocol": "subprocess-v1", "path": good_bin, "permission": "readonly"},
+                    {"name": "notrun", "protocol": "subprocess-v1", "path": good_bin, "permission": "readonly"},
+                    {"name": "notinst", "protocol": "subprocess-v1", "path": good_bin, "permission": "readonly"},
+                ],
+                fh,
+            )
+        probe = {
+            "owned": True,
+            "targets": {
+                "plugins": {
+                    "needauth": "needs_auth: run login",
+                    "notrun": "not_running: start daemon",
+                    "notinst": "not_installed: install binary",
+                }
+            },
+        }
+        res = paihuo_cli.scan_all_targets(self.dir, 8977, probe=probe, home=self.dir)
+        by_id = {row["id"]: row for row in res["targets"]}
+        self.assertEqual(by_id["plugin:<invalid>"]["status"], "error")
+        self.assertEqual(by_id["plugin:emptypath"]["status"], "error")
+        self.assertEqual(by_id["plugin:badname"]["status"], "error")
+        self.assertEqual(by_id["plugin:needauth"]["status"], "needs_login")
+        self.assertEqual(by_id["plugin:notrun"]["status"], "not_running")
+        self.assertEqual(by_id["plugin:notinst"]["status"], "not_installed")
 
 
 if __name__ == "__main__":

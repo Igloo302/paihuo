@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
+import selectors
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from typing import (
     Any,
     Callable,
@@ -57,7 +60,8 @@ DEFAULT_START_TIMEOUT_MS = 30000
 DEFAULT_EXTRACT_TIMEOUT_MS = 15000
 DEFAULT_CANCEL_TIMEOUT_MS = 10000
 KILL_GRACE_MS = 2000
-STDERR_TAIL_MAX_BYTES = 4096
+STDOUT_MAX_BYTES = 4 * 1024 * 1024  # 4 MiB hard cap on adapter stdout
+STDERR_TAIL_MAX_BYTES = 4096  # 4 KiB rolling tail on adapter stderr
 
 STANDARD_ERROR_CODES = frozenset(
     (
@@ -121,6 +125,14 @@ class AdapterCallResult(NamedTuple):
     stderr_tail: str
 
 
+class ProcessIdentity(NamedTuple):
+    pid: int
+    uid: int
+    pgid: int
+    lstart: str
+    started_epoch: float
+
+
 def strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
 
@@ -130,7 +142,9 @@ def has_ansi(text: str) -> bool:
 
 
 def validate_adapter_name(path_or_name: str) -> Tuple[bool, str, str]:
-    """Validate `paihuo-adapter-{name}` naming where `{name}` matches `^[a-z0-9][a-z0-9-]{0,31}$`."""
+    """Validate `paihuo-adapter-{name}` naming and reject reserved names."""
+    if not isinstance(path_or_name, str) or "\0" in path_or_name:
+        return False, "", "adapter path must be a string without NUL bytes"
     base = os.path.basename(path_or_name.rstrip(os.sep))
     if not base.startswith(ADAPTER_PREFIX):
         return (
@@ -144,6 +158,12 @@ def validate_adapter_name(path_or_name: str) -> Tuple[bool, str, str]:
             False,
             "",
             "adapter name %r must match ^[a-z0-9][a-z0-9-]{0,31}$" % (name,),
+        )
+    if name in ADAPTER_RESERVED:
+        return (
+            False,
+            "",
+            "adapter name %r is reserved" % (name,),
         )
     return True, name, ""
 
@@ -191,10 +211,12 @@ def adapter_env(
     source_env: Optional[Dict[str, str]] = None,
 ) -> Dict[str, str]:
     """Build a strictly scrubbed environment for a short-lived Protocol v1 adapter."""
-    env_src = os.environ if source_env is None else source_env
+    env_src = dict(os.environ) if source_env is None else dict(source_env)
     secrets = collect_secret_env_names(base_dir)
-    if extra_secret_names:
-        secrets.update(n for n in extra_secret_names if isinstance(n, str) and n)
+    if extra_secret_names is not None:
+        # Snapshot defensively against concurrent mutation.
+        snapshot = list(extra_secret_names)
+        secrets.update(n for n in snapshot if isinstance(n, str) and n)
 
     allowed_declared: Set[str] = set()
     for name in declared_env or ():
@@ -232,12 +254,18 @@ def terminate_process_group(
 ) -> bool:
     """Send SIGTERM to `-pgid`, wait up to `grace_ms`, then SIGKILL and reap.
 
-    Returns True if the process group exited cleanly on SIGTERM, False if SIGKILL was needed.
+    Returns True if already exited or exited cleanly on SIGTERM, False if SIGKILL
+    was needed or the pgid guard refused signalling.
     """
+    if proc.returncode is not None:
+        return True
+    pgid = proc.pid
     try:
-        pgid = os.getpgid(proc.pid)
+        own_pgid = os.getpgid(0)
     except OSError:
-        pgid = proc.pid
+        own_pgid = -1
+    if pgid <= 1 or pgid == own_pgid:
+        return False
 
     def _signal_group(sig: int) -> bool:
         try:
@@ -264,6 +292,167 @@ def terminate_process_group(
     return False
 
 
+def _close_pipes(proc: subprocess.Popen) -> None:
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
+def _communicate_bounded(
+    proc: subprocess.Popen,
+    stdin_bytes: bytes,
+    timeout_sec: float,
+    *,
+    stdout_max_bytes: int = STDOUT_MAX_BYTES,
+    stderr_tail_bytes: int = STDERR_TAIL_MAX_BYTES,
+    on_before_reap: Optional[Callable[[], None]] = None,
+) -> Tuple[bytes, bytes, bool, bool]:
+    """Bounded concurrent stdin/stdout/stderr I/O with hard stdout cap and rolling stderr tail.
+
+    Returns `(stdout_bytes, stderr_tail_bytes, timed_out, stdout_overflow)`.
+    On any `BaseException` (including `KeyboardInterrupt`), terminates the process group,
+    closes all pipes, and re-raises.
+    """
+    deadline = time.monotonic() + max(0.001, timeout_sec)
+    stdout_chunks: List[bytes] = []
+    stdout_size = 0
+    stderr_tail = bytearray()
+    stdout_overflow = False
+    timed_out = False
+
+    stdin_view = memoryview(stdin_bytes)
+    stdin_pos = 0
+
+    sel = selectors.DefaultSelector()
+    reaped_notified = False
+
+    def _notify_before_reap() -> None:
+        nonlocal reaped_notified
+        if not reaped_notified and on_before_reap is not None:
+            reaped_notified = True
+            try:
+                on_before_reap()
+            except Exception:
+                pass
+
+    try:
+        if proc.stdin is not None:
+            if not stdin_bytes:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+            else:
+                os.set_blocking(proc.stdin.fileno(), False)
+                sel.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+
+        if proc.stdout is not None:
+            os.set_blocking(proc.stdout.fileno(), False)
+            sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+
+        if proc.stderr is not None:
+            os.set_blocking(proc.stderr.fileno(), False)
+            sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                break
+            events = sel.select(timeout=min(0.05, remaining))
+            if not events:
+                continue
+            for key, _mask in events:
+                kind = key.data
+                stream = key.fileobj
+                fd = key.fd
+                if kind == "stdin":
+                    try:
+                        written = os.write(fd, stdin_view[stdin_pos:])
+                        stdin_pos += written
+                        if stdin_pos >= len(stdin_bytes):
+                            sel.unregister(stream)
+                            try:
+                                stream.close()
+                            except OSError:
+                                pass
+                    except BlockingIOError:
+                        pass
+                    except (BrokenPipeError, OSError):
+                        sel.unregister(stream)
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                elif kind == "stdout":
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        sel.unregister(stream)
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                    else:
+                        stdout_size += len(chunk)
+                        if stdout_size > stdout_max_bytes:
+                            stdout_overflow = True
+                            break
+                        stdout_chunks.append(chunk)
+                elif kind == "stderr":
+                    try:
+                        chunk = os.read(fd, 65536)
+                    except BlockingIOError:
+                        continue
+                    except OSError:
+                        chunk = b""
+                    if not chunk:
+                        sel.unregister(stream)
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                    else:
+                        stderr_tail.extend(chunk)
+                        if len(stderr_tail) > stderr_tail_bytes * 2:
+                            del stderr_tail[:-stderr_tail_bytes]
+            if stdout_overflow:
+                break
+
+        if timed_out or stdout_overflow:
+            _notify_before_reap()
+            terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
+        else:
+            rem_wait = max(0.0, deadline - time.monotonic())
+            _notify_before_reap()
+            try:
+                proc.wait(timeout=rem_wait)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
+
+        final_stderr = bytes(stderr_tail[-stderr_tail_bytes:]) if len(stderr_tail) > stderr_tail_bytes else bytes(stderr_tail)
+        return b"".join(stdout_chunks), final_stderr, timed_out, stdout_overflow
+    except BaseException:
+        _notify_before_reap()
+        terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
+        raise
+    finally:
+        try:
+            sel.close()
+        except Exception:
+            pass
+        _close_pipes(proc)
+        _notify_before_reap()
+
+
 def _parse_pure_json_stdout(stdout_bytes: bytes) -> Tuple[bool, Optional[Dict[str, Any]], str, str]:
     """Validate stdout contains ONLY a single valid UTF-8 JSON object without ANSI or noise."""
     try:
@@ -277,7 +466,6 @@ def _parse_pure_json_stdout(stdout_bytes: bytes) -> Tuple[bool, Optional[Dict[st
     if not text or not text.strip():
         return False, None, "stdout is empty", text
 
-    # Allow an optional single trailing newline (\n or \r\n), but no leading/trailing noise lines.
     trimmed_eol = text[:-2] if text.endswith("\r\n") else (text[:-1] if text.endswith("\n") else text)
     if trimmed_eol != trimmed_eol.strip():
         return False, None, "stdout contains leading or trailing whitespace/extra lines", text
@@ -350,6 +538,7 @@ def run_adapter_op(
     extra_secret_names: Optional[Iterable[str]] = None,
     cwd: Optional[str] = None,
     on_spawn: Optional[Callable[[subprocess.Popen], None]] = None,
+    on_before_reap: Optional[Callable[[], None]] = None,
 ) -> AdapterCallResult:
     """Invoke `<adapter_path> <op>` under Protocol v1 contract."""
     if op not in VALID_OPS:
@@ -415,29 +604,19 @@ def run_adapter_op(
         except Exception:
             pass
 
-    try:
-        stdout_bytes, stderr_bytes = proc.communicate(
-            input=stdin_bytes, timeout=eff_timeout_ms / 1000.0
-        )
-    except subprocess.TimeoutExpired as exc:
-        terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
-        out_b = exc.stdout if isinstance(exc.stdout, bytes) else b""
-        err_b = exc.stderr if isinstance(exc.stderr, bytes) else b""
-        try:
-            rem_out, rem_err = proc.communicate(timeout=0.5)
-            if rem_out:
-                out_b += rem_out
-            if rem_err:
-                err_b += rem_err
-        except Exception:
-            for stream in (proc.stdin, proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        stderr_tail = _tail_bytes(err_b).decode("utf-8", "replace")
+    stdout_bytes, stderr_bytes, timed_out, stdout_overflow = _communicate_bounded(
+        proc,
+        stdin_bytes,
+        eff_timeout_ms / 1000.0,
+        stdout_max_bytes=STDOUT_MAX_BYTES,
+        stderr_tail_bytes=STDERR_TAIL_MAX_BYTES,
+        on_before_reap=on_before_reap,
+    )
+
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    stderr_tail = _tail_bytes(stderr_bytes).decode("utf-8", "replace")
+
+    if timed_out:
         err = {
             "code": "ADAPTER_TIMEOUT",
             "message": "%s timed out after %dms" % (op, eff_timeout_ms),
@@ -453,14 +632,35 @@ def run_adapter_op(
             error=err,
             code="ADAPTER_TIMEOUT",
             timed_out=True,
-            stdout_raw=out_b.decode("utf-8", "replace"),
+            stdout_raw=stdout_bytes.decode("utf-8", "replace"),
             stdout_pure=False,
             stdout_purity_error="timed out",
             stderr_tail=stderr_tail,
         )
 
-    elapsed_ms = int((time.monotonic() - started) * 1000)
-    stderr_tail = _tail_bytes(stderr_bytes).decode("utf-8", "replace")
+    if stdout_overflow:
+        err = {
+            "code": "ADAPTER_CRASHED",
+            "message": "%s stdout exceeded %d byte limit" % (op, STDOUT_MAX_BYTES),
+            "retryable": False,
+            "hint": "Keep adapter stdout response under %d bytes; write large output to state files."
+            % STDOUT_MAX_BYTES,
+        }
+        return AdapterCallResult(
+            ok=False,
+            op=op,
+            exit_code=proc.returncode,
+            duration_ms=elapsed_ms,
+            data=None,
+            error=err,
+            code="ADAPTER_CRASHED",
+            timed_out=False,
+            stdout_raw="",
+            stdout_pure=False,
+            stdout_purity_error="stdout exceeded %d byte limit" % STDOUT_MAX_BYTES,
+            stderr_tail=stderr_tail,
+        )
+
     pure, obj, purity_err, stdout_text = _parse_pure_json_stdout(stdout_bytes)
 
     if not pure or obj is None:
@@ -615,6 +815,8 @@ def validate_discover_schema(
     name = data.get("name")
     if not isinstance(name, str) or not ADAPTER_NAME_RE.fullmatch(name):
         problems.append("name must match ^[a-z0-9][a-z0-9-]{0,31}$")
+    elif name in ADAPTER_RESERVED:
+        problems.append("name %r is reserved" % (name,))
     elif expected_name and name != expected_name:
         problems.append("name %r does not match executable name %r" % (name, expected_name))
 
@@ -645,52 +847,102 @@ def validate_discover_schema(
     return problems
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 1 or pid == os.getpid():
-        return False
+def _process_identity(pid: int) -> Optional[ProcessIdentity]:
+    """Return `(pid, uid, pgid, lstart, started_epoch)` if `pid` is alive and not zombie."""
+    if pid <= 1:
+        return None
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
-        return False
+        return None
     except PermissionError:
-        return True
+        return None
     except OSError:
-        return False
-    # Check if zombie on Unix.
+        return None
+
+    ps_env = dict(os.environ, LC_ALL="C")
     try:
         done = subprocess.run(
-            ["/bin/ps", "-o", "stat=", "-p", str(pid)],
+            ["/bin/ps", "-o", "uid=,pgid=,lstart=,stat=", "-p", str(pid)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            env=ps_env,
             timeout=2,
             text=True,
         )
-        if done.returncode == 0:
-            stat_txt = done.stdout.strip()
-            if not stat_txt or stat_txt.startswith("Z"):
-                return False
     except (OSError, subprocess.SubprocessError):
-        pass
-    return True
+        return None
+    if done.returncode != 0:
+        return None
+    lines = [ln.strip() for ln in done.stdout.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    parts = lines[0].split()
+    # uid pgid Day Mon DD HH:MM:SS YYYY stat
+    if len(parts) < 8:
+        return None
+    try:
+        uid = int(parts[0])
+        pgid = int(parts[1])
+    except ValueError:
+        return None
+    stat_txt = parts[7]
+    if not stat_txt or stat_txt.startswith("Z"):
+        return None
+    lstart = " ".join(parts[2:7])
+    try:
+        started_epoch = time.mktime(time.strptime(lstart, "%a %b %d %H:%M:%S %Y"))
+    except ValueError:
+        return None
+    return ProcessIdentity(
+        pid=pid,
+        uid=uid,
+        pgid=pgid,
+        lstart=lstart,
+        started_epoch=started_epoch,
+    )
 
 
-def _find_worker_pids(
+def _identity_matches(expected: ProcessIdentity) -> bool:
+    """Return True only if the exact same process (same uid/pgid/lstart) is still alive."""
+    cur = _process_identity(expected.pid)
+    if cur is None:
+        return False
+    return (
+        cur.uid == expected.uid
+        and cur.pgid == expected.pgid
+        and cur.lstart == expected.lstart
+    )
+
+
+def _find_worker_identities(
     state_dir: str,
-    job_id: str,
+    started_after_wall: float,
     start_data: Optional[Dict[str, Any]] = None,
-) -> Set[int]:
-    """Find background worker PIDs from start response, state_dir markers, or ps."""
-    pids: Set[int] = set()
-    self_pid = os.getpid()
+) -> Dict[int, ProcessIdentity]:
+    """Discover and verify background worker PIDs safely.
 
-    def _add_pid(val: Any) -> None:
-        if type(val) is int and val > 1 and val != self_pid:
-            pids.add(val)
+    - Never matches `ps` against adapter-controlled `job_id` (only verifier-generated `state_dir`).
+    - Excludes `self_pid`, `os.getppid()`, and any process in `os.getpgid(0)`.
+    - Requires matching UID (`os.getuid()`) and process start time >= `started_after_wall - 1s`.
+    """
+    candidates: Set[int] = set()
+    self_pid = os.getpid()
+    parent_pid = os.getppid()
+    own_uid = os.getuid()
+    try:
+        own_pgid = os.getpgid(0)
+    except OSError:
+        own_pgid = -1
+
+    def _add_candidate(val: Any) -> None:
+        if type(val) is int and val > 1 and val not in (self_pid, parent_pid):
+            candidates.add(val)
 
     if isinstance(start_data, dict):
-        _add_pid(start_data.get("worker_pid"))
-        _add_pid(start_data.get("pid"))
+        _add_candidate(start_data.get("worker_pid"))
+        _add_candidate(start_data.get("pid"))
 
     if os.path.isdir(state_dir):
         for root, _dirs, files in os.walk(state_dir):
@@ -701,7 +953,7 @@ def _find_worker_pids(
                         with open(fpath, "r", encoding="utf-8") as fh:
                             raw = fh.read(64).strip()
                         if raw.isdigit():
-                            _add_pid(int(raw))
+                            _add_candidate(int(raw))
                     except OSError:
                         pass
                 elif fname.endswith(".json"):
@@ -709,53 +961,76 @@ def _find_worker_pids(
                         with open(fpath, "r", encoding="utf-8") as fh:
                             obj = json.load(fh)
                         if isinstance(obj, dict):
-                            _add_pid(obj.get("worker_pid"))
-                            _add_pid(obj.get("pid"))
+                            _add_candidate(obj.get("worker_pid"))
+                            _add_candidate(obj.get("pid"))
                     except (OSError, ValueError):
                         pass
 
-    # Also scan `ps` for processes mentioning the unique state_dir or job_id in argv.
+    # Match `ps` ONLY against the verifier-generated unique `state_dir` (never adapter `job_id`).
+    if state_dir and len(state_dir) >= 12:
+        try:
+            done = subprocess.run(
+                ["/bin/ps", "-eo", "pid=,command="],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+                text=True,
+            )
+            if done.returncode == 0:
+                for line in done.stdout.splitlines():
+                    parts = line.strip().split(None, 1)
+                    if len(parts) != 2 or not parts[0].isdigit():
+                        continue
+                    pid_val = int(parts[0])
+                    if pid_val in (self_pid, parent_pid):
+                        continue
+                    if state_dir in parts[1]:
+                        _add_candidate(pid_val)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    min_epoch = math.floor(started_after_wall) - 1
+    verified: Dict[int, ProcessIdentity] = {}
+    for pid in candidates:
+        ident = _process_identity(pid)
+        if ident is None:
+            continue
+        if ident.uid != own_uid:
+            continue
+        if ident.pgid <= 1 or ident.pgid == own_pgid:
+            continue
+        if ident.started_epoch < min_epoch:
+            continue
+        verified[pid] = ident
+    return verified
+
+
+def _cleanup_stray_identities(identities: Dict[int, ProcessIdentity]) -> None:
+    """Safely terminate verified stray workers after confirming process identity still matches."""
     try:
-        done = subprocess.run(
-            ["/bin/ps", "-eo", "pid=,command="],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=2,
-            text=True,
-        )
-        if done.returncode == 0:
-            markers = [m for m in (state_dir, job_id) if m and len(m) >= 8]
-            for line in done.stdout.splitlines():
-                parts = line.strip().split(None, 1)
-                if len(parts) != 2 or not parts[0].isdigit():
-                    continue
-                pid_val = int(parts[0])
-                cmd_text = parts[1]
-                if pid_val == self_pid:
-                    continue
-                if any(marker in cmd_text for marker in markers):
-                    _add_pid(pid_val)
-    except (OSError, subprocess.SubprocessError):
-        pass
+        own_pgid = os.getpgid(0)
+    except OSError:
+        own_pgid = -1
+    own_uid = os.getuid()
+    self_pid = os.getpid()
+    parent_pid = os.getppid()
 
-    return pids
-
-
-def _cleanup_stray_pids(pids: Iterable[int]) -> None:
-    """Best-effort cleanup so failed tests never leave orphan processes behind."""
-    for pid in pids:
-        if not _pid_alive(pid):
+    for ident in identities.values():
+        if ident.pid in (self_pid, parent_pid) or ident.pid <= 1:
+            continue
+        if ident.uid != own_uid or ident.pgid <= 1 or ident.pgid == own_pgid:
+            continue
+        if not _identity_matches(ident):
             continue
         try:
-            pgid = os.getpgid(pid)
-            if pgid != os.getpgid(0):
-                os.killpg(pgid, signal.SIGKILL)
+            if ident.pgid == ident.pid:
+                os.killpg(ident.pgid, signal.SIGKILL)
             else:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(ident.pid, signal.SIGKILL)
         except OSError:
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(ident.pid, signal.SIGKILL)
             except OSError:
                 pass
 
@@ -812,6 +1087,19 @@ def _poll_until_terminal(
     return last_res, poll_durations
 
 
+def _pick_target(disc_data: Dict[str, Any]) -> str:
+    raw = disc_data.get("targets")
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    return "default"
+
+
+def _new_test_job_id(tag: str) -> str:
+    return "test-%s-%s" % (tag, uuid.uuid4().hex[:10])
+
+
 def verify_adapter(
     adapter_path: str,
     *,
@@ -825,7 +1113,7 @@ def verify_adapter(
     test_mode = not live
     test_prompt = prompt if prompt is not None else "Contract verification ping"
     checks: List[Dict[str, Any]] = []
-    stray_pids: Set[int] = set()
+    stray_identities: Dict[int, ProcessIdentity] = {}
 
     state_dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-adapter-test-"))
     try:
@@ -849,7 +1137,7 @@ def verify_adapter(
                     "FAIL",
                     t01_ms,
                     "; ".join(t01_problems),
-                    "executable file named paihuo-adapter-{name} with +x",
+                    "executable file named paihuo-adapter-{name} (non-reserved) with +x",
                     "Rename to paihuo-adapter-<lowercase-name> and run chmod +x.",
                 )
             )
@@ -860,7 +1148,7 @@ def verify_adapter(
                     "PASS",
                     t01_ms,
                     "basename=%s executable=true" % os.path.basename(resolved),
-                    "executable file named paihuo-adapter-{name} with +x",
+                    "executable file named paihuo-adapter-{name} (non-reserved) with +x",
                 )
             )
 
@@ -1079,6 +1367,7 @@ def verify_adapter(
         caps = disc_data.get("capabilities") if isinstance(disc_data.get("capabilities"), dict) else {}
         supports_async = caps.get("async") is True
         supports_cancel = caps.get("cancel") is True
+        default_target = _pick_target(disc_data)
 
         if not disc_res.ok or disc_status != "ready":
             reason = (
@@ -1105,9 +1394,12 @@ def verify_adapter(
             resolved,
             "start",
             {
+                "job_id": _new_test_job_id("t07-sync"),
+                "target": default_target,
                 "prompt": test_prompt,
                 "max_chars": 300,
                 "permission": "readonly",
+                "async": False,
             },
             state_dir=state_dir,
             test_mode=test_mode,
@@ -1166,6 +1458,8 @@ def verify_adapter(
         # 2) Async flow when capabilities.async is true
         if not t07_problems and supports_async:
             async_payload: Dict[str, Any] = {
+                "job_id": _new_test_job_id("t07-async"),
+                "target": default_target,
                 "prompt": test_prompt,
                 "max_chars": 300,
                 "permission": "readonly",
@@ -1251,12 +1545,14 @@ def verify_adapter(
         t08_problems: List[str] = []
         t08_poll_ms = 0
         if supports_async:
-            # Start an async task long enough to guarantee poll runs while active.
             p_start = run_adapter_op(
                 resolved,
                 "start",
                 {
+                    "job_id": _new_test_job_id("t08-poll"),
+                    "target": default_target,
                     "prompt": test_prompt,
+                    "max_chars": 300,
                     "permission": "readonly",
                     "async": True,
                     **({"delay_ms": 400} if test_mode else {}),
@@ -1285,7 +1581,6 @@ def verify_adapter(
                     t08_problems.append(
                         "poll returned invalid response: code=%s data=%r" % (p_res.code, p_res.data)
                     )
-                # Clean up active job if still running.
                 if p_res.ok and (p_res.data or {}).get("status") in ("running", "queued"):
                     if supports_cancel:
                         run_adapter_op(
@@ -1362,9 +1657,12 @@ def verify_adapter(
             resolved,
             "start",
             {
+                "job_id": _new_test_job_id("t09-bound"),
+                "target": default_target,
                 "prompt": boundary_prompt,
                 "max_chars": max_chars_bound,
                 "permission": "readonly",
+                "async": False,
             },
             state_dir=state_dir,
             test_mode=test_mode,
@@ -1476,14 +1774,24 @@ def verify_adapter(
                 test_mode=test_mode,
                 base_dir=base_dir,
             )
-            for label, res in (("call1(raw=false)", e1), ("call2(raw=false)", e2), ("call3(raw=true)", e3), ("call4(raw=true)", e4)):
+            for label, res in (
+                ("call1(raw=false)", e1),
+                ("call2(raw=false)", e2),
+                ("call3(raw=true)", e3),
+                ("call4(raw=true)", e4),
+            ):
                 if not res.ok or not isinstance(res.data, dict):
                     t10_problems.append("%s failed: %s" % (label, res.code))
             if not t10_problems:
                 d1, d2, d3, d4 = e1.data, e2.data, e3.data, e4.data  # type: ignore[misc]
                 assert d1 is not None and d2 is not None and d3 is not None and d4 is not None
-                if d1.get("raw_output") is not None or d2.get("raw_output") is not None:
-                    t10_problems.append("include_raw=false must return raw_output: null")
+                if (
+                    "raw_output" not in d1
+                    or d1["raw_output"] is not None
+                    or "raw_output" not in d2
+                    or d2["raw_output"] is not None
+                ):
+                    t10_problems.append("include_raw=false must explicitly include raw_output: null")
                 if not isinstance(d3.get("raw_output"), str) or not isinstance(d4.get("raw_output"), str):
                     t10_problems.append("include_raw=true must return string raw_output")
                 elif d3.get("raw_output") != d4.get("raw_output"):
@@ -1533,18 +1841,29 @@ def verify_adapter(
             )
         else:
             t11_start = time.monotonic()
+            t11_wall_start = time.time()
             t11_problems: List[str] = []
+            t11_skipped = False
+            t11_skip_reason = ""
+            alive_before: Dict[int, ProcessIdentity] = {}
+
             cancel_state_dir = os.path.join(state_dir, "cancel-check")
             os.makedirs(cancel_state_dir, exist_ok=True)
+            c_payload: Dict[str, Any] = {
+                "job_id": _new_test_job_id("t11-cancel"),
+                "target": default_target,
+                "prompt": test_prompt if live else "long-running cancel verification",
+                "max_chars": 300,
+                "permission": "readonly",
+                "async": True,
+            }
+            if test_mode:
+                c_payload["delay_ms"] = 15000
+
             c_start = run_adapter_op(
                 resolved,
                 "start",
-                {
-                    "prompt": "long-running cancel verification",
-                    "permission": "readonly",
-                    "async": True,
-                    "delay_ms": 15000,
-                },
+                c_payload,
                 state_dir=cancel_state_dir,
                 test_mode=test_mode,
                 base_dir=base_dir,
@@ -1553,66 +1872,94 @@ def verify_adapter(
                 t11_problems.append("could not start async job for cancel test: %s" % c_start.code)
             else:
                 c_jid = str(c_start.data["job_id"])
-                worker_pids = _find_worker_pids(cancel_state_dir, c_jid, c_start.data)
-                if not worker_pids:
-                    time.sleep(0.1)
-                    worker_pids = _find_worker_pids(cancel_state_dir, c_jid, c_start.data)
-                stray_pids.update(worker_pids)
-                alive_before = {pid for pid in worker_pids if _pid_alive(pid)}
+                c_status = c_start.data.get("status")
+                if c_status == "done":
+                    if live:
+                        t11_skipped = True
+                        t11_skip_reason = "live job completed synchronously before cancel could be tested"
+                    else:
+                        t11_problems.append("start with async=true returned status='done' instead of running/queued")
+                elif c_status not in ("running", "queued"):
+                    t11_problems.append("start returned unexpected status=%r (expected running or queued)" % (c_status,))
+                else:
+                    alive_before = _find_worker_identities(cancel_state_dir, t11_wall_start, c_start.data)
+                    if not alive_before:
+                        time.sleep(0.1)
+                        alive_before = _find_worker_identities(cancel_state_dir, t11_wall_start, c_start.data)
+                    stray_identities.update(alive_before)
+                    if test_mode and not alive_before:
+                        t11_problems.append(
+                            "no live background worker PID observed before cancel in test mode"
+                        )
 
-                c_res = run_adapter_op(
-                    resolved,
-                    "cancel",
-                    {"job_id": c_jid},
-                    state_dir=cancel_state_dir,
-                    timeout_ms=DEFAULT_CANCEL_TIMEOUT_MS,
-                    test_mode=test_mode,
-                    base_dir=base_dir,
-                )
-                if not c_res.ok or not isinstance(c_res.data, dict):
-                    t11_problems.append(
-                        "cancel failed: %s %s" % (c_res.code, (c_res.error or {}).get("message", ""))
+                    c_res = run_adapter_op(
+                        resolved,
+                        "cancel",
+                        {"job_id": c_jid},
+                        state_dir=cancel_state_dir,
+                        timeout_ms=DEFAULT_CANCEL_TIMEOUT_MS,
+                        test_mode=test_mode,
+                        base_dir=base_dir,
                     )
-                elif c_res.data.get("status") != "cancelled":
-                    t11_problems.append(
-                        "cancel returned status=%r (expected 'cancelled')" % (c_res.data.get("status"),)
-                    )
+                    if not c_res.ok or not isinstance(c_res.data, dict):
+                        t11_problems.append(
+                            "cancel failed: %s %s" % (c_res.code, (c_res.error or {}).get("message", ""))
+                        )
+                    elif c_res.data.get("status") != "cancelled":
+                        t11_problems.append(
+                            "cancel returned status=%r (expected 'cancelled')" % (c_res.data.get("status"),)
+                        )
 
-                # Wait up to 2500ms for background worker(s) to terminate.
-                wait_deadline = time.monotonic() + 2.5
-                still_alive: Set[int] = set()
-                while True:
-                    current_pids = worker_pids | _find_worker_pids(cancel_state_dir, c_jid, c_start.data)
-                    stray_pids.update(current_pids)
-                    still_alive = {pid for pid in current_pids if _pid_alive(pid)}
-                    if not still_alive or time.monotonic() >= wait_deadline:
-                        break
-                    time.sleep(0.05)
+                    # Wait up to 2500ms for verified background worker(s) to terminate.
+                    wait_deadline = time.monotonic() + 2.5
+                    still_alive: Set[int] = set()
+                    while True:
+                        tracked = dict(alive_before)
+                        extra = _find_worker_identities(cancel_state_dir, t11_wall_start, c_start.data)
+                        for pid_k, ident_v in extra.items():
+                            tracked.setdefault(pid_k, ident_v)
+                            stray_identities.setdefault(pid_k, ident_v)
+                        still_alive = {
+                            pid_k for pid_k, ident_v in tracked.items() if _identity_matches(ident_v)
+                        }
+                        if not still_alive or time.monotonic() >= wait_deadline:
+                            break
+                        time.sleep(0.05)
 
-                if still_alive:
-                    t11_problems.append(
-                        "orphan background worker process(es) still alive after cancel: %s"
-                        % sorted(still_alive)
-                    )
+                    if still_alive:
+                        t11_problems.append(
+                            "orphan background worker process(es) still alive after cancel: %s"
+                            % sorted(still_alive)
+                        )
 
-                # Also verify poll reports cancelled.
-                post_poll = run_adapter_op(
-                    resolved,
-                    "poll",
-                    {"job_id": c_jid},
-                    state_dir=cancel_state_dir,
-                    timeout_ms=POLL_TIMEOUT_MS,
-                    test_mode=test_mode,
-                    base_dir=base_dir,
-                )
-                if not post_poll.ok or (post_poll.data or {}).get("status") != "cancelled":
-                    t11_problems.append(
-                        "poll after cancel returned %r (expected status='cancelled')"
-                        % ((post_poll.data if post_poll.ok else post_poll.error),)
+                    post_poll = run_adapter_op(
+                        resolved,
+                        "poll",
+                        {"job_id": c_jid},
+                        state_dir=cancel_state_dir,
+                        timeout_ms=POLL_TIMEOUT_MS,
+                        test_mode=test_mode,
+                        base_dir=base_dir,
                     )
+                    if not post_poll.ok or (post_poll.data or {}).get("status") != "cancelled":
+                        t11_problems.append(
+                            "poll after cancel returned %r (expected status='cancelled')"
+                            % ((post_poll.data if post_poll.ok else post_poll.error),)
+                        )
 
             t11_ms = int((time.monotonic() - t11_start) * 1000)
-            if t11_problems:
+            if t11_skipped:
+                checks.append(
+                    _make_check(
+                        "T11",
+                        "SKIP",
+                        t11_ms,
+                        t11_skip_reason,
+                        "cancel terminates background worker cleanly",
+                        "Use a longer --prompt in --live mode so the job stays running long enough to cancel.",
+                    )
+                )
+            elif t11_problems:
                 checks.append(
                     _make_check(
                         "T11",
@@ -1647,7 +1994,7 @@ def verify_adapter(
             checks,
         )
     finally:
-        _cleanup_stray_pids(stray_pids)
+        _cleanup_stray_identities(stray_identities)
         shutil.rmtree(state_dir, ignore_errors=True)
 
 
@@ -1729,11 +2076,39 @@ def _read_args(argv: Sequence[str]) -> Tuple[str, argparse.Namespace]:
             exit_code=cli.EXIT_USAGE,
         )
 
+    # Support leading global flags before `test`, e.g. `paihuo --json plugin test <path>`
+    # or `paihuo plugin --json test <path>`.
     args_list = list(argv)
-    if not args_list or args_list[0] in ("-h", "--help", "help"):
+    leading_json = False
+    leading_verbose = False
+    leading_dir: Optional[str] = None
+    idx = 0
+    while idx < len(args_list) and args_list[idx].startswith("-"):
+        tok = args_list[idx]
+        if tok in ("-h", "--help"):
+            return "help", argparse.Namespace()
+        if tok == "--json":
+            leading_json = True
+            idx += 1
+        elif tok == "--verbose":
+            leading_verbose = True
+            idx += 1
+        elif tok == "--dir":
+            if idx + 1 >= len(args_list):
+                _usage_err("--dir 需要一个路径参数")
+            leading_dir = args_list[idx + 1]
+            idx += 2
+        elif tok.startswith("--dir="):
+            leading_dir = tok.split("=", 1)[1]
+            idx += 1
+        else:
+            break
+
+    rest = args_list[idx:]
+    if not rest or rest[0] in ("-h", "--help", "help"):
         return "help", argparse.Namespace()
 
-    subcmd = args_list[0]
+    subcmd = rest[0]
     if subcmd != "test":
         _usage_err("未知子命令 %r（目前仅支持 test）" % subcmd)
 
@@ -1749,7 +2124,13 @@ def _read_args(argv: Sequence[str]) -> Tuple[str, argparse.Namespace]:
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("-h", "--help", action="store_true")
-    parsed = parser.parse_intermixed_args(args_list[1:])
+    parsed = parser.parse_intermixed_args(rest[1:])
+    if leading_json:
+        parsed.json = True
+    if leading_verbose:
+        parsed.verbose = True
+    if leading_dir and not parsed.dir:
+        parsed.dir = leading_dir
     if parsed.help:
         return "help", parsed
     if not parsed.adapter_path or not str(parsed.adapter_path).strip():

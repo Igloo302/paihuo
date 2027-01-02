@@ -2,6 +2,8 @@
 
 Protocol v1 defines a minimal, language-agnostic, short-lived subprocess adapter contract for `paihuo` and a black-box contract verifier (`paihuo plugin test`). It coexists alongside existing long-lived ACP v1 plugins ([`docs/plugins.md`](plugins.md)); ACP v1 plugins remain unchanged.
 
+> **Authoritative contract:** This document is the authoritative specification for Protocol v1 (`protocol: 1`), aligned 1:1 with `paihuo_adapter_v1.py`, `paihuo.py` (`SubAdapterJob`), and `paihuo plugin test`. Where earlier RFC drafts on [#69](https://github.com/Igloo302/paihuo/issues/69) used provisional names, the finalized field names here (`prompt`, `job_id`, `target`, `permission`, `max_chars`, `async`, `conclusion`, `raw_output`, `include_raw`, `hint`, `auth_hint`) are canonical.
+>
 > **Scope note:** This implementation is Unix-first (`start_new_session=True`, process-group `SIGTERM` → 2000ms → `SIGKILL`). Windows `.exe`/`.cmd`/`.bat` and `CREATE_NEW_PROCESS_GROUP` handling are deferred to [#70](https://github.com/Igloo302/paihuo/issues/70).
 
 ---
@@ -45,7 +47,8 @@ Each operation invokes `<adapter_path> <op>` as a short-lived child process in i
 
 ### Rules
 
-- **stdout purity:** stdout MUST contain ONLY a single valid UTF-8 JSON object — no ANSI escape sequences, no banner text, and no extra lines. Write diagnostics to stderr (the runner keeps the last 4 KB of stderr for diagnostics).
+- **stdout purity & size limits:** stdout MUST contain ONLY a single valid UTF-8 JSON object (capped at 4 MiB) — no ANSI escape sequences, no banner text, and no extra lines. Write diagnostics to stderr (the runner keeps a rolling 4 KiB tail of stderr).
+- **`start` payload fields:** Both `paihuo.py` (`SubAdapterJob`) and `paihuo plugin test` send `protocol`, `job_id`, `target`, `prompt`, `permission`, `max_chars`, and `async` (`false` for default/sync dispatch; `true` when requesting async execution on adapters with `capabilities.async: true`). Optional `cwd`, `model`, `effort`, and `timeout_ms` are included when applicable. `paihuo.py` also checks `RESULT:` lines in `extract` output (`raw_output` then `conclusion`) and stores `null` when empty so `/show?extract=result` reports `found: false`.
 - **Forward compatibility (Postel):** Under `protocol: 1`, both `paihuo` and adapters MUST ignore unknown extra fields in JSON objects.
 - **Exit codes:**
   - `0`: success, JSON MUST include `"ok": true`.
