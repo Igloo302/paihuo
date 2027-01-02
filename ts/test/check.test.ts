@@ -134,7 +134,7 @@ describe("a check says the same as paihuo.py", { concurrency: 4 }, () => {
     assert.match(said, /ok {4}the process ended when it was told to stop\n\nReady to use\. /);
     await both(["--check-plugin", join(EXAMPLES, "webhook"), "--prompt", "x"]);
     // It leaves nothing in the folder of paihuo.
-    assert.deepEqual(fs.readdirSync(place), ["paihuo.py"]);
+    assert.deepEqual(fs.readdirSync(place).sort(), ["history_stats.py", "paihuo.py"]);
   });
 
   test("of a wrong command line", async (t) => {

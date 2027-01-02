@@ -18,7 +18,9 @@ class TierConfigTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-tier-cfg-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        shutil.copy(os.path.join(os.path.dirname(os.path.dirname(__file__)), "paihuo.py"), self.dir)
+        from tests.harness import copy_paihuo_sources
+
+        copy_paihuo_sources(self.dir)
         self.mod = load_module(self.dir)
 
     def test_the_tier_that_a_name_tells(self):

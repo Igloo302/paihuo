@@ -24,12 +24,14 @@ import { openedFor, prepareFiles } from "./core-parts.ts";
 import type { CoreParts, Opened } from "./core-parts.ts";
 import type { IslandState } from "./island-health.ts";
 import type { IslandQuestion } from "./island-words.ts";
+import { historyAnswer, historyQuestion, statsAnswer, statsQuestion } from "./history-stats.ts";
 import { listSessions, listTargets } from "./lists.ts";
 import type { FarTask, NodeSessions } from "./node-sessions.ts";
 import { SECOND_HOP } from "./nodes.ts";
 import { endAllIn } from "./places.ts";
 import { kindOf, sidOf, sidProblem } from "./session.ts";
 import { settleSessions } from "./settle.ts";
+import { onceSaved } from "./until-over.ts";
 import { show } from "./show.ts";
 import type { ShowQuestion } from "./show.ts";
 import { Store } from "./store.ts";
@@ -170,6 +172,22 @@ export class Core extends CoreControl {
   /** The sessions that need something from the user. */
   pending(caller: Caller): Promise<Answer> {
     return this.#with(caller, (opened) => listSessions(this.partsFrom(opened), caller, "pending"));
+  }
+
+  history(caller: Caller, fields: (name: string) => JsonValue | undefined): Promise<Answer> {
+    return this.#with(caller, async (opened) => {
+      const question = historyQuestion(fields);
+      if ("status" in question) return question;
+      return onceSaved(opened.store, historyAnswer(opened.store, this.tools.logs, question));
+    });
+  }
+
+  stats(caller: Caller, fields: (name: string) => JsonValue | undefined): Promise<Answer> {
+    return this.#with(caller, async (opened) => {
+      const question = statsQuestion(fields);
+      if ("status" in question) return question;
+      return onceSaved(opened.store, statsAnswer(opened.store, this.tools.logs, question));
+    });
   }
 
   show(caller: Caller, question: ShowQuestion): Promise<Answer> {

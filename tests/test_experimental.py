@@ -36,7 +36,9 @@ class FolderTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-test-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        shutil.copy(os.path.join(ROOT, "paihuo.py"), self.dir)
+        from tests.harness import copy_paihuo_sources
+
+        copy_paihuo_sources(self.dir)
 
     def test_every_plugin_has_a_good_manifest_and_a_readme(self):
         listed = [row for row in os.listdir(FOLDER) if row != "README.md"]

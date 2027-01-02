@@ -250,7 +250,9 @@ const WITH_PS = "import os\nimport paihuo\npaihuo.PS = os.environ['TEST_PS']\npa
 
 /** paihuo.py, which says its words into files. */
 function runOld(t: TestContext, { folder, args, env, script }: Required<Pick<Start, "folder" | "args" | "env">> & { readonly script: string }): Program {
-  copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
+  for (const name of ["paihuo.py", "history_stats.py"] as const) {
+    copyFileSync(join(ROOT, name), join(folder, name));
+  }
   if (script !== "paihuo.py") writeFileSync(join(folder, script), WITH_PS);
   const place = newFolder(t);
   const [out, err] = [join(place, "out"), join(place, "err")];

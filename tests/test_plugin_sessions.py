@@ -605,7 +605,9 @@ class RestartTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-test-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        shutil.copy(os.path.join(ROOT, "paihuo.py"), self.dir)
+        from tests.harness import copy_paihuo_sources
+
+        copy_paihuo_sources(self.dir)
         self.port = free_port()
 
     def boot(self):

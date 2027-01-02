@@ -47,6 +47,10 @@ bash install.sh --json --port 8978 --no-service --no-path-edit
 # 全面环境与服务健康体检（含全机目标扫描结果 scanned_targets 与 scan_summary）
 <bin_path> doctor --json
 
+# 只读派活流水与压缩率（本机 registry 与 logs 大小；不含提示词与全文）
+<bin_path> history --json
+<bin_path> stats --json
+
 # 生成常见宿主（claude-code / cursor / generic / all）的 MCP 配置片段
 # 一定要加 --json：不加会直接显示密钥，加了是 <PAIHUO_API_KEY> 占位符。用户同意、由本机脚本直接写进配置文件时，才加 --include-token
 <bin_path> mcp-config --client claude-code --json

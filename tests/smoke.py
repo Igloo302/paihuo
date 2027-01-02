@@ -183,7 +183,9 @@ def write_config(folder, name, *rows):
 
 def copy_paihuo(folder):
     os.mkdir(folder)
-    shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+    from tests.harness import copy_paihuo_sources
+
+    copy_paihuo_sources(folder)
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(folder, "examples"))
     write_config(folder, "acp-targets.json", MOCK)
 

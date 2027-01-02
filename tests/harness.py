@@ -37,6 +37,13 @@ if sys.pycache_prefix:
 # The stub servers look up their host name, which takes half a minute on some Macs.
 socket.getfqdn = lambda name="": name
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PAIHUO_SOURCE_FILES = ("paihuo.py", "history_stats.py")
+
+
+def copy_paihuo_sources(folder):
+    """paihuo.py and the stdlib modules it imports from the same directory."""
+    for name in PAIHUO_SOURCE_FILES:
+        shutil.copy(os.path.join(ROOT, name), os.path.join(folder, name))
 STUB = os.path.join(ROOT, "tests", "stub_agent.py")
 STUB_CLI = os.path.join(ROOT, "tests", "stub_cli.py")
 STUB_PLUGIN = os.path.join(ROOT, "tests", "stub_plugin.py")
@@ -88,7 +95,7 @@ MODES = (
 
 
 def write_state_dir(path):
-    shutil.copy(os.path.join(ROOT, "paihuo.py"), path)
+    copy_paihuo_sources(path)
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(path, "examples"))
     targets = [
         {

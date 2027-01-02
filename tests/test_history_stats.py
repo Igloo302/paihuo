@@ -1,0 +1,151 @@
+"""History and stats from registry rows and log sizes (no real agents)."""
+
+import json
+import os
+import unittest
+
+from tests.harness import ServerCase, http_json, load_module
+
+import history_stats
+
+
+_PARSED_MOD = None
+
+
+def _at_sec(value):
+    global _PARSED_MOD
+    if _PARSED_MOD is None:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        _PARSED_MOD = load_module(root)
+    return _PARSED_MOD.created_sec(value)
+
+
+class HistoryStatsLogicTest(unittest.TestCase):
+    def test_status_and_compression(self):
+        sessions = {
+            "cli-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee": {
+                "target": "cli:mock",
+                "kind": "cli",
+                "at": "2026-01-01T12:00:00Z",
+                "activity": "done",
+                "result": "RESULT: ok",
+                "duration_sec": 10.0,
+                "process_exit_code": 0,
+                "settled": True,
+            },
+            "cli-bbbbbbbb-cccc-dddd-eeee-ffffffffffff": {
+                "target": "cli:mock",
+                "kind": "cli",
+                "at": "2026-01-01T11:00:00Z",
+                "activity": "failed",
+                "result": "FAIL nope",
+                "duration_sec": 5.0,
+                "process_exit_code": 1,
+                "settled": True,
+            },
+        }
+
+        def raw(_sid):
+            return 1000
+
+        def conc(_sid, entry):
+            text = str(entry.get("result") or "")
+            if text.startswith("RESULT:"):
+                text = text.split(":", 1)[1].strip()
+            return len(text)
+
+        rows = history_stats.collect_rows(
+            sessions,
+            parse_created=_at_sec,
+            raw_chars_for=raw,
+            conclusion_chars_for=conc,
+        )
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["sid"], "cli-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        self.assertEqual(rows[0]["status"], "ok")
+        body = history_stats.stats_payload(
+            sessions,
+            parse_created=_at_sec,
+            raw_chars_for=raw,
+            conclusion_chars_for=conc,
+        )
+        self.assertEqual(body["count"], 2)
+        self.assertEqual(body["ok"], 1)
+        self.assertEqual(body["failed"], 1)
+        self.assertEqual(body["success_rate"], 0.5)
+        self.assertGreater(body["compression_ratio"], 1)
+
+
+class HistoryStatsHttpTest(ServerCase):
+    def write_registry(self, sessions):
+        path = os.path.join(self.dir, "registry.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"runs": {}, "sessions": sessions}, fh)
+        os.chmod(path, 0o600)
+
+    def write_log(self, sid, text):
+        logs = os.path.join(self.dir, "logs")
+        os.makedirs(logs, exist_ok=True)
+        path = os.path.join(logs, sid + ".md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(path, 0o600)
+
+    def test_history_and_stats_routes(self):
+        sid = "cli-11111111-2222-3333-4444-555555555555"
+        self.write_registry(
+            {
+                sid: {
+                    "target": "acp:mock",
+                    "kind": "acp",
+                    "at": "2026-01-02T08:00:00Z",
+                    "activity": "done",
+                    "result": "done well",
+                    "duration_sec": 3.5,
+                    "process_exit_code": 0,
+                    "settled": True,
+                    "run": "run-abc123456789",
+                }
+            }
+        )
+        self.write_log(sid, "noise\nRESULT: done well\n")
+        status, body = http_json(
+            self.port,
+            "GET",
+            "/history",
+            key=self.mod.API_KEY,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(body["total"], 1)
+        row = body["history"][0]
+        self.assertEqual(row["target"], "acp:mock")
+        self.assertEqual(row["status"], "ok")
+        self.assertEqual(row["exit_code"], 0)
+        self.assertGreater(row["raw_output_chars"], 0)
+        self.assertEqual(row["conclusion_chars"], len("done well"))
+        self.assertEqual(row["run"], "run-abc123456789")
+
+        status, stats = http_json(
+            self.port,
+            "GET",
+            "/stats?target=acp:mock",
+            key=self.mod.API_KEY,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(stats["count"], 1)
+        self.assertEqual(stats["targets"]["acp:mock"]["ok"], 1)
+        self.assertIsNotNone(stats["compression_ratio"])
+
+    def test_bad_history_limit(self):
+        status, body = http_json(
+            self.port,
+            "GET",
+            "/history?limit=0",
+            key=self.mod.API_KEY,
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("limit", body["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

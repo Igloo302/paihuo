@@ -298,7 +298,9 @@ except mod.RemoteError as exc:
 
   test("in the same cases and with the same words as paihuo.py", async (t) => {
     const place = folder(t);
-    fs.copyFileSync(join(ROOT, "paihuo.py"), join(place, "paihuo.py"));
+    for (const name of ["paihuo.py", "history_stats.py"] as const) {
+      fs.copyFileSync(join(ROOT, name), join(place, name));
+    }
     const cases: (readonly [string, number])[] = [["refused", await freePort()]];
     for (const [name, script] of [
       ["silent", () => undefined],

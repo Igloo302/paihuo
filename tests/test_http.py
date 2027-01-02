@@ -54,6 +54,8 @@ class HttpTest(ServerCase):
         for path in (
             "/earlier?limit=%C2%B2",
             "/earlier?limit=0",
+            "/history?limit=0",
+            "/history?since=not-a-date",
             "/find?q=x&timeout=%C2%B2",
             "/wait?sid=acp-x&timeout=%C2%B2",
             "/show?sid=acp-x&limit=-1",

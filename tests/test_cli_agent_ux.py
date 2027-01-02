@@ -87,7 +87,9 @@ class CliAgentUxBase(unittest.TestCase):
         os.makedirs(self.home)
         os.makedirs(self.install_dir)
         os.makedirs(self.bin_dir)
-        shutil.copy(os.path.join(ROOT, "paihuo.py"), self.install_dir)
+        from tests.harness import copy_paihuo_sources
+
+        copy_paihuo_sources(self.install_dir)
         shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.install_dir)
         shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(self.install_dir, "examples"))
         self.key_secret = "tok-" + secrets.token_hex(10)

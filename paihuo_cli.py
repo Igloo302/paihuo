@@ -68,8 +68,13 @@ EXIT_CANCELLED = 130
 USAGE_ERROR_CODES = frozenset(("invalid_args", "invalid_port", "invalid_label"))
 # They work with the running service, and are in paihuo_tasks.py.
 TASK_COMMANDS = ("targets", "run", "wait", "show", "send", "sessions", "cancel")
+OBS_COMMANDS = ("history", "stats")
 # The commands that read their own arguments, and the module of each.
-PARTS = {**dict.fromkeys(TASK_COMMANDS, "paihuo_tasks"), "server": "paihuo_switch"}
+PARTS = {
+    **dict.fromkeys(TASK_COMMANDS, "paihuo_tasks"),
+    **dict.fromkeys(OBS_COMMANDS, "paihuo_history"),
+    "server": "paihuo_switch",
+}
 
 # The entries for the CLIs and ACP targets that init/scan look for.
 CLI_EXAMPLE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli-targets.example.json")
