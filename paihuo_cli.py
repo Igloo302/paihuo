@@ -860,6 +860,8 @@ def scan_all_targets(
                     mapped_status = "not_running"
                 elif live_state == "not_installed" or live_state.startswith("not_installed:"):
                     mapped_status = "not_installed"
+                elif live_state == "needs_config" or live_state.startswith("needs_config:"):
+                    mapped_status = "needs_config"
                 elif live_state == "disabled" or live_state.startswith("disabled:"):
                     mapped_status = "disabled"
                 add_target(

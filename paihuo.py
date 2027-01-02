@@ -8719,6 +8719,7 @@ def load_sub_plugin(name, entry):
     state_dir = os.path.join(BASE_DIR, "adapter-state", name)
     cache_key = _sub_discover_cache_key(path, declared_env)
     disc = _cached_sub_discover(cache_key)
+    from_cache = disc is not None
     if disc is None:
         # Refresh TOKEN_ENV_NAMES before invoking discover.
         child_env()
@@ -8747,10 +8748,6 @@ def load_sub_plugin(name, entry):
     if schema_errs:
         return {"name": name, "problem": "; ".join(schema_errs)}
 
-    if cache_key is not None:
-        with SUB_DISCOVER_CACHE_LOCK:
-            SUB_DISCOVER_CACHE[cache_key] = (time.monotonic(), disc)
-
     tier = disc.data.get("tier") or ADAPTER_TIER_STANDARD
     if tier == ADAPTER_TIER_EXPERIMENTAL and not experimental_enabled(name):
         return {"name": name, "problem": EXPERIMENTAL_OFF}
@@ -8764,6 +8761,14 @@ def load_sub_plugin(name, entry):
         ]
         detail = status + (": " + "; ".join(hints) if hints else "")
         return {"name": name, "problem": detail}
+
+    if not from_cache and cache_key is not None:
+        now = time.monotonic()
+        with SUB_DISCOVER_CACHE_LOCK:
+            expired = [k for k, v in SUB_DISCOVER_CACHE.items() if (now - v[0]) >= SUB_DISCOVER_TTL_SEC]
+            for k in expired:
+                SUB_DISCOVER_CACHE.pop(k, None)
+            SUB_DISCOVER_CACHE[cache_key] = (now, disc)
 
     raw_targets = disc.data.get("targets")
     targets = raw_targets if are_plugin_targets(raw_targets) else ["default"]
@@ -9033,7 +9038,7 @@ class SubAdapterJob(object):
                 extra_secret_names=TOKEN_ENV_NAMES.copy(),
                 cwd=self.cwd,
                 on_spawn=self._set_proc,
-                on_before_reap=self._clear_proc,
+                on_after_reap=self._clear_proc,
             )
             self._clear_proc()
 
@@ -9092,7 +9097,7 @@ class SubAdapterJob(object):
                     extra_secret_names=TOKEN_ENV_NAMES.copy(),
                     cwd=self.cwd,
                     on_spawn=self._set_proc,
-                    on_before_reap=self._clear_proc,
+                    on_after_reap=self._clear_proc,
                 )
                 self._clear_proc()
                 if self._is_stopped():
@@ -9136,7 +9141,7 @@ class SubAdapterJob(object):
                 extra_secret_names=TOKEN_ENV_NAMES.copy(),
                 cwd=self.cwd,
                 on_spawn=self._set_proc,
-                on_before_reap=self._clear_proc,
+                on_after_reap=self._clear_proc,
             )
             self._clear_proc()
             if self._is_stopped():

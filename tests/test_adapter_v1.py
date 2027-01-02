@@ -1092,6 +1092,7 @@ class AllowlistAndServerDispatchTest(PluginCase):
         self.assertEqual(job3.state()["result"], self.mod.FAIL_STOPPED)
 
         # 4) /stop must wait for cancel to finish before returning.
+        waitc_started = os.path.join(self.dir, "waitc.started")
         slow_cancel_poll = _write_script(
             self.dir,
             "paihuo-adapter-waitc",
@@ -1103,6 +1104,8 @@ class AllowlistAndServerDispatchTest(PluginCase):
             if op == "discover":
                 print(json.dumps({{"ok": True, "name": "waitc", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{"async": True, "cancel": True}}, "targets": ["go"], "hint": "", "auth_hint": ""}}))
             elif op == "start":
+                with open({waitc_started!r}, "w", encoding="utf-8") as fh:
+                    fh.write(str(req.get("job_id")) + "\\n")
                 print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "running"}}))
             elif op == "poll":
                 print(json.dumps({{"ok": True, "job_id": req.get("job_id"), "status": "running"}}))
@@ -1121,7 +1124,10 @@ class AllowlistAndServerDispatchTest(PluginCase):
         st4, p4 = self.call("POST", "/start", {"target": "waitc:go", "text": "hi"})
         self.assertEqual(st4, 200, p4)
         sid4 = p4["sid"]
-        time.sleep(0.15)
+        deadline = time.monotonic() + 5.0
+        while not os.path.exists(waitc_started) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(os.path.exists(waitc_started), "waitc start never wrote marker")
         stop_st, _ = self.call("POST", "/stop", {"sid": sid4})
         self.assertEqual(stop_st, 200)
         # Cancel marker MUST already exist right when /stop returned!
@@ -1204,6 +1210,7 @@ class AllowlistAndServerDispatchTest(PluginCase):
                     {"name": "needauth", "protocol": "subprocess-v1", "path": good_bin, "permission": "readonly"},
                     {"name": "notrun", "protocol": "subprocess-v1", "path": good_bin, "permission": "readonly"},
                     {"name": "notinst", "protocol": "subprocess-v1", "path": good_bin, "permission": "readonly"},
+                    {"name": "needcfg", "protocol": "subprocess-v1", "path": good_bin, "permission": "readonly"},
                 ],
                 fh,
             )
@@ -1214,6 +1221,7 @@ class AllowlistAndServerDispatchTest(PluginCase):
                     "needauth": "needs_auth: run login",
                     "notrun": "not_running: start daemon",
                     "notinst": "not_installed: install binary",
+                    "needcfg": "needs_config: missing token",
                 }
             },
         }
@@ -1225,6 +1233,95 @@ class AllowlistAndServerDispatchTest(PluginCase):
         self.assertEqual(by_id["plugin:needauth"]["status"], "needs_login")
         self.assertEqual(by_id["plugin:notrun"]["status"], "not_running")
         self.assertEqual(by_id["plugin:notinst"]["status"], "not_installed")
+        self.assertEqual(by_id["plugin:needcfg"]["status"], "needs_config")
+
+    def test_discover_cache_non_sliding_ttl_and_skips_non_ready(self):
+        counter_path = os.path.join(self.dir, "flaky-disc-count.txt")
+        flaky = _write_script(
+            self.dir,
+            "paihuo-adapter-flakydisc",
+            f"""
+            import json, os, sys
+            sys.stdin.read()
+            n = 0
+            if os.path.exists({counter_path!r}):
+                with open({counter_path!r}, "r", encoding="utf-8") as fh:
+                    n = int(fh.read().strip() or "0")
+            n += 1
+            with open({counter_path!r}, "w", encoding="utf-8") as fh:
+                fh.write(str(n))
+            if n == 1:
+                sys.exit(2)
+            elif n == 2:
+                print(json.dumps({{"ok": True, "name": "flakydisc", "version": "1.0", "tier": "standard", "status": "not_running", "capabilities": {{}}, "targets": ["go"], "hint": "start it", "auth_hint": ""}}))
+            else:
+                print(json.dumps({{"ok": True, "name": "flakydisc", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{}}, "targets": ["go"], "hint": "", "auth_hint": ""}}))
+            """,
+        )
+        entry = {"name": "flakydisc", "protocol": "subprocess-v1", "path": flaky, "permission": "readonly"}
+        # 1) Crash is not cached; 2) non-ready (not_running) is not cached; 3) ready IS cached.
+        r1 = self.mod.load_sub_plugin("flakydisc", entry)
+        self.assertIn("discover failed", r1.get("problem", ""))
+        r2 = self.mod.load_sub_plugin("flakydisc", entry)
+        self.assertIn("not_running", r2.get("problem", ""))
+        with mock.patch.object(self.mod, "SUB_DISCOVER_TTL_SEC", 0.25):
+            r3 = self.mod.load_sub_plugin("flakydisc", entry)
+            self.assertNotIn("problem", r3)
+            # Hit before expiry must reuse cache (still 3 calls) and MUST NOT extend TTL.
+            time.sleep(0.15)
+            r4 = self.mod.load_sub_plugin("flakydisc", entry)
+            self.assertNotIn("problem", r4)
+            with open(counter_path, "r", encoding="utf-8") as fh:
+                self.assertEqual(int(fh.read().strip()), 3)
+            # Waiting another 0.15s passes the original 0.25s TTL even though r4 hit at 0.15s.
+            time.sleep(0.15)
+            r5 = self.mod.load_sub_plugin("flakydisc", entry)
+            self.assertNotIn("problem", r5)
+            with open(counter_path, "r", encoding="utf-8") as fh:
+                self.assertEqual(int(fh.read().strip()), 4)
+
+    def test_stop_terminates_start_that_closes_stdio_early_and_sleeps(self):
+        marker = os.path.join(self.dir, "early-eof-started.txt")
+        early_eof = _write_script(
+            self.dir,
+            "paihuo-adapter-earlyeof",
+            f"""
+            import json, os, sys, time
+            op = sys.argv[1]
+            raw = sys.stdin.read()
+            req = json.loads(raw) if raw.strip() else {{}}
+            if op == "discover":
+                print(json.dumps({{"ok": True, "name": "earlyeof", "version": "1.0", "tier": "standard", "status": "ready", "capabilities": {{"async": False, "cancel": False}}, "targets": ["go"], "hint": "", "auth_hint": ""}}))
+            elif op == "start":
+                with open({marker!r}, "w", encoding="utf-8") as fh:
+                    fh.write("started\\n")
+                os.close(1)
+                os.close(2)
+                time.sleep(10.0)
+            """,
+        )
+        with open(self.mod.PLUGINS_PATH, "w", encoding="utf-8") as fh:
+            json.dump(
+                [{"name": "earlyeof", "protocol": "subprocess-v1", "path": early_eof, "permission": "readonly", "timeout": 30}],
+                fh,
+            )
+        st, p = self.call("POST", "/start", {"target": "earlyeof:go", "text": "hi"})
+        self.assertEqual(st, 200, p)
+        sid = p["sid"]
+        deadline = time.monotonic() + 5.0
+        while not os.path.exists(marker) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(os.path.exists(marker), "earlyeof start never ran")
+        t0 = time.monotonic()
+        stop_st, _ = self.call("POST", "/stop", {"sid": sid})
+        elapsed = time.monotonic() - t0
+        self.assertEqual(stop_st, 200)
+        self.assertLess(elapsed, 4.0, "stop should kill early-EOF sleeping start promptly")
+        st_w, w = self.call("GET", "/wait?sid=%s&timeout=5" % sid)
+        self.assertEqual(st_w, 200, w)
+        self.assertEqual(w["activity"], "done")
+        self.assertFalse(w["timed_out"])
+        self.assertEqual(self.mod.registry_session(sid)["result"], self.mod.FAIL_STOPPED)
 
 
 if __name__ == "__main__":

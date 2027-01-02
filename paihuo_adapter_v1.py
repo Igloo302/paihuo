@@ -308,7 +308,7 @@ def _communicate_bounded(
     *,
     stdout_max_bytes: int = STDOUT_MAX_BYTES,
     stderr_tail_bytes: int = STDERR_TAIL_MAX_BYTES,
-    on_before_reap: Optional[Callable[[], None]] = None,
+    on_after_reap: Optional[Callable[[], None]] = None,
 ) -> Tuple[bytes, bytes, bool, bool]:
     """Bounded concurrent stdin/stdout/stderr I/O with hard stdout cap and rolling stderr tail.
 
@@ -329,12 +329,12 @@ def _communicate_bounded(
     sel = selectors.DefaultSelector()
     reaped_notified = False
 
-    def _notify_before_reap() -> None:
+    def _notify_after_reap() -> None:
         nonlocal reaped_notified
-        if not reaped_notified and on_before_reap is not None:
+        if not reaped_notified and on_after_reap is not None:
             reaped_notified = True
             try:
-                on_before_reap()
+                on_after_reap()
             except Exception:
                 pass
 
@@ -436,13 +436,13 @@ def _communicate_bounded(
                 timed_out = True
                 terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
 
-        _notify_before_reap()
+        _notify_after_reap()
 
         final_stderr = bytes(stderr_tail[-stderr_tail_bytes:]) if len(stderr_tail) > stderr_tail_bytes else bytes(stderr_tail)
         return b"".join(stdout_chunks), final_stderr, timed_out, stdout_overflow
     except BaseException:
         terminate_process_group(proc, grace_ms=KILL_GRACE_MS)
-        _notify_before_reap()
+        _notify_after_reap()
         raise
     finally:
         try:
@@ -537,7 +537,7 @@ def run_adapter_op(
     extra_secret_names: Optional[Iterable[str]] = None,
     cwd: Optional[str] = None,
     on_spawn: Optional[Callable[[subprocess.Popen], None]] = None,
-    on_before_reap: Optional[Callable[[], None]] = None,
+    on_after_reap: Optional[Callable[[], None]] = None,
 ) -> AdapterCallResult:
     """Invoke `<adapter_path> <op>` under Protocol v1 contract."""
     if op not in VALID_OPS:
@@ -609,7 +609,7 @@ def run_adapter_op(
         eff_timeout_ms / 1000.0,
         stdout_max_bytes=STDOUT_MAX_BYTES,
         stderr_tail_bytes=STDERR_TAIL_MAX_BYTES,
-        on_before_reap=on_before_reap,
+        on_after_reap=on_after_reap,
     )
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -969,7 +969,7 @@ def _find_worker_identities(
     if state_dir and len(state_dir) >= 12:
         try:
             done = subprocess.run(
-                ["/bin/ps", "-eo", "pid=,command="],
+                [shutil.which("ps") or "/bin/ps", "-ww", "-eo", "pid=,command="],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
