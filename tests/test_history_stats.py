@@ -121,6 +121,25 @@ class HistoryStatsLogicTest(unittest.TestCase):
         )
         self.assertFalse(history_stats.is_dispatch_entry(sessions["cli-ffffffff-1111-2222-3333-444444444444"]))
 
+    def test_queued_activity_is_running_status(self):
+        self.assertEqual(history_stats.status_of("queued", ""), "running")
+        self.assertEqual(history_stats.status_of("processing", ""), "running")
+        self.assertEqual(history_stats.status_of("done", "RESULT: ok"), "ok")
+
+    def test_missing_kind_prefix_dispatch(self):
+        self.assertTrue(history_stats.is_dispatch_entry({"target": "cli:no-kind-field"}))
+        self.assertTrue(history_stats.is_dispatch_entry({"target": "grokbot:desktop"}))
+        self.assertFalse(history_stats.is_dispatch_entry({"target": "grokbot:desktop", "node": "x"}))
+
+    def test_parse_target_filter(self):
+        self.assertEqual(history_stats.parse_target_filter("cli:x", given=False), (None, None))
+        self.assertEqual(
+            history_stats.parse_target_filter("  cli:x  ", given=True),
+            ("cli:x", None),
+        )
+        err = history_stats.parse_target_filter("   ", given=True)[1]
+        self.assertIn("non-empty", err)
+
 
 class HistoryStatsHttpTest(ServerCase):
     def write_registry(self, sessions):
@@ -192,6 +211,12 @@ class HistoryStatsHttpTest(ServerCase):
         )
         self.assertEqual(status, 400)
         self.assertIn("limit", body["error"])
+
+    def test_empty_target_query_is_400(self):
+        for path in ("/history?target=", "/stats?target=%20"):
+            status, body = http_json(self.port, "GET", path, key=self.mod.API_KEY)
+            self.assertEqual(status, 400, path)
+            self.assertIn("target", body["error"])
 
 
 if __name__ == "__main__":

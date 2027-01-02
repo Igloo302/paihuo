@@ -1,8 +1,27 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 
-import { historyQuestion } from "../src/core/history-stats.ts";
-import { statusOf } from "../src/core/summary.ts";
+import { withFields, type Fields } from "../src/core/frozen.ts";
+import {
+  historyQuestion,
+  historyStatusOf,
+  isDispatchEntry,
+  statsQuestion,
+} from "../src/core/history-stats.ts";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
+
+function pyHistory(module: string): unknown {
+  const code =
+    "import json, history_stats; " +
+    `print(json.dumps(${module}))`;
+  const done = spawnSync("python3", ["-c", code], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  return JSON.parse(done.stdout.trim());
+}
 
 describe("history and stats questions", () => {
   test("history limits are capped and validated", () => {
@@ -12,8 +31,38 @@ describe("history and stats questions", () => {
     assert.equal(bad && "status" in bad ? bad.status : 0, 400);
   });
 
-  test("status matches wait rows", () => {
-    assert.equal(statusOf("done", "fine", ""), "ok");
-    assert.equal(statusOf("failed", "x", ""), "failed");
+  test("empty or whitespace target query is 400", () => {
+    const present = (name: string) => name === "target";
+    for (const value of ["", "   "]) {
+      const history = historyQuestion((name) => (name === "target" ? value : ""), present);
+      assert.equal(history && "status" in history ? history.status : 0, 400);
+      const stats = statsQuestion((name) => (name === "target" ? value : ""), present);
+      assert.equal(stats && "status" in stats ? stats.status : 0, 400);
+    }
+    const ok = historyQuestion((name) => (name === "target" ? "cli:mock" : ""), present);
+    assert.equal(ok && "target" in ok ? ok.target : "", "cli:mock");
+  });
+
+  test("queued activity maps to running status", () => {
+    assert.equal(historyStatusOf("queued", ""), "running");
+    assert.equal(historyStatusOf("processing", ""), "running");
+    assert.equal(historyStatusOf("done", "RESULT: ok"), "ok");
+    const pyStatus = pyHistory('history_stats.status_of("queued", "")') as string;
+    assert.equal(historyStatusOf("queued", ""), pyStatus);
+  });
+
+  test("local row selection matches Python", () => {
+    const cases: Fields[] = [
+      { target: "echo:one", kind: "acp", plugin: "echo" },
+      { target: "cli:mock" },
+      { target: "grokbot:desktop" },
+      { target: "cli:mock", node: "tokyo" },
+      { target: "island:foo", kind: "island" },
+    ];
+    for (const entry of cases) {
+      const py = pyHistory(`history_stats.is_dispatch_entry(${JSON.stringify(entry)})`) as boolean;
+      const ts = isDispatchEntry(withFields(undefined, entry));
+      assert.equal(ts, py, JSON.stringify(entry));
+    }
   });
 });

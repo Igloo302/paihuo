@@ -57,6 +57,14 @@ def _percentile(values: Sequence[float], part: float) -> Optional[float]:
     return ordered[low] + (ordered[high] - ordered[low]) * weight
 
 
+def parse_target_filter(value: Any, *, given: bool) -> Tuple[Optional[str], Optional[str]]:
+    if not given:
+        return None, None
+    if not isinstance(value, str) or not value.strip():
+        return None, "target must be a non-empty string"
+    return value.strip(), None
+
+
 def parse_range_stamp(value: Any, parse_created: Callable[[Any], Optional[float]]) -> Tuple[Optional[float], Optional[str]]:
     if value is None or value == "":
         return None, None

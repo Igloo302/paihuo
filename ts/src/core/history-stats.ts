@@ -9,21 +9,23 @@ import { refusal } from "./answer.ts";
 import { conclusionOf } from "./conclusion.ts";
 import type { Entry } from "./frozen.ts";
 import type { Logs } from "./logs.ts";
-import { isKind } from "./session.ts";
-import { statusOf } from "./summary.ts";
 import type { Store } from "./store.ts";
 
 export const HISTORY_DEFAULT = 20;
 export const HISTORY_MAX = 100;
 
+const FAIL_RESULT = /^FAIL(?:$|[ :])/;
+const LOCAL_PREFIXES = ["acp:", "cli:", "a2a:", "grokbot:", "gemini:", "doubao:"] as const;
 const LOCAL_KINDS = ["cli", "acp", "a2a", "grokbot", "gemini", "doubao"] as const;
 
 type RangeQuestion = { readonly since?: string; readonly until?: string; readonly target?: string };
 export type HistoryQuestion = RangeQuestion & { readonly limit: number };
 
+type HistoryRowStatus = "ok" | "failed" | "running";
+
 type HistoryRow = Writable & {
   readonly target: JsonValue;
-  readonly status: string;
+  readonly status: HistoryRowStatus;
   readonly activity: JsonValue;
   readonly duration_sec: JsonValue;
   readonly exit_code: JsonValue;
@@ -34,12 +36,31 @@ type HistoryRow = Writable & {
   readonly at?: JsonValue;
 };
 
-function isDispatch(entry: Entry | undefined): boolean {
+/** Same rule as history_stats.status_of in Python (not wait-table statusOf). */
+export function historyStatusOf(activity: JsonValue, result: JsonValue): HistoryRowStatus {
+  if (activity === "failed") return "failed";
+  if (
+    activity === null ||
+    activity === undefined ||
+    activity === "" ||
+    activity === "processing" ||
+    activity === "queued"
+  ) {
+    return "running";
+  }
+  if (activity !== "done" && activity !== "waiting_for_input") return "running";
+  return FAIL_RESULT.test(textOf(result)) ? "failed" : "ok";
+}
+
+/** Local dispatch row (parity with history_stats.is_dispatch_entry). */
+export function isDispatchEntry(entry: Entry | undefined): boolean {
   if (entry === undefined) return false;
   if (strip(textOf(entry.get("node"))) !== "") return false;
-  const target = textOf(entry.get("target"));
-  if (target === "") return false;
-  return LOCAL_KINDS.some((kind) => isKind(entry, kind));
+  const target = entry.get("target");
+  if (typeof target !== "string" || strip(target) === "") return false;
+  const kind = entry.get("kind");
+  if (typeof kind === "string" && (LOCAL_KINDS as readonly string[]).includes(kind)) return true;
+  return LOCAL_PREFIXES.some((prefix) => target.startsWith(prefix));
 }
 
 function percentile(values: readonly number[], part: number): number | null {
@@ -71,10 +92,12 @@ function parseLimit(raw: JsonValue | undefined): number | Answer {
   return Math.min(num, HISTORY_MAX);
 }
 
-function rangeQuestion(fields: (name: string) => JsonValue | undefined): RangeQuestion | Answer {
+function rangeQuestion(
+  fields: (name: string) => JsonValue | undefined,
+  paramPresent: (name: string) => boolean,
+): RangeQuestion | Answer {
   const since = strip(textOf(fields("since")));
   const until = strip(textOf(fields("until")));
-  const target = strip(textOf(fields("target")));
   const sinceParsed = parseStamp(since, "since");
   if (sinceParsed.error !== null) return refusal(400, sinceParsed.error);
   const untilParsed = parseStamp(until, "until");
@@ -82,26 +105,35 @@ function rangeQuestion(fields: (name: string) => JsonValue | undefined): RangeQu
   if (sinceParsed.sec !== null && untilParsed.sec !== null && sinceParsed.sec > untilParsed.sec) {
     return refusal(400, "since must not be after until");
   }
-  if (fields("target") !== undefined && fields("target") !== "" && target === "") {
-    return refusal(400, "target must be a non-empty string");
+  let target: string | undefined;
+  if (paramPresent("target")) {
+    const filtered = strip(textOf(fields("target")));
+    if (filtered === "") return refusal(400, "target must be a non-empty string");
+    target = filtered;
   }
   return {
     ...(since !== "" ? { since } : {}),
     ...(until !== "" ? { until } : {}),
-    ...(target !== "" ? { target } : {}),
+    ...(target === undefined ? {} : { target }),
   };
 }
 
-export function historyQuestion(fields: (name: string) => JsonValue | undefined): HistoryQuestion | Answer {
+export function historyQuestion(
+  fields: (name: string) => JsonValue | undefined,
+  paramPresent: (name: string) => boolean = () => false,
+): HistoryQuestion | Answer {
   const limit = parseLimit(fields("limit"));
   if (typeof limit !== "number") return limit;
-  const range = rangeQuestion(fields);
+  const range = rangeQuestion(fields, paramPresent);
   if ("status" in range) return range;
   return { limit, ...range };
 }
 
-export function statsQuestion(fields: (name: string) => JsonValue | undefined): RangeQuestion | Answer {
-  return rangeQuestion(fields);
+export function statsQuestion(
+  fields: (name: string) => JsonValue | undefined,
+  paramPresent: (name: string) => boolean = () => false,
+): RangeQuestion | Answer {
+  return rangeQuestion(fields, paramPresent);
 }
 
 async function conclusionChars(sid: string, entry: Entry, logs: Logs): Promise<number> {
@@ -116,7 +148,7 @@ async function collectRows(store: Store, logs: Logs, question: RangeQuestion): P
   const rows: { readonly at: number; readonly sid: string; readonly row: HistoryRow }[] = [];
   for (const sid of store.sids()) {
     const entry = store.get(sid);
-    if (entry === undefined || !isDispatch(entry)) continue;
+    if (entry === undefined || !isDispatchEntry(entry)) continue;
     const target = textOf(entry?.get("target"));
     if (question.target !== undefined && target !== question.target) continue;
     const atSec = createdSeconds(entry?.get("at"));
@@ -128,7 +160,7 @@ async function collectRows(store: Store, logs: Logs, question: RangeQuestion): P
     const at = entry?.get("at");
     const row: HistoryRow = {
       target: entry?.get("target") ?? null,
-      status: statusOf(activity, textOf(result), ""),
+      status: historyStatusOf(activity, result ?? ""),
       activity,
       duration_sec: entry?.get("duration_sec") ?? null,
       exit_code: entry?.get("process_exit_code") ?? null,

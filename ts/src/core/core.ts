@@ -151,12 +151,20 @@ export class Core extends CoreControl {
     return this.#with(caller, (opened) => listSessions(this.partsFrom(opened), caller, "pending"));
   }
 
-  history(caller: Caller, fields: (name: string) => JsonValue | undefined): Promise<Answer> {
-    return this.#with(caller, (opened) => observabilityHistory(opened, this.tools.logs, fields));
+  history(
+    caller: Caller,
+    fields: (name: string) => JsonValue | undefined,
+    paramPresent: (name: string) => boolean = () => false,
+  ): Promise<Answer> {
+    return this.#with(caller, (opened) => observabilityHistory(opened, this.tools.logs, fields, paramPresent));
   }
 
-  stats(caller: Caller, fields: (name: string) => JsonValue | undefined): Promise<Answer> {
-    return this.#with(caller, (opened) => observabilityStats(opened, this.tools.logs, fields));
+  stats(
+    caller: Caller,
+    fields: (name: string) => JsonValue | undefined,
+    paramPresent: (name: string) => boolean = () => false,
+  ): Promise<Answer> {
+    return this.#with(caller, (opened) => observabilityStats(opened, this.tools.logs, fields, paramPresent));
   }
 
   show(caller: Caller, question: ShowQuestion): Promise<Answer> {

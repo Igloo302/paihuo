@@ -5,7 +5,7 @@ import { lstat, mkdir, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describeError, unlessGone } from "../os/errors.ts";
-import { addLastLine, ensurePrivateFolder, openPrivate, readEnd, readStart } from "../os/files.ts";
+import { addLastLine, ensurePrivateFolder, LOG_MAX, openPrivate, readEnd, readStart } from "../os/files.ts";
 import { realPath } from "../os/paths.ts";
 import { removeFile, removeFolder } from "../os/remove.ts";
 import { countCharacters, logText, strip } from "../os/text.ts";
@@ -140,10 +140,10 @@ export class Logs {
     return (await stat(this.output(sid)).catch(() => null))?.size ?? 0;
   }
 
-  /** Unicode code points in the log file (for history/stats; same rule as Python len on decoded text). */
+  /** Unicode code points in the first LOG_MAX bytes of the log (parity with Python ACP_TURN_MAX). */
   async characterCount(sid: string): Promise<number> {
     try {
-      const piece = await readStart(this.output(sid), LOG_READ_MAX);
+      const piece = await readStart(this.output(sid), LOG_MAX);
       return countCharacters(logText(piece?.bytes ?? Buffer.alloc(0)));
     } catch {
       return 0;
