@@ -5,6 +5,19 @@ let chat // paihuo starts one process for every session.
 let turn // The AbortController of the last turn.
 let running // Resolves when that turn has been answered.
 let leaving = false
+let permission = 'readonly' // _meta.paihuo.permission; missing means readonly.
+
+const ALLOW =
+  'Sending to Muse needs work permission: write "permission": "work" for muse in plugins.json'
+
+function permissionIn(params) {
+  const told = params?._meta?.paihuo
+  permission = told?.permission === 'work' ? 'work' : 'readonly'
+}
+
+function maySend() {
+  return permission === 'work'
+}
 
 function send(message) {
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
@@ -44,17 +57,23 @@ const HANDLES = {
     const agentCapabilities = { sessionCapabilities: { resume: {} } }
     send({ id, result: { protocolVersion: 1, agentCapabilities } })
   },
-  async 'session/new'({ id }) {
+  async 'session/new'({ id, params }) {
+    permissionIn(params)
     await ready()
     chat = new Chat()
     send({ id, result: { sessionId: chat.id } })
   },
   async 'session/resume'({ id, params }) {
+    permissionIn(params)
     await ready()
     chat = new Chat(params.sessionId)
     send({ id, result: {} })
   },
   'session/prompt'({ id, params }) {
+    if (!maySend()) {
+      refuse(id, new Told(ALLOW))
+      return
+    }
     turn = new AbortController()
     running = answer(id, params.prompt, turn.signal)
   },
