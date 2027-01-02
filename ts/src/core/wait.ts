@@ -22,8 +22,8 @@ import type { NodeSessions, Place } from "./node-sessions.ts";
 import type { NodeWatch } from "./node-waits.ts";
 import { SECOND_HOP } from "./nodes.ts";
 import type { Route } from "./nodes.ts";
-import { NOT_FOUND, detailsOf, entryNow, isOnNode, sidOf, sidProblem, stateOf } from "./session.ts";
-import { MISSING, countsOf, isRowOver, isTurnOver, summaryOf } from "./summary.ts";
+import { NOT_FOUND, detailsOf, entryNow, isOnNode, isWaitOver, orElse, sidOf, sidProblem, stateOf } from "./session.ts";
+import { MISSING, countsOf, isRowOver, isTurnOver, summaryOf, turnsStillRunning } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
 import { changesOf, untilOver } from "./until-over.ts";
 import type { Asked, Listen, Look, UntilParts } from "./until-over.ts";
@@ -36,11 +36,11 @@ export const SIDS_MAX = 32;
 
 /** `timeout` is in seconds. No name has spaces around it. */
 export type WaitQuestion =
-  | { readonly sid: string; readonly timeout: number }
+  | { readonly sid: string; readonly timeout: number; readonly attention?: boolean }
   /** With `summary`, each row has the conclusion too. */
-  | { readonly sids: readonly string[]; readonly timeout: number; readonly summary: boolean }
+  | { readonly sids: readonly string[]; readonly timeout: number; readonly summary: boolean; readonly attention?: boolean }
   /** Null for what is usual: a summary for a batch, and none for other runs. */
-  | { readonly run: string; readonly timeout: number; readonly summary: boolean | null };
+  | { readonly run: string; readonly timeout: number; readonly summary: boolean | null; readonly attention?: boolean };
 
 export interface WaitParts extends UntilParts {
   readonly island: Island;
@@ -49,43 +49,54 @@ export interface WaitParts extends UntilParts {
 
 /** Throws the reason of `caller.gone` as soon as that is aborted. */
 export async function wait(parts: WaitParts, caller: Caller, question: WaitQuestion): Promise<Answer> {
-  if ("sid" in question) return waitForOne(parts, caller, question.sid, question.timeout);
+  const onAttention = question.attention === true;
+  if ("sid" in question) return waitForOne(parts, caller, question.sid, question.timeout, onAttention);
   const { timeout, summary } = question;
-  if ("sids" in question) return waitForSeveral(parts, caller, question.sids, timeout, summary === true);
+  if ("sids" in question) return waitForSeveral(parts, caller, question.sids, timeout, summary === true, onAttention);
   const { run } = question;
   const sids = parts.store.run(run);
   if (sids.length === 0) return refusal(404, "run not found");
-  if (summary !== true) return waitForRun(parts, caller, run, sids, timeout);
-  const { status, body } = await waitForSeveral(parts, caller, sids, timeout, true);
+  if (summary !== true) return waitForRun(parts, caller, run, sids, timeout, onAttention);
+  const { status, body } = await waitForSeveral(parts, caller, sids, timeout, true, onAttention);
   return status === 200 ? { status, body: { ...body, run } } : { status, body };
 }
 
-async function waitForOne(parts: WaitParts, caller: Caller, asked: string, timeout: number): Promise<Answer> {
+async function waitForOne(parts: WaitParts, caller: Caller, asked: string, timeout: number, onAttention: boolean): Promise<Answer> {
   const { store, far } = parts;
   const elsewhere = (await far.wait(caller, asked, timeout)) ?? sidProblem(store, asked);
   if (elsewhere !== null) return elsewhere;
   const sid = sidOf(store, asked);
-  if (sid === null) return waitForIsland(parts, caller, asked, timeout);
+  if (sid === null) return waitForIsland(parts, caller, asked, timeout, onAttention);
   return untilOver(parts, caller, changesOf(store, [sid]), timeout, () => {
     const entry = entryNow(store, sid);
     if (entry === undefined) return { isOver: true, answer: () => refusal(404, NOT_FOUND) };
-    return lookAt(sid, stateOf(entry).activity, entry);
+    return lookAt(sid, entry, onAttention);
   });
 }
 
-function waitForIsland(parts: WaitParts, caller: Caller, asked: string, timeout: number): Promise<Answer> {
+function waitForIsland(parts: WaitParts, caller: Caller, asked: string, timeout: number, onAttention: boolean): Promise<Answer> {
   const watch = new IslandWatch(parts, [asked]);
   return untilOver(parts, caller, () => () => undefined, timeout, () => {
     const row = watch.rowOf(asked);
     if (row === null) return { isOver: true, answer: () => refusal(404, NOT_FOUND) };
-    return lookAt(row.get("sid") ?? asked, row.get("activity") ?? null, row);
+    return lookAt(row.get("sid") ?? asked, row, onAttention);
   }, askedByOne(watch));
 }
 
-function lookAt(sid: JsonValue, activity: JsonValue, row: Entry): Look {
-  const isOver = isTurnOver(activity);
-  const body = { sid, activity, timed_out: !isOver, ...detailsOf(row) };
+function lookAt(sid: JsonValue, entry: Entry, onAttention: boolean): Look {
+  const activity = waitActivity(entry);
+  const details = detailsOf(entry);
+  const isOver = isWaitOver(activity, details.attention, onAttention);
+  const body = { sid, activity, timed_out: !isTurnOver(activity), ...details };
   return { isOver, answer: () => ({ status: 200, body }) };
+}
+
+/** As lookup_session / recorded_state in paihuo.py; Island may still have `"activity": null`. */
+function waitActivity(entry: Entry): JsonValue {
+  if (!entry.has("activity")) return stateOf(entry).activity;
+  const raw = entry.get("activity");
+  if (raw === null || raw === undefined) return null;
+  return isTruthy(raw) ? raw : orElse(raw, "done");
 }
 
 /** Where the sessions of a wait are. */
@@ -99,7 +110,7 @@ interface Places {
 }
 
 /** For a run that is no batch, without conclusions: the rows say only what the sessions do. */
-async function waitForRun(parts: WaitParts, caller: Caller, run: string, sids: readonly string[], timeout: number): Promise<Answer> {
+async function waitForRun(parts: WaitParts, caller: Caller, run: string, sids: readonly string[], timeout: number, onAttention: boolean): Promise<Answer> {
   const { store, far, clock } = parts;
   const end = clock.now() + timeout * 1000;
   // One on a node may look like one of ours.
@@ -118,12 +129,12 @@ async function waitForRun(parts: WaitParts, caller: Caller, run: string, sids: r
   const onNodes = zipped(away, await far.placesOf(away, false));
   const found = await untilAllOver(parts, caller, { ours, onNodes, island: others.length === 0 ? null : askedByOne(watch) }, end, (nodes) => {
     return places.map((place) => rowOf(place, nodes));
-  });
-  return "status" in found ? found : { status: 200, body: { run, sessions: found.rows, timed_out: !found.isOver } };
+  }, onAttention);
+  return "status" in found ? found : { status: 200, body: { run, sessions: found.rows, timed_out: turnsStillRunning(found.rows) } };
 }
 
 /** Trouble with one session does not hide the others: its row tells of it. */
-async function waitForSeveral(parts: WaitParts, caller: Caller, asked: readonly string[], timeout: number, summary: boolean): Promise<Answer> {
+async function waitForSeveral(parts: WaitParts, caller: Caller, asked: readonly string[], timeout: number, summary: boolean, onAttention: boolean): Promise<Answer> {
   if (asked.length > SIDS_MAX) return refusal(400, `at most ${SIDS_MAX} sids allowed`);
   const [sids, end] = [[...new Set(asked)], parts.clock.now() + timeout * 1000];
   const known = sids.map((sid) => knownOf(parts, sid)); // As it is now: a session may go or begin while nodes.json is read.
@@ -133,9 +144,9 @@ async function waitForSeveral(parts: WaitParts, caller: Caller, asked: readonly 
   const rows = known.map((one, n) => placeOf(parts, island, one, places[n] ?? null));
   const ours = rows.flatMap(({ sid }) => sid ?? []);
   const onNodes = zipped(sids, places.map((place) => (isRoute(place) ? place : undefined)));
-  const found = await untilAllOver(parts, caller, { ours, onNodes, island }, end, (nodes) => rows.map(({ rowNow }) => rowNow(nodes)));
+  const found = await untilAllOver(parts, caller, { ours, onNodes, island }, end, (nodes) => rows.map(({ rowNow }) => rowNow(nodes)), onAttention);
   if ("status" in found) return found;
-  const timed_out = !found.isOver;
+  const timed_out = turnsStillRunning(found.rows);
   if (!summary) return { status: 200, body: { sessions: found.rows.map(withoutConclusion), timed_out } };
   const sessions = await withConclusions(parts, caller, found.rows, rows);
   return { status: 200, body: { sessions, timed_out, counts: countsOf(sessions), summary: summaryOf(sessions) } };
@@ -153,19 +164,26 @@ interface Rows {
 }
 
 /** Until all rows are over or the time is up; `end` is by the clock. An answer if nobody can wait any longer. */
-async function untilAllOver(parts: WaitParts, caller: Caller, { ours, onNodes, island }: Places, end: number, rowsNow: (nodes: NodeWatch) => readonly WaitRow[]): Promise<Rows | Answer> {
+async function untilAllOver(
+  parts: WaitParts,
+  caller: Caller,
+  { ours, onNodes, island }: Places,
+  end: number,
+  rowsNow: (nodes: NodeWatch) => readonly WaitRow[],
+  onAttention: boolean,
+): Promise<Rows | Answer> {
   const changes = changesOf(parts.store, ours);
   const left = (): number => Math.max(0, end - parts.clock.now()) / 1000;
   let nodes = null as NodeWatch | null;
   /** The nodes are asked as soon as Vibe Island has answered, and then for a second at least. */
-  const watch = (): NodeWatch => (nodes ??= parts.far.watch(onNodes, left()));
+  const watch = (): NodeWatch => (nodes ??= parts.far.watch(onNodes, left(), onAttention));
   const listen: Listen = (wake) => {
     const offs = [changes(wake), watch().on(wake)];
     return () => offs.forEach((off) => off());
   };
   const look = (isLate: boolean) => (): Look<Rows> => {
     const rows = rowsNow(watch());
-    const isOver = rows.every(isRowOver);
+    const isOver = rows.every((row) => isRowOver(row, onAttention));
     return { isOver: isOver || (isLate && !watch().isOpen), answer: () => ({ rows, isOver }) };
   };
   try {

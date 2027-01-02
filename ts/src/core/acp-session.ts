@@ -13,6 +13,7 @@ import { LimitedLog } from "../os/files.ts";
 import type { JsonObject, JsonValue } from "../os/json.ts";
 import { firstCharacters } from "../os/text.ts";
 import type { AcpAgent } from "./acp-agent.ts";
+import { endIfWaiting, SessionWaiting } from "./acp-waiting.ts";
 import { isOnce } from "./acp-jobs.ts";
 import type { Job, SessionTarget } from "./acp-jobs.ts";
 import { START_MS, filesFor, openAgain, openNew, placeFor, startAgent } from "./acp-opening.ts";
@@ -69,6 +70,7 @@ export class AcpSession {
   #cancelling: Promise<void> | null = null;
   #retiring: Promise<void> | null = null;
   #callOffIdle = (): void => undefined;
+  readonly #waiting = new SessionWaiting();
 
   constructor(parts: SessionParts, sid: string, options: SessionOptions) {
     this.sid = sid;
@@ -114,7 +116,10 @@ export class AcpSession {
     this.#job = job;
     const { permission } = job.target;
     const host = {
-      hear: (update: JsonObject) => this.#said?.hear(update),
+      hear: (update: JsonObject) => {
+        this.#waiting.hear(update, job, this.#parts.store, this.sid);
+        return this.#said?.hear(update);
+      },
       flush: () => this.#said?.flush(),
       permission: () => (this.#said === null ? null : permission),
     };
@@ -172,6 +177,7 @@ export class AcpSession {
 
   /** Runs a turn that is recorded already. Its first one goes on with what the agent has said so far. */
   run(text: string, isFirst = false, told: Fields = {}): void {
+    this.#waiting.bind(this.#parts.store.turnOf(this.sid));
     this.#told = told;
     const old = isFirst ? this.#said : null;
     const { said, fault } = old === null ? listenAnew(this.#parts.logs.output(this.sid), filesFor(this.#parts, this.sid, this.#job)) : { said: old, fault: null };
@@ -185,7 +191,7 @@ export class AcpSession {
     try {
       const asked = fault === null ? this.#ask(text, said) : Promise.reject(fault.error);
       const answer = asked.finally(() => store.stopClock(this.sid)); // What comes after that is not its time.
-      await this.#finish(await endOf(logs, this.sid, said, answer, (error) => this.describe(error)), said, number);
+      await this.#finish(endIfWaiting(store, this.sid, await endOf(logs, this.sid, said, answer, (error) => this.describe(error))), said, number);
       const problem = said.release(); // Late words change nothing any more.
       if (problem !== null) say(`cannot write a log: ${describeError(problem.error)}`);
     } catch (error) {
@@ -210,6 +216,8 @@ export class AcpSession {
       news = await recordOf(this.#parts, this.sid, stopped ?? fields, more, said.files);
     } while (stopped !== this.#stopped); // Somebody has stopped it just now.
     store.change(this.sid, "end", news, number);
+    void store.recordWithout(this.sid, "end", ["waiting"]);
+    this.#waiting.reset();
     if (this.#isClosed) this.#leave();
     else this.rest(news["activity"] === "failed");
   }

@@ -1,8 +1,11 @@
 /** Several sessions in few words: a status for each, how many there are of each, and one text. */
 
+import { isJsonObject } from "../os/json.ts";
 import type { JsonValue } from "../os/json.ts";
 import { textOf } from "../os/loose.ts";
 import { conclusionLine, countCharacters, firstCharacters, oneLine } from "../os/text.ts";
+import { isWaitOver } from "./session.ts";
+import { ATTENTION, normalizeMessage } from "./waiting-approval.ts";
 
 /** Characters of the text, and of what it says of one session. */
 const SUMMARY_MAX = 4000;
@@ -39,8 +42,13 @@ export function statusOf(activity: JsonValue, result: string, error: string): St
 }
 
 /** Whether nobody has to wait for this session any more. */
-export function isRowOver({ activity }: WaitRow): boolean {
-  return isTurnOver(activity) || activity === MISSING;
+export function isRowOver({ activity, attention }: WaitRow, onAttention = false): boolean {
+  return isWaitOver(activity, attention, onAttention) || activity === MISSING;
+}
+
+/** Section 9.1: a wait that returns for `attention` still has `timed_out` while the turn runs. */
+export function turnsStillRunning(rows: readonly WaitRow[]): boolean {
+  return rows.some(({ activity }) => !isTurnOver(activity) && activity !== MISSING);
 }
 
 export function countsOf(rows: readonly WaitRow[]): Counts {
@@ -80,6 +88,11 @@ function lineOf(row: WaitRow): string {
 function noteOf(row: WaitRow, status: string): string {
   const [result, error, attention] = [row["result"], row["error"], row["attention"]].map((value) => oneLine(textOf(value)));
   if (result || error) return result || error || "";
+  if (attention === ATTENTION) {
+    const waiting = row["waiting"];
+    const message = isJsonObject(waiting) ? normalizeMessage(waiting.get("message")) : null;
+    if (message) return `approval-required: ${message}`;
+  }
   if (attention) return `attention: ${attention}`;
   return status === "ok" ? "(no RESULT: line; use show for full output)" : status;
 }

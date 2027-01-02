@@ -12,7 +12,7 @@ import type { Answer, Caller } from "./answer.ts";
 import { Batch } from "./batch.ts";
 import type { BatchParts, BatchTask } from "./batch.ts";
 import { isOnNode } from "./session.ts";
-import { countsOf, isRowOver, summaryOf } from "./summary.ts";
+import { countsOf, isRowOver, summaryOf, turnsStillRunning } from "./summary.ts";
 import type { WaitRow } from "./summary.ts";
 import { untilOver } from "./until-over.ts";
 import { wait } from "./wait.ts";
@@ -33,6 +33,8 @@ export interface BatchQuestion {
   readonly most: number;
   /** Seconds to wait for the end of all; null for an answer at once. */
   readonly timeout: number | null;
+  /** With `wait`, also return when a row has `attention` during the turn. */
+  readonly attention?: boolean;
 }
 
 export class Batches {
@@ -78,8 +80,8 @@ export async function startBatch(
   const batch = parts.batches.begin(parts, question, caller.hop);
   if (!(batch instanceof Batch)) return batch;
   const { run, most } = batch;
-  const { timeout } = question;
-  if (timeout !== null) return waitForBatch(parts, caller, batch, { run, timeout, summary: true });
+  const { timeout, attention } = question;
+  if (timeout !== null) return waitForBatch(parts, caller, batch, { run, timeout, summary: true, ...(attention === true ? { attention: true } : {}) });
   const tasks = batch.rows().map(({ id, target, sid, status }) => ({ id, target, sid, status }));
   return { status: 200, body: { run, max_concurrent: most, counts: countsOf(tasks), tasks } };
 }
@@ -96,6 +98,7 @@ export async function isSecondHop({ store, nodes }: BatchParts, caller: Caller, 
 export async function waitForBatch(parts: BatchParts & WaitParts, caller: Caller, batch: Batch, question: WaitQuestion): Promise<Answer> {
   const { run, most } = batch;
   const { clock, far } = parts;
+  const onAttention = question.attention === true;
   const [wantsNone, began] = ["summary" in question && question.summary === false, clock.now()];
   if (batch.lost.length > 0) {
     // It may go on after our time. Then the conclusions are there for the next one who waits.
@@ -105,9 +108,9 @@ export async function waitForBatch(parts: BatchParts & WaitParts, caller: Caller
   const left = Math.max(0, question.timeout - (clock.now() - began) / 1000);
   return untilOver(parts, caller, (wake) => batch.on(wake), left, () => {
     const sessions = batch.rows();
-    const isOver = sessions.every(isRowOver);
+    const isOver = sessions.every((row) => isRowOver(row, onAttention));
     const words = wantsNone ? {} : { counts: countsOf(sessions), summary: summaryOf(sessions) };
-    const body = { run, max_concurrent: most, sessions, timed_out: !isOver, ...words };
+    const body = { run, max_concurrent: most, sessions, timed_out: turnsStillRunning(sessions), ...words };
     return { isOver, answer: () => ({ status: 200, body }) };
   });
 }

@@ -58,6 +58,8 @@ export interface Manifest {
   readonly env: readonly string[];
   /** Whether it hands back files. */
   readonly files: boolean;
+  /** Whether a turn may be waiting_approval (Section 9.1). */
+  readonly approval: boolean;
   /** Whether it is a standard or experimental plugin. */
   readonly tier: Tier;
 }
@@ -116,6 +118,7 @@ function checked(data: JsonObject, called: string | null): Read {
     [isCount(field("concurrent")), "concurrent must be a whole number from 1"],
     [isListOf(field("env"), isVariable), "env must be a list of names of environment variables"],
     [isFlag(field("files")), "files must be true or false"],
+    [isFlag(field("approval")), "approval must be true or false"],
     [isTier(field("tier")), `tier must be ${TIERS.join(" or ")}`],
   ];
   const problems = rules.filter(([isRight]) => !isRight).map(([, words]) => words);
@@ -133,7 +136,7 @@ function manifestFrom(data: JsonObject): Manifest {
     ...{ args: field("args", []), targets: field("targets", []), accepts: field("accepts", []) },
     ...{ acceptsOnSend: field("accepts_on_send", []), choices },
     ...{ isOnce: !field("multi_turn", true), concurrent: count === null ? null : Number(count) },
-    ...{ env: field("env", []), files: field("files", false), tier: field<Tier>("tier", "standard") },
+    ...{ env: field("env", []), files: field("files", false), approval: field("approval", false), tier: field<Tier>("tier", "standard") },
   };
 }
 

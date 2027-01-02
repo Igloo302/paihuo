@@ -22,7 +22,7 @@ const HOME = coreVectors.home;
 const root = process.getuid?.() === 0;
 
 /** With the names that the fields have in Python. */
-function asPython({ isOnce, acceptsOnSend, ...others }: Plugin): object {
+function asPython({ isOnce, acceptsOnSend, approval: _approval, ...others }: Plugin): object {
   return { ...others, plugin: others.name, multi_turn: !isOnce, accepts_on_send: acceptsOnSend };
 }
 

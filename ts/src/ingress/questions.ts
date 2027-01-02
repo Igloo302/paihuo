@@ -93,7 +93,7 @@ export function waitInQuery(query: string): WaitQuestion {
     if (sids.includes("")) throw new WrongValue("sids must not contain empty values");
   }
   const who = { sid: sids === null ? sid : "", sids, run };
-  return waitFor(who, all.get("summary")?.at(-1), first("timeout"), WAIT_SEC);
+  return waitFor(who, all.get("summary")?.at(-1), all.get("attention")?.at(-1), first("timeout"), WAIT_SEC);
 }
 
 export function waitInArguments(args: JsonObject): WaitQuestion {
@@ -109,13 +109,14 @@ export function waitInArguments(args: JsonObject): WaitQuestion {
     return strip(item);
   });
   const who = { sid, sids: given === null ? null : sids, run };
-  return waitFor(who, args.get("summary") ?? undefined, args.get("timeout"), TOOL_WAIT_SEC);
+  return waitFor(who, args.get("summary") ?? undefined, args.get("attention") ?? undefined, args.get("timeout"), TOOL_WAIT_SEC);
 }
 
 /** "" and null stand for what nobody has named, and `usual` for the time if none is given. */
 function waitFor(
   { sid, sids, run }: { readonly sid: string; readonly sids: readonly string[] | null; readonly run: string },
   summary: JsonValue | undefined,
+  attention: JsonValue | undefined,
   time: JsonValue | undefined,
   usual: number,
 ): WaitQuestion {
@@ -123,7 +124,9 @@ function waitFor(
   if (count === 0) throw new WrongValue("sid or run required");
   if (count > 1) throw new WrongValue(TOO_MANY);
   const wanted = summary === undefined ? null : flagIn(summary, "summary");
+  const onAttention = attention === undefined ? undefined : flagIn(attention, "attention");
   const timeout = wholeNumber(time, "timeout", 1, WAIT_MAX_SEC) ?? usual;
-  if (sids !== null) return { sids, timeout, summary: wanted ?? true };
-  return sid === "" ? { run, timeout, summary: wanted } : { sid, timeout };
+  const named = onAttention === undefined ? {} : { attention: onAttention };
+  if (sids !== null) return { sids, timeout, summary: wanted ?? true, ...named };
+  return sid === "" ? { run, timeout, summary: wanted, ...named } : { sid, timeout, ...named };
 }

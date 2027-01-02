@@ -118,7 +118,7 @@ export class Acp {
   }
 
   /** Records the next turn of a session, or says why there is none. */
-  #recordNext(session: AcpSession, more: Fields): Promise<Answer | null> {
+  #recordNext(session: AcpSession, more: Fields, keepWaiting = false): Promise<Answer | null> {
     const { store, queue, logs } = this.#parts;
     const { sid } = session;
     return queue.run(sid, async () => {
@@ -130,6 +130,7 @@ export class Acp {
         ...{ ...more, activity: "processing", expired: false, result: "", settled: false },
         ...{ duration_sec: null, process_exit_code: null, files: [], ...session.count },
       };
+      if (!keepWaiting) await store.recordWithout(sid, "begin", ["waiting"]);
       await recordNextTurn(this.#parts, sid, entry, fields);
       return null;
     });
@@ -175,7 +176,7 @@ export class Acp {
       const failure = await session.reopen(job, conversation, end).then(() => null, (error: unknown) => this.#whyNot(session, error));
       if (failure !== null) return failure;
       session.work();
-      const late = await this.#recordNext(session, { ...entryAgain(job.target), ...told });
+      const late = await this.#recordNext(session, { ...entryAgain(job.target), ...told }, true);
       if (late !== null) return late;
       hasBegun = true;
     } finally {

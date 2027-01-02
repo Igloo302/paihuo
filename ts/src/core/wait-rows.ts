@@ -31,6 +31,6 @@ export function rowOfTrouble(sid: string, target: JsonValue | undefined, { statu
 }
 
 /** For one on another machine, from what the watch says of it. Nobody has asked for its conclusion yet. */
-export function farRow({ sid, activity = null, duration_sec, process_exit_code, attention, error, stderr }: WaitRow, target: JsonValue | undefined): WaitRow {
-  return { sid, activity, duration_sec, process_exit_code, target, attention, error, stderr, result: "", status: statusOf(activity, "", textOf(error)) };
+export function farRow({ sid, activity = null, duration_sec, process_exit_code, attention, waiting, error, stderr }: WaitRow, target: JsonValue | undefined): WaitRow {
+  return { sid, activity, duration_sec, process_exit_code, target, attention, waiting, error, stderr, result: "", status: statusOf(activity, "", textOf(error)) };
 }

@@ -6,7 +6,7 @@
  */
 
 import { createdSeconds, spentSeconds } from "../os/clock.ts";
-import { Float, isTruthy, pythonStr } from "../os/json.ts";
+import { Float, isJsonObject, isTruthy, pythonStr } from "../os/json.ts";
 import type { JsonValue, Writable } from "../os/json.ts";
 import { countCharacters, firstCharacters, strip, stripEnd } from "../os/text.ts";
 import { refusal } from "./answer.ts";
@@ -14,6 +14,9 @@ import type { Answer } from "./answer.ts";
 import { withFields } from "./frozen.ts";
 import type { Entry } from "./frozen.ts";
 import type { Store } from "./store.ts";
+import { ACTIVITY, ATTENTION } from "./waiting-approval.ts";
+
+const TURN_OVER: readonly (JsonValue | undefined)[] = ["waiting_for_input", "done", "failed"];
 
 const PREVIEW_MAX = 80;
 const SHORT_SID = 6;
@@ -32,6 +35,7 @@ export interface Details {
   readonly duration_sec: JsonValue;
   readonly process_exit_code: JsonValue;
   readonly attention?: JsonValue;
+  readonly waiting?: JsonValue;
 }
 
 export function isMoved(kind: string): boolean {
@@ -120,12 +124,21 @@ export function stateOf(entry: Entry): { readonly activity: JsonValue; readonly 
 
 /** What goes with every session: two numbers, and `attention` if it needs something. */
 export function detailsOf(entry: Entry | undefined): Details {
-  const attention = entry?.get("attention") ?? null;
+  const raw = entry?.get("attention") ?? null;
+  const activity = entry?.get("activity");
+  const attention = raw === ATTENTION && activity !== ACTIVITY ? null : raw;
+  const waiting = entry?.get("waiting") ?? null;
+  const showWaiting = activity === ACTIVITY && (waiting instanceof Map ? waiting.size > 0 : hasWaiting(waiting));
   return {
     duration_sec: entry?.get("duration_sec") ?? null,
     process_exit_code: entry?.get("process_exit_code") ?? null,
     ...(needsSomething(attention) ? { attention } : {}),
+    ...(showWaiting ? { waiting } : {}),
   };
+}
+
+function hasWaiting(value: JsonValue | null): boolean {
+  return isJsonObject(value) && isTruthy(value.get("message"));
 }
 
 /** Who runs a session, for a list: its target. A very old entry may have none. */
@@ -160,6 +173,12 @@ export function rowsOf(store: Store): Row[] {
   const ours = store.entries().filter(([, entry]) => kindOf(entry) !== null && !isTruthy(entry.get("archived")));
   // The registry is in starting order, and its times have whole seconds only.
   return newestFirst(ours.toReversed().map(([sid, entry]) => rowOf(sid, entryNow(store, sid) ?? entry)));
+}
+
+/** Whether a wait should end; `onAttention` is the query flag (Section 9.1). */
+export function isWaitOver(activity: JsonValue | undefined, attention: JsonValue | undefined, onAttention: boolean): boolean {
+  if (TURN_OVER.includes(activity)) return true;
+  return onAttention && needsSomething(attention);
 }
 
 /** Whether the `attention` of a row says anything. */

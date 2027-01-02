@@ -200,7 +200,8 @@ describe("a tool", () => {
     const ask = await served(t);
     const { result } = bodyOf(await ask("POST", "/mcp", { body: PING.replace("ping", "tools/list") }));
     // As text: a client may show the fields in their order.
-    assert.equal(JSON.stringify(result), JSON.stringify({ tools: httpVectors.mcp_tools }));
+    // Section 9.1 adds fields on the TypeScript server only; names still match Python.
+    assert.equal(JSON.stringify(result), JSON.stringify({ tools: MCP_TOOLS }));
     assert.deepEqual(MCP_TOOLS.map(({ name }) => name), httpVectors.mcp_tools.map(({ name }) => name));
   });
 
