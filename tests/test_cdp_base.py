@@ -193,10 +193,21 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
             urllib.request.FTPHandler,
             urllib.request.FileHandler,
             urllib.request.DataHandler,
-            urllib.request.UnknownHandler,
+            urllib.request.HTTPRedirectHandler,
         )
         for handler in cdp_base.OPENER.handlers:
             self.assertNotIsInstance(handler, forbidden, type(handler))
+        self.assertTrue(
+            any(isinstance(h, urllib.request.UnknownHandler) for h in cdp_base.OPENER.handlers)
+        )
+        for url in (
+            "https://example.com/",
+            "file:///etc/passwd",
+            "ftp://example.com/",
+            "data:text/plain,hi",
+        ):
+            with self.assertRaises(urllib.error.URLError):
+                cdp_base.OPENER.open(url, timeout=1)
 
     def test_http_redirects_are_refused(self):
         target_hits = []
@@ -214,15 +225,21 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
                 self.wfile.write(body)
 
         target_srv = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
-        self.addCleanup(target_srv.shutdown)
         self.addCleanup(target_srv.server_close)
+        self.addCleanup(target_srv.shutdown)
         threading.Thread(target=target_srv.serve_forever, args=(0.01,), daemon=True).start()
         target_port = target_srv.server_address[1]
 
-        locations = {
-            "/json/list": "http://127.0.0.1:%d/secret" % target_port,
-            "/json/version": "https://example.com/evil",
-            "/perm": "http://127.0.0.1:%d/perm" % target_port,
+        responses = {
+            "/r301": (301, "http://127.0.0.1:%d/r301" % target_port),
+            "/json/list": (302, "http://127.0.0.1:%d/secret" % target_port),
+            "/json/version": (302, "https://example.com/evil"),
+            "/r303": (303, "http://127.0.0.1:%d/r303" % target_port),
+            "/r307": (307, "http://127.0.0.1:%d/r307" % target_port),
+            "/perm": (308, "http://127.0.0.1:%d/perm" % target_port),
+            "/file": (302, "file:///etc/passwd"),
+            "/badloc": (302, "http://[::1"),
+            "/noloc": (302, None),
         }
 
         class RedirectHandler(BaseHTTPRequestHandler):
@@ -230,22 +247,23 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
                 pass
 
             def do_GET(self):
-                code = 308 if self.path == "/perm" else 302
+                code, loc = responses.get(self.path, (302, "https://example.com/"))
                 self.send_response(code)
-                self.send_header("Location", locations.get(self.path, "https://example.com/"))
+                if loc is not None:
+                    self.send_header("Location", loc)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
         redir_srv = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
-        self.addCleanup(redir_srv.shutdown)
         self.addCleanup(redir_srv.server_close)
+        self.addCleanup(redir_srv.shutdown)
         threading.Thread(target=redir_srv.serve_forever, args=(0.01,), daemon=True).start()
         redir_port = redir_srv.server_address[1]
 
         class CustomError(cdp_base.CdpError):
             pass
 
-        for path in ("/json/list", "/json/version", "/perm"):
+        for path in responses:
             with self.assertRaisesRegex(CustomError, "redirects are not allowed"):
                 cdp_base.http_json(
                     "http://127.0.0.1:%d%s" % (redir_port, path),
@@ -268,8 +286,8 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
                 self.wfile.write(body)
 
         srv = ThreadingHTTPServer(("127.0.0.1", 0), BigHandler)
-        self.addCleanup(srv.shutdown)
         self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
         threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
         port = srv.server_address[1]
 
@@ -619,6 +637,42 @@ class CdpClientTest(unittest.TestCase):
         ws_err = FakeWS([json.dumps({"id": 1, "error": "plain string error"})])
         with self.assertRaisesRegex(cdp_base.CdpError, "plain string error"):
             cdp_base.CDP(ws_err).send("Test.fail")
+
+    def test_buffered_replies_delivered_at_deadline_and_connect_pre_stop(self):
+        def make_buffered_ws(data):
+            ws = cdp_base._WS.__new__(cdp_base._WS)
+            ws.sock = FakeSocket()
+            ws._rx = bytearray(data)
+            return ws
+
+        # Complete single frame buffered in _rx is returned even with timeout=0.
+        ws = make_buffered_ws(ws_frame(0x81, b"hello"))
+        self.assertEqual(ws.recv_text(timeout=0), "hello")
+
+        # Complete two-fragment message buffered in _rx is returned even with timeout=0.
+        ws_frag = make_buffered_ws(ws_frame(0x01, b"hel") + ws_frame(0x80, b"lo"))
+        self.assertEqual(ws_frag.recv_text(timeout=0), "hello")
+
+        # Empty buffer or incomplete frame still times out at timeout=0.
+        with self.assertRaisesRegex(cdp_base.CdpError, "timed out"):
+            make_buffered_ws(b"").recv_text(timeout=0)
+        with self.assertRaisesRegex(cdp_base.CdpError, "timed out"):
+            make_buffered_ws(ws_frame(0x81, b"hello")[:-1]).recv_text(timeout=0)
+
+        # CDP.send returns a buffered reply (after a buffered event) even with timeout=0.
+        event_frame = ws_frame(0x81, json.dumps({"method": "Log.entryAdded"}).encode("utf-8"))
+        reply_frame = ws_frame(0x81, json.dumps({"id": 1, "result": {"ok": 1}}).encode("utf-8"))
+        ws_cdp = make_buffered_ws(event_frame + reply_frame)
+        ws_cdp.send_text = lambda _text, _timeout=30: None
+        self.assertEqual(cdp_base.CDP(ws_cdp).send("Test.buffered", timeout=0), {"ok": 1})
+
+        # connect_target checks stop_event before calling list_targets.
+        pre_stop = threading.Event()
+        pre_stop.set()
+        with mock.patch.object(cdp_base, "list_targets") as mock_list:
+            with self.assertRaises(cdp_base.CdpStopped):
+                cdp_base.connect_target(9999, stop_event=pre_stop)
+            mock_list.assert_not_called()
 
     def test_connect_and_eval_timeout_and_stop(self):
         # Stop event set before dialing must not even call socket.create_connection.

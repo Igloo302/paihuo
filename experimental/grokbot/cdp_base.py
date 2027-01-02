@@ -41,10 +41,10 @@ class _RedirectRejected(CdpError):
     """Internal error raised when a loopback CDP HTTP endpoint attempts to redirect."""
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _NoRedirectHandler(urllib.request.BaseHandler):
     """Reject all HTTP redirects rather than following them to another host or port."""
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def http_error_302(self, req, fp, code, msg, headers):
         if fp is not None:
             try:
                 fp.close()
@@ -52,7 +52,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
                 pass
         raise _RedirectRejected("CDP HTTP redirects are not allowed (status %s)" % code)
 
-    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 def _build_loopback_opener() -> urllib.request.OpenerDirector:
@@ -64,6 +64,7 @@ def _build_loopback_opener() -> urllib.request.OpenerDirector:
         _NoRedirectHandler(),
         urllib.request.HTTPErrorProcessor(),
         urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.UnknownHandler(),
     ):
         opener.add_handler(handler)
     return opener
@@ -437,7 +438,7 @@ class _WS:
             elif stop_event is not None:
                 self.sock.settimeout(0.2)
             try:
-                chunk = self.sock.recv(max(4096, n - len(self._rx)))
+                chunk = self.sock.recv(min(65536, max(4096, n - len(self._rx))))
             except socket.timeout as exc:
                 if deadline is not None and time.monotonic() >= deadline:
                     raise self.error_cls("CDP websocket timed out") from exc
@@ -471,7 +472,7 @@ class _WS:
         frag_size = 0
         while True:
             pause_until(stop_event, stopped_cls=self.stopped_cls)
-            if deadline is not None and time.monotonic() >= deadline:
+            if deadline is not None and not self._rx and time.monotonic() >= deadline:
                 raise self.error_cls("CDP websocket timed out")
             hdr = self._read_exact(2, deadline=deadline, stop_event=stop_event)
             fin = bool(hdr[0] & 0x80)
@@ -614,16 +615,17 @@ class CDP:
         self.ws.send_text(json.dumps(payload), timeout)
         deadline = time.monotonic() + timeout
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise self.error_cls("%s timed out" % method)
             pause_until(self.stop_event, stopped_cls=self.stopped_cls)
-            if not self.ws.wait(min(remaining, 0.2)):
-                continue
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            has_buffered = bool(getattr(self.ws, "_rx", None))
+            if remaining <= 0 and not has_buffered:
                 raise self.error_cls("%s timed out" % method)
-            raw = self.ws.recv_text(timeout=remaining, stop_event=self.stop_event)
+            if not has_buffered and not self.ws.wait(min(remaining, 0.2)):
+                continue
+            raw = self.ws.recv_text(
+                timeout=max(0.0, deadline - time.monotonic()),
+                stop_event=self.stop_event,
+            )
             try:
                 msg = json.loads(raw)
             except (ValueError, json.JSONDecodeError):
@@ -701,6 +703,7 @@ def connect_target(
 ):
     """Connect to the first matching target on a local CDP port."""
     err_cls = cdp_cls.error_cls if error_cls is None else error_cls
+    pause_until(stop_event, stopped_cls=cdp_cls.stopped_cls)
     targets = list_targets(port, timeout=http_timeout)
     if targets is None:
         raise err_cls("CDP port %s is not reachable" % port)
