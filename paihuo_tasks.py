@@ -252,7 +252,7 @@ class Service(object):
         path = "/events?once=1" if once else "/events"
         conn = http.client.HTTPConnection("127.0.0.1", self.port)
         try:
-            headers = {"Authorization": "Bearer " + self.key}
+            headers = {"Authorization": b"Bearer " + self.key.encode("utf-8")}
             conn.request("GET", path, headers=headers)
             resp = conn.getresponse()
             if resp.status == 401:
@@ -273,19 +273,31 @@ class Service(object):
             if "text/event-stream" not in kind:
                 message = "GET /events 的 Content-Type 不是 text/event-stream。"
                 raise unreachable("invalid_answer", message, "看日志：paihuo logs")
-            yield from _iter_sse_status_payloads(resp)
-        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+            got = False
+            for payload in _iter_sse_status_payloads(resp):
+                got = True
+                yield payload
+                if once:
+                    return
+            if not got:
+                message = "GET /events 没有返回状态快照。"
+                raise unreachable("invalid_answer", message, "看日志：paihuo logs")
+            message = "和 paihuo 的连接断了，它可能停了或在重启。"
+            raise unreachable("connection_lost", message, detail="GET /events stream ended")
+        except ValueError:  # A line break in the key. Its text holds the key: say nothing of it.
+            raise self.wrong_key() from None
+        except (BrokenPipeError, ConnectionResetError, OSError, http.client.HTTPException) as exc:
             message = "和 paihuo 的连接断了，它可能停了或在重启。"
             raise unreachable("connection_lost", message, detail=repr(exc)) from None
         finally:
             conn.close()
 
 
-def _parse_sse_block(block):
-    """One SSE event block. Returns (event name, data object) or (None, None)."""
+def _parse_sse_lines(lines):
+    """One SSE event block (line bytes without trailing newline). Returns (event name, data)."""
     event_name = None
     data_lines = []
-    for raw in block.splitlines():
+    for raw in lines:
         line = raw.decode("utf-8", "replace").rstrip("\r")
         if not line or line.startswith(":"):
             continue
@@ -299,24 +311,27 @@ def _parse_sse_block(block):
 
 
 def _iter_sse_status_payloads(readable):
-    """Read an HTTP response body and yield JSON status objects from SSE frames."""
-    buf = b""
+    """Yield JSON status objects from SSE frames as each frame arrives on the wire."""
+    pending = []
     while True:
-        chunk = readable.read(8192)
-        if not chunk:
-            if buf.strip():
-                _name, payload = _parse_sse_block(buf)
+        raw = readable.readline()
+        if raw == b"":
+            if pending:
+                _name, payload = _parse_sse_lines(pending)
                 if isinstance(payload, dict):
                     yield payload
-            break
-        buf += chunk
-        while b"\n\n" in buf:
-            block, buf = buf.split(b"\n\n", 1)
-            if not block.strip():
-                continue
-            _name, payload = _parse_sse_block(block)
-            if isinstance(payload, dict):
-                yield payload
+            return
+        stripped = raw.rstrip(b"\r\n")
+        if stripped == b"":
+            if pending:
+                _name, payload = _parse_sse_lines(pending)
+                pending = []
+                if isinstance(payload, dict):
+                    yield payload
+            continue
+        if stripped.startswith(b":"):
+            continue
+        pending.append(stripped)
 
 
 def _format_status_event(payload):
@@ -1178,6 +1193,8 @@ def cmd_cancel(args):
 
 
 def cmd_events(args):
+    if args.words:
+        raise usage_error("events", "events 后面不用写别的。")
     service = Service()
     try:
         for payload in service.iter_event_status(once=args.once):
