@@ -354,7 +354,7 @@ describe("default-off CallerIdentity and opt-in trusted proxy", () => {
     if (parsed.allowed) assert.equal(parsed.caller.name, "alice@example.com");
   });
 
-  test("rejects duplicate proxy headers and duplicate Origin headers over real loopback HTTP", async (t) => {
+  test("rejects duplicate proxy headers; duplicate Origin uses the first value like Python", async (t) => {
     const { core, seen } = spy();
     const auth = keyAuthenticator(new Key(KEY), { trustedProxy: { header: "Tailscale-User-Login" } });
     const ingress = await loopbackTransport(0, () => undefined).start(routes(core, auth, () => undefined));
@@ -385,33 +385,39 @@ describe("default-off CallerIdentity and opt-in trusted proxy", () => {
     assert.match(await rawExchange(ingress.port, dupProxy, false), /^HTTP\/1\.1 200 /);
     assert.equal(seen.at(-1)?.[1].name, undefined);
 
-    // Duplicate Origin headers rejected with 403 on /mcp (GET/POST/DELETE) and /events
+    // Duplicate Origin: first value wins (http.server headers.get), same as paihuo.py _mcp_admits / _events_response.
     const core2 = await prepareCore(t);
     const ingress2 = await loopbackTransport(0, () => undefined).start(
       routes(core2, keyAuthenticator(new Key(KEY)), () => undefined),
     );
     t.after(() => ingress2.end());
 
-    for (const [method, path, body] of [
-      ["GET", "/mcp", ""],
-      ["DELETE", "/mcp", ""],
-      ["POST", "/mcp", '{"jsonrpc": "2.0", "id": 1, "method": "ping"}'],
-      ["GET", "/events?once=1", ""],
-    ] as const) {
-      const req = [
+    const evilFirst = [
+      "GET /mcp HTTP/1.1",
+      "Host: 127.0.0.1",
+      `Authorization: Bearer ${KEY}`,
+      "Origin: http://evil.example",
+      "Origin: http://127.0.0.1:8977",
+      "",
+      "",
+    ].join("\r\n");
+    assert.match(await rawExchange(ingress2.port, evilFirst, false), /^HTTP\/1\.1 403 /);
+
+    const localFirst = (method: string, path: string, body: string) =>
+      [
         `${method} ${path} HTTP/1.1`,
         "Host: 127.0.0.1",
         `Authorization: Bearer ${KEY}`,
-        "Origin: http://127.0.0.1:8977",
+        "Origin: http://localhost",
         "Origin: http://evil.example",
         ...(body === "" ? [] : [`Content-Length: ${Buffer.byteLength(body)}`]),
         "",
         body,
       ].join("\r\n");
-      const resp = await rawExchange(ingress2.port, req, false);
-      assert.match(resp, /^HTTP\/1\.1 403 /, `${method} ${path}`);
-      assert.match(resp, /Origin not allowed/, `${method} ${path}`);
-    }
+
+    assert.match(await rawExchange(ingress2.port, localFirst("GET", "/mcp", ""), false), /^HTTP\/1\.1 405 /);
+    assert.match(await rawExchange(ingress2.port, localFirst("DELETE", "/mcp", ""), false), /^HTTP\/1\.1 204 /);
+    assert.match(await rawExchange(ingress2.port, localFirst("GET", "/events?once=1", ""), false), /^HTTP\/1\.1 200 /);
   });
 
   test("propagates trustedProxy Caller.name into A2A calls", async () => {

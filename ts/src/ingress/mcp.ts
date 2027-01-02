@@ -13,7 +13,6 @@ export const MCP_PATHS: readonly string[] = ["/mcp", "/mcp/"];
 
 /** The answer to a web page of another site; null for everybody else. */
 function refusedPage(request: Request): Reply | null {
-  if ((request.headers?.("Origin").length ?? 0) > 1) return refuseCall(403, INVALID_REQUEST, "Origin not allowed");
   if (isOwnPage(request.header("Origin"), request.header("Host"))) return null;
   return refuseCall(403, INVALID_REQUEST, "Origin not allowed");
 }

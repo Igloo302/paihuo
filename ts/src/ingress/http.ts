@@ -122,7 +122,7 @@ async function get(core: Core, caller: Caller, request: Request, path: string, q
 }
 
 function events(core: Core, caller: Caller, request: Request, fields: Fields): Reply {
-  if ((request.headers?.("Origin").length ?? 0) > 1 || !isOwnPage(request.header("Origin"), request.header("Host"))) {
+  if (!isOwnPage(request.header("Origin"), request.header("Host"))) {
     return refuse(403, "Origin not allowed");
   }
   if (caller.may !== "all") return refuse(403, "not allowed");
