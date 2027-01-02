@@ -3,18 +3,25 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
-import sys
 import time
 import uuid
 
-_PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
-if _PLUGIN_DIR not in sys.path:
-    sys.path.insert(0, _PLUGIN_DIR)
 
-import cdp_base
+def _load_cdp_base():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cdp_base.py")
+    spec = importlib.util.spec_from_file_location("_paihuo_cdp_base_grokbot", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load cdp_base.py from %s" % path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+cdp_base = _load_cdp_base()
 
 socket = cdp_base.socket
 _port = cdp_base.parse_port
@@ -133,8 +140,8 @@ class CDP(cdp_base.CDP):
     stopped_cls = Stopped
     ws_cls = _WS
 
-    def __init__(self, ws, stop_event=None):
-        super().__init__(ws, stop_event=stop_event)
+    def __init__(self, ws, stop_event=None, session_id=None):
+        super().__init__(ws, session_id=session_id, stop_event=stop_event)
 
 
 PAGE_CTX = r"""

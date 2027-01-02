@@ -15,11 +15,18 @@ import time
 import urllib.parse
 from urllib.parse import urlparse
 
-_PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
-if _PLUGIN_DIR not in sys.path:
-    sys.path.insert(0, _PLUGIN_DIR)
 
-import cdp_base
+def _load_cdp_base():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cdp_base.py")
+    spec = importlib.util.spec_from_file_location("_paihuo_cdp_base_gemini", path)
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load cdp_base.py from %s" % path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+cdp_base = _load_cdp_base()
 
 socket = cdp_base.socket
 _port = cdp_base.parse_port
@@ -288,6 +295,12 @@ def _open_own_chrome(port, stop_event):
 class _WS(cdp_base._WS):
     error_cls = GeminiWebError
     stopped_cls = Stopped
+
+    def __init__(self, url, timeout=10, stop_event=None):
+        super().__init__(url, timeout=timeout, stop_event=stop_event)
+
+    def _max_bytes(self):
+        return WS_MAX_BYTES
 
 
 class CDP(cdp_base.CDP):

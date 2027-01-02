@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -21,12 +22,11 @@ import urllib.request
 from urllib.parse import urlparse
 
 LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+HTTP_MAX_BYTES = 16 * 1024 * 1024  # upper bound for a single CDP HTTP JSON body
+WS_HANDSHAKE_MAX_BYTES = 64 * 1024  # upper bound for a WebSocket upgrade response header
 WS_MAX_BYTES = 100 * 1024 * 1024  # upper bound for a single CDP WebSocket message
 APPROVAL_REASONS = ("permission_prompt", "login_required", "captcha", "other")
 APPROVAL_MESSAGE_MAX_CHARS = 300
-
-# A proxy from the environment is of no use for a loopback port of this computer.
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 class CdpError(Exception):
@@ -35,6 +35,52 @@ class CdpError(Exception):
 
 class CdpStopped(CdpError):
     """Raised when the stop_event of a turn is set."""
+
+
+class _RedirectRejected(CdpError):
+    """Internal error raised when a loopback CDP HTTP endpoint attempts to redirect."""
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject all HTTP redirects rather than following them to another host or port."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if fp is not None:
+            try:
+                fp.close()
+            except OSError:
+                pass
+        raise _RedirectRejected("CDP HTTP redirects are not allowed (status %s)" % code)
+
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
+
+def _build_loopback_opener() -> urllib.request.OpenerDirector:
+    """Build an HTTP-only, proxy-bypassing, no-redirect opener (no HTTPS/FTP/File/Data)."""
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPHandler(),
+        _NoRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+# A proxy from the environment is of no use for a loopback port of this computer.
+OPENER = _build_loopback_opener()
+
+_HTTP_PROBE_ERRORS = (
+    CdpError,
+    urllib.error.URLError,
+    http.client.HTTPException,
+    TimeoutError,
+    ValueError,
+    json.JSONDecodeError,
+    OSError,
+)
 
 
 class ApprovalSignal:
@@ -111,9 +157,12 @@ def _validate_loopback_url(
     label: str,
     error_cls: type[Exception] = CdpError,
 ):
-    if not isinstance(url, str) or not url or any(ord(c) <= 32 or ord(c) == 127 for c in url):
+    if not isinstance(url, str) or not url or any(ord(c) <= 32 or ord(c) >= 127 for c in url):
         raise error_cls("%s URL is invalid" % label)
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError as exc:
+        raise error_cls("%s URL is invalid" % label) from exc
     if parsed.scheme not in allowed_schemes:
         expected = "/".join("%s://" % s for s in allowed_schemes)
         raise error_cls("%s URL must use %s scheme" % (label, expected))
@@ -128,6 +177,8 @@ def _validate_loopback_url(
             raise error_cls("%s URL has invalid IPv6 host" % label)
         rest = netloc[len("[::1]") :]
     else:
+        if not netloc.lower().startswith(host):
+            raise error_cls("%s URL has invalid host" % label)
         rest = netloc[len(host) :]
     if rest:
         if not rest.startswith(":") or not re.fullmatch("[0-9]{1,5}", rest[1:]):
@@ -156,20 +207,28 @@ def http_json(
     method: str = "GET",
     timeout: float = 2,
     error_cls: type[Exception] = CdpError,
+    max_bytes: int | None = None,
 ):
     """Fetch JSON from a loopback HTTP endpoint, bypassing any environment proxy."""
     validate_loopback_http(url, error_cls=error_cls)
+    limit = HTTP_MAX_BYTES if max_bytes is None else max_bytes
     req = urllib.request.Request(url, method=method)
-    with OPENER.open(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8", "replace")
-        return json.loads(raw) if raw.strip() else None
+    try:
+        with OPENER.open(req, timeout=timeout) as resp:
+            raw_bytes = resp.read(limit + 1)
+    except _RedirectRejected as exc:
+        raise error_cls(str(exc)) from exc
+    if len(raw_bytes) > limit:
+        raise error_cls("CDP HTTP response exceeds %d byte limit" % limit)
+    raw = raw_bytes.decode("utf-8", "replace")
+    return json.loads(raw) if raw.strip() else None
 
 
 def list_targets(port: int, timeout: float = 2) -> list[dict] | None:
     """Return /json/list entries from a local CDP port, or None if unreachable."""
     try:
         data = http_json("http://127.0.0.1:%s/json/list" % port, timeout=timeout)
-    except (CdpError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
+    except _HTTP_PROBE_ERRORS:
         return None
     return data if isinstance(data, list) else None
 
@@ -178,7 +237,7 @@ def get_version(port: int, timeout: float = 2) -> dict | None:
     """Return /json/version metadata from a local CDP port, or None if unreachable."""
     try:
         data = http_json("http://127.0.0.1:%s/json/version" % port, timeout=timeout)
-    except (CdpError, urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
+    except _HTTP_PROBE_ERRORS:
         return None
     return data if isinstance(data, dict) else None
 
@@ -190,6 +249,12 @@ def port_is_open(port: int, timeout: float = 1) -> bool:
     except (OSError, OverflowError, TypeError, ValueError):
         return False
     return True
+
+
+def _eval_app_running(app_running) -> bool | None:
+    if callable(app_running):
+        return bool(app_running())
+    return None if app_running is None else bool(app_running)
 
 
 def classify_cdp_port(
@@ -215,7 +280,7 @@ def classify_cdp_port(
             "port": port,
             "port_open": True,
             "cdp_ready": True,
-            "app_running": True if app_running is True else None,
+            "app_running": _eval_app_running(app_running),
             "detail": "CDP reachable on 127.0.0.1:%s" % port,
         }
     if port_is_open(port, timeout=timeout):
@@ -224,10 +289,10 @@ def classify_cdp_port(
             "port": port,
             "port_open": True,
             "cdp_ready": False,
-            "app_running": bool(app_running()) if callable(app_running) else app_running,
+            "app_running": _eval_app_running(app_running),
             "detail": "port %s is open on 127.0.0.1 but did not answer CDP HTTP" % port,
         }
-    running = bool(app_running()) if callable(app_running) else app_running
+    running = _eval_app_running(app_running)
     if running is True:
         return {
             "status": "debug_port_missing",
@@ -265,6 +330,7 @@ class _WS:
 
     def __init__(self, url: str, timeout: float = 8, stop_event=None) -> None:
         parsed = validate_loopback_ws(url, error_cls=self.error_cls)
+        pause_until(stop_event, stopped_cls=self.stopped_cls)
         host = parsed.hostname
         port = parsed.port or 80
         path = parsed.path or "/"
@@ -290,17 +356,23 @@ class _WS:
                 "\r\n" % (path, host_hdr, port, key)
             )
             self.sock.sendall(req.encode("ascii"))
-            deadline = time.time() + timeout
-            buf = b""
+            deadline = time.monotonic() + timeout
+            buf = bytearray()
             while b"\r\n\r\n" not in buf:
                 pause_until(stop_event, stopped_cls=self.stopped_cls)
-                remaining = deadline - time.time()
+                remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise self.error_cls("CDP websocket handshake timed out")
                 self._rx = bytearray()
                 if self.wait(min(0.2, remaining)):
-                    buf += self._rx
-            header, rest = buf.split(b"\r\n\r\n", 1)
+                    buf.extend(self._rx)
+                    if len(buf) > WS_HANDSHAKE_MAX_BYTES and b"\r\n\r\n" not in buf:
+                        raise self.error_cls("CDP websocket handshake exceeds size limit")
+            header_end = buf.index(b"\r\n\r\n")
+            if header_end > WS_HANDSHAKE_MAX_BYTES:
+                raise self.error_cls("CDP websocket handshake exceeds size limit")
+            header = bytes(buf[:header_end])
+            rest = bytes(buf[header_end + 4 :])
             if b"101" not in header.split(b"\r\n", 1)[0]:
                 raise self.error_cls("CDP websocket handshake failed")
             accept = base64.b64encode(
@@ -311,9 +383,12 @@ class _WS:
             if accept not in header:
                 raise self.error_cls("CDP websocket accept mismatch")
             self._rx = bytearray(rest)
-        except Exception:
+        except BaseException:
             self.close()
             raise
+
+    def _max_bytes(self) -> int:
+        return self.max_bytes
 
     def __enter__(self):
         return self
@@ -346,12 +421,29 @@ class _WS:
     def send_ping(self, payload: bytes = b"", timeout: float = 5) -> None:
         self._send_frame(0x89, bytes(payload)[:125], timeout=timeout)
 
-    def _read_exact(self, n: int) -> bytes:
+    def _read_exact(
+        self,
+        n: int,
+        deadline: float | None = None,
+        stop_event=None,
+    ) -> bytes:
         while len(self._rx) < n:
+            pause_until(stop_event, stopped_cls=self.stopped_cls)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise self.error_cls("CDP websocket timed out")
+                self.sock.settimeout(min(0.2, remaining))
+            elif stop_event is not None:
+                self.sock.settimeout(0.2)
             try:
                 chunk = self.sock.recv(max(4096, n - len(self._rx)))
             except socket.timeout as exc:
-                raise self.error_cls("CDP websocket timed out") from exc
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise self.error_cls("CDP websocket timed out") from exc
+                if deadline is None and stop_event is None:
+                    raise self.error_cls("CDP websocket timed out") from exc
+                continue
             if not chunk:
                 raise self.error_cls("CDP websocket closed")
             self._rx.extend(chunk)
@@ -372,30 +464,41 @@ class _WS:
             self._rx.extend(chunk)
         return True
 
-    def recv_text(self, timeout: float | None = None) -> str:
-        if timeout is not None:
-            self.sock.settimeout(timeout)
+    def recv_text(self, timeout: float | None = None, stop_event=None) -> str:
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
+        max_bytes = self._max_bytes()
         fragments = None
         frag_size = 0
         while True:
-            hdr = self._read_exact(2)
+            pause_until(stop_event, stopped_cls=self.stopped_cls)
+            if deadline is not None and time.monotonic() >= deadline:
+                raise self.error_cls("CDP websocket timed out")
+            hdr = self._read_exact(2, deadline=deadline, stop_event=stop_event)
             fin = bool(hdr[0] & 0x80)
             opcode = hdr[0] & 0x0F
             masked = hdr[1] & 0x80
             n = hdr[1] & 0x7F
             if n == 126:
-                n = struct.unpack("!H", self._read_exact(2))[0]
+                n = struct.unpack("!H", self._read_exact(2, deadline=deadline, stop_event=stop_event))[0]
             elif n == 127:
-                n = struct.unpack("!Q", self._read_exact(8))[0]
-            if n > self.max_bytes:
+                n = struct.unpack("!Q", self._read_exact(8, deadline=deadline, stop_event=stop_event))[0]
+            if opcode >= 0x8:
+                if not fin or n > 125:
+                    raise self.error_cls("CDP websocket invalid control frame")
+            elif opcode == 0x0 and fragments is not None:
+                if frag_size + n > max_bytes:
+                    raise self.error_cls("CDP websocket message exceeds size limit")
+            elif n > max_bytes:
                 raise self.error_cls("CDP websocket message exceeds size limit")
-            mask = self._read_exact(4) if masked else b""
-            payload = self._read_exact(n)
+            mask = self._read_exact(4, deadline=deadline, stop_event=stop_event) if masked else b""
+            payload = self._read_exact(n, deadline=deadline, stop_event=stop_event)
             if masked:
                 payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
             if opcode == 0x8:
                 raise self.error_cls("CDP websocket closed")
             if opcode == 0x9:
+                if deadline is not None:
+                    self.sock.settimeout(min(5.0, max(0.05, deadline - time.monotonic())))
                 self._send_pong(payload)
                 continue
             if opcode == 0xA:
@@ -407,8 +510,6 @@ class _WS:
                 frag_size = len(payload)
             elif opcode == 0x0 and fragments is not None:
                 frag_size += len(payload)
-                if frag_size > self.max_bytes:
-                    raise self.error_cls("CDP websocket message exceeds size limit")
                 fragments.append(payload)
                 if fin:
                     return b"".join(fragments).decode("utf-8", "replace")
@@ -456,7 +557,11 @@ class CDP:
         stop_event=None,
     ):
         ws = cls.ws_cls(ws_url, timeout=timeout, stop_event=stop_event)
-        return cls(ws, session_id=session_id, stop_event=stop_event)
+        try:
+            return cls(ws, session_id=session_id, stop_event=stop_event)
+        except BaseException:
+            ws.close()
+            raise
 
     def __enter__(self):
         return self
@@ -507,24 +612,29 @@ class CDP:
         if use_sid:
             payload["sessionId"] = use_sid
         self.ws.send_text(json.dumps(payload), timeout)
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         while True:
-            remaining = deadline - time.time()
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise self.error_cls("%s timed out" % method)
             pause_until(self.stop_event, stopped_cls=self.stopped_cls)
             if not self.ws.wait(min(remaining, 0.2)):
                 continue
-            raw = self.ws.recv_text(timeout=remaining)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise self.error_cls("%s timed out" % method)
+            raw = self.ws.recv_text(timeout=remaining, stop_event=self.stop_event)
             try:
                 msg = json.loads(raw)
             except (ValueError, json.JSONDecodeError):
                 continue
-            if msg.get("id") != msg_id:
+            if not isinstance(msg, dict) or msg.get("id") != msg_id:
                 continue
             if "error" in msg:
-                err = msg.get("error") or {}
-                raise self.error_cls(err.get("message") or str(err))
+                err = msg.get("error")
+                if isinstance(err, dict):
+                    raise self.error_cls(err.get("message") or str(err))
+                raise self.error_cls(str(err))
             return msg.get("result")
 
     def eval(self, expression: str, timeout: float = 30):
@@ -597,10 +707,10 @@ def connect_target(
     pages = select_targets(
         targets, target_type=target_type, predicate=predicate, require_ws=True
     )
-    deadline = time.time() + timeout
+    deadline = time.monotonic() + timeout
     last_exc = None
     for page in pages:
-        left = deadline - time.time()
+        left = deadline - time.monotonic()
         if left <= 0:
             break
         try:
@@ -689,11 +799,16 @@ def poll_turn_lifecycle(
                 if isinstance(decision, dict):
                     return decision
                 return {"status": "done", "result": decision, "state": state}
-            if (time.monotonic() - started) >= timeout:
+            remaining = timeout - (time.monotonic() - started)
+            if remaining <= 0:
                 if on_timeout is not None:
                     on_timeout(state)
                 return {"status": "timeout", "state": state}
-            pause_until(stop_event, poll_interval, stopped_cls=stopped_cls)
+            pause_until(
+                stop_event,
+                min(poll_interval, max(0.0, remaining)),
+                stopped_cls=stopped_cls,
+            )
     except stopped_cls:
         if on_stop is not None:
             on_stop(last_state)

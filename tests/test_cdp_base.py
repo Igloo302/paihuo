@@ -1,17 +1,24 @@
 """Unit tests for the shared experimental CDP base module (cdp_base.py)."""
 
+import base64
+import hashlib
 import importlib.util
+import inspect
+import json
 import os
 import socket
+import struct
+import sys
 import threading
 import time
 import unittest
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from tests.experimental import FOLDER
+from tests.experimental import FOLDER, load_page
 from tests.harness import free_port
-from tests.stub_cdp import FakeSocket, PageError, StubDevTools
+from tests.stub_cdp import FakeSocket, PageError, StubDevTools, ws_frame
 
 
 def _load_cdp_base(plugin_name="grokbot"):
@@ -23,6 +30,77 @@ def _load_cdp_base(plugin_name="grokbot"):
 
 
 cdp_base = _load_cdp_base()
+
+
+def _make_raw_ws_server(on_client):
+    """Start a local raw-TCP WebSocket server that completes the handshake then calls on_client(conn)."""
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    port = listener.getsockname()[1]
+    stop = threading.Event()
+    conns = []
+
+    def serve():
+        listener.settimeout(0.1)
+        while not stop.is_set():
+            try:
+                conn, _addr = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            conns.append(conn)
+            threading.Thread(target=_handle, args=(conn,), daemon=True).start()
+
+    def _handle(conn):
+        try:
+            conn.settimeout(5)
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            header = buf.split(b"\r\n\r\n", 1)[0].decode("ascii", "replace")
+            key = ""
+            for line in header.splitlines():
+                if line.lower().startswith("sec-websocket-key:"):
+                    key = line.split(":", 1)[1].strip()
+            accept = base64.b64encode(
+                hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+            )
+            conn.sendall(
+                b"HTTP/1.1 101 Switching Protocols\r\n"
+                b"Upgrade: websocket\r\n"
+                b"Connection: Upgrade\r\n"
+                b"Sec-WebSocket-Accept: " + accept + b"\r\n\r\n"
+            )
+            on_client(conn)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+
+    def close():
+        stop.set()
+        try:
+            listener.close()
+        except OSError:
+            pass
+        for c in conns:
+            try:
+                c.close()
+            except OSError:
+                pass
+
+    return port, close
 
 
 class LoopbackValidationTest(unittest.TestCase):
@@ -62,8 +140,19 @@ class LoopbackValidationTest(unittest.TestCase):
             "ws://[::1]:0/devtools/page/1",
             "ws://[::1]:65536/devtools/page/1",
             "ws://::1:9222/devtools/page/1",
+            "ws://[::1]evil:9222/x",
+            "ws://[localhost]:9222/x",
+            "ws://[127.0.0.1]:9222/x",
             "ws://127.0.0.1:9222/a\r\nX-Injected: 1",
             "ws://127.0.0.1:9222/has space",
+            "ws://127.0.0.1:9222/caf\u00e9",
+            "ws://127.0.0.1:9222/\x85",
+            "ws://127.0.0.1:9222/\u00a0",
+            "ws://2130706433:9222/x",
+            "ws://0x7f000001:9222/x",
+            "ws://127.1:9222/x",
+            "ws://0177.0.0.1:9222/x",
+            "ws://[::ffff:127.0.0.1]:9222/x",
             None,
         )
         for url in bad:
@@ -85,6 +174,8 @@ class LoopbackValidationTest(unittest.TestCase):
             "ws://127.0.0.1:9222/json/list",
             "http://example.com:9222/json/list",
             "http://user:pass@127.0.0.1:9222/json/list",
+            "http://[::1]evil:9222/json/list",
+            "http://127.0.0.1:9222/caf\u00e9",
         ):
             with self.assertRaises(cdp_base.CdpError):
                 cdp_base.http_json(bad)
@@ -95,6 +186,97 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
         self.stub = StubDevTools()
         self.addCleanup(self.stub.close)
         self.stub.add_grok_bot()
+
+    def test_opener_has_only_loopback_safe_http_handlers(self):
+        forbidden = (
+            urllib.request.HTTPSHandler,
+            urllib.request.FTPHandler,
+            urllib.request.FileHandler,
+            urllib.request.DataHandler,
+            urllib.request.UnknownHandler,
+        )
+        for handler in cdp_base.OPENER.handlers:
+            self.assertNotIsInstance(handler, forbidden, type(handler))
+
+    def test_http_redirects_are_refused(self):
+        target_hits = []
+
+        class TargetHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                target_hits.append(self.path)
+                body = b'[{"id": "leaked"}]'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        target_srv = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+        self.addCleanup(target_srv.shutdown)
+        self.addCleanup(target_srv.server_close)
+        threading.Thread(target=target_srv.serve_forever, args=(0.01,), daemon=True).start()
+        target_port = target_srv.server_address[1]
+
+        locations = {
+            "/json/list": "http://127.0.0.1:%d/secret" % target_port,
+            "/json/version": "https://example.com/evil",
+            "/perm": "http://127.0.0.1:%d/perm" % target_port,
+        }
+
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                code = 308 if self.path == "/perm" else 302
+                self.send_response(code)
+                self.send_header("Location", locations.get(self.path, "https://example.com/"))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        redir_srv = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        self.addCleanup(redir_srv.shutdown)
+        self.addCleanup(redir_srv.server_close)
+        threading.Thread(target=redir_srv.serve_forever, args=(0.01,), daemon=True).start()
+        redir_port = redir_srv.server_address[1]
+
+        class CustomError(cdp_base.CdpError):
+            pass
+
+        for path in ("/json/list", "/json/version", "/perm"):
+            with self.assertRaisesRegex(CustomError, "redirects are not allowed"):
+                cdp_base.http_json(
+                    "http://127.0.0.1:%d%s" % (redir_port, path),
+                    error_cls=CustomError,
+                )
+        self.assertIsNone(cdp_base.list_targets(redir_port))
+        self.assertIsNone(cdp_base.get_version(redir_port))
+        self.assertEqual(target_hits, [])
+
+    def test_http_json_rejects_oversized_response(self):
+        class BigHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                body = ('{"pad":"' + "a" * 200 + '"}').encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), BigHandler)
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(srv.server_close)
+        threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+        port = srv.server_address[1]
+
+        with mock.patch.object(cdp_base, "HTTP_MAX_BYTES", 64):
+            with self.assertRaisesRegex(cdp_base.CdpError, "exceeds 64 byte limit"):
+                cdp_base.http_json("http://127.0.0.1:%d/json/version" % port)
+            self.assertIsNone(cdp_base.get_version(port))
 
     def test_proxy_env_vars_are_bypassed_for_loopback_http(self):
         dead_port = free_port()
@@ -117,12 +299,15 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
         self.assertEqual(len(targets), 1)
 
     def test_probes_and_classification(self):
-        # 1. Reachable CDP port -> ok
+        # 1. Reachable CDP port -> ok (callable app_running evaluated consistently)
         self.assertTrue(cdp_base.port_is_open(self.stub.port))
-        ok = cdp_base.classify_cdp_port(self.stub.port, app_running=True)
+        ok = cdp_base.classify_cdp_port(self.stub.port, app_running=lambda: True)
         self.assertEqual(ok["status"], "ok")
         self.assertTrue(ok["port_open"])
         self.assertTrue(ok["cdp_ready"])
+        self.assertIs(ok["app_running"], True)
+        ok_none = cdp_base.classify_cdp_port(self.stub.port, app_running=None)
+        self.assertIsNone(ok_none["app_running"])
 
         # 2. Closed port + app_running=False -> app_not_running
         closed_port = free_port()
@@ -146,7 +331,7 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
         self.assertFalse(unknown["port_open"])
         self.assertIsNone(unknown["app_running"])
 
-        # 5. Open TCP port that does not answer CDP HTTP -> connection_failure
+        # 5. Open TCP port that returns HTTP 404 -> connection_failure
         non_cdp = StubDevTools()
         non_cdp.http = False
         self.addCleanup(non_cdp.close)
@@ -158,12 +343,47 @@ class ProxyBypassAndProbeTest(unittest.TestCase):
         self.assertTrue(conn_fail["port_open"])
         self.assertFalse(conn_fail["cdp_ready"])
 
+    def test_non_http_tcp_listener_returns_connection_failure(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(8)
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def serve():
+            listener.settimeout(0.1)
+            while not stop.is_set():
+                try:
+                    conn, _addr = listener.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                try:
+                    conn.sendall(b"NOT-HTTP\r\n")
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+        self.assertIsNone(cdp_base.list_targets(port, timeout=1))
+        self.assertIsNone(cdp_base.get_version(port, timeout=1))
+        result = cdp_base.classify_cdp_port(port, app_running=True, timeout=1)
+        self.assertEqual(result["status"], "connection_failure")
+        self.assertTrue(result["port_open"])
+        self.assertFalse(result["cdp_ready"])
+
 
 class CdpClientTest(unittest.TestCase):
     def setUp(self):
         self.stub = StubDevTools()
         self.addCleanup(self.stub.close)
         self.stub.add_grok_bot()
+        self.stub.add_doubao()
 
     def test_connect_eval_ping_fragmented_close_and_reconnect(self):
         self.stub.fragment_size = 11
@@ -205,7 +425,210 @@ class CdpClientTest(unittest.TestCase):
         cdp.close()
         cdp.close()
 
+    def test_plugin_cdp_subclasses_connect_and_guard_socket_leak(self):
+        gb = load_page("grokbot")
+        db = load_page("doubao")
+        gw = load_page("gemini")
+
+        gb_cdp = gb.CDP.connect(self.stub.ws("page/grok"), timeout=5)
+        try:
+            self.assertTrue(gb_cdp.eval('document.querySelector(".sand-agent-item") !== null'))
+        finally:
+            gb_cdp.close()
+
+        db_cdp = db.CDP.connect(self.stub.ws("page/doubao"), timeout=5)
+        try:
+            st = db_cdp.eval("(() => ({ hasSidebar: true }))()")
+            self.assertTrue(st["hasSidebar"])
+        finally:
+            db_cdp.close()
+
+        # Verify CDP.connect closes the underlying WebSocket if __init__ fails.
+        closed = []
+
+        class FailingCDP(cdp_base.CDP):
+            def __init__(self, ws, session_id=None, stop_event=None):
+                raise RuntimeError("init failed")
+
+        class TrackWS:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def close(self):
+                closed.append(True)
+
+        FailingCDP.ws_cls = TrackWS
+        with self.assertRaisesRegex(RuntimeError, "init failed"):
+            FailingCDP.connect("ws://127.0.0.1:1/x")
+        self.assertEqual(closed, [True])
+
+        # Verify gemini_web._WS keeps default timeout=10 and respects dynamic WS_MAX_BYTES.
+        self.assertEqual(inspect.signature(gw._WS.__init__).parameters["timeout"].default, 10)
+        with mock.patch.object(gw, "WS_MAX_BYTES", 8):
+            ws = gw._WS.__new__(gw._WS)
+            ws.sock = FakeSocket()
+            ws._rx = bytearray(ws_frame(0x81, b"123456789"))
+            with self.assertRaisesRegex(gw.GeminiWebError, "exceeds size limit"):
+                ws.recv_text(timeout=1)
+
+    def test_plugin_import_does_not_mutate_sys_path_or_share_cdp_base(self):
+        before_path = list(sys.path)
+        sys.modules.pop("cdp_base", None)
+        pages = [load_page(name) for name in ("grokbot", "doubao", "gemini")]
+        self.assertEqual(sys.path, before_path)
+        self.assertNotIn("cdp_base", sys.modules)
+        self.assertEqual(len({id(p.cdp_base) for p in pages}), 3)
+
+    def test_pong_then_silence_respects_stop_event_and_total_deadline(self):
+        sent_pong = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def on_client(conn):
+            conn.sendall(ws_frame(0x8A, b"pong"))
+            sent_pong.set()
+            release.wait(10)
+
+        port, close_srv = _make_raw_ws_server(on_client)
+        self.addCleanup(close_srv)
+
+        stop = threading.Event()
+        ws = cdp_base._WS("ws://127.0.0.1:%d/devtools/page/1" % port, timeout=5, stop_event=stop)
+        self.addCleanup(ws.close)
+        self.assertTrue(sent_pong.wait(5))
+
+        def trigger_stop():
+            time.sleep(0.1)
+            stop.set()
+
+        threading.Thread(target=trigger_stop, daemon=True).start()
+        t0 = time.monotonic()
+        with self.assertRaises(cdp_base.CdpStopped):
+            ws.recv_text(timeout=10, stop_event=stop)
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+        # Periodic PONG frames must not reset the total deadline indefinitely.
+        stop_pongs = threading.Event()
+        self.addCleanup(stop_pongs.set)
+
+        def flood_pongs(conn):
+            while not stop_pongs.is_set():
+                try:
+                    conn.sendall(ws_frame(0x8A, b"p"))
+                except OSError:
+                    break
+                time.sleep(0.05)
+
+        port2, close_srv2 = _make_raw_ws_server(flood_pongs)
+        self.addCleanup(close_srv2)
+        ws2 = cdp_base._WS("ws://127.0.0.1:%d/devtools/page/1" % port2, timeout=5)
+        self.addCleanup(ws2.close)
+        t0 = time.monotonic()
+        with self.assertRaisesRegex(cdp_base.CdpError, "timed out"):
+            ws2.recv_text(timeout=0.35)
+        self.assertLess(time.monotonic() - t0, 1.5)
+
+    def test_ws_bounded_handshake_control_frames_and_max_bytes(self):
+        # 1. Oversized WS handshake rejected cleanly.
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(2)
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+
+        def huge_handshake():
+            try:
+                conn, _addr = listener.accept()
+            except OSError:
+                return
+            try:
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nX-Pad: " + b"A" * 1024)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+        threading.Thread(target=huge_handshake, daemon=True).start()
+        with mock.patch.object(cdp_base, "WS_HANDSHAKE_MAX_BYTES", 256):
+            with self.assertRaisesRegex(cdp_base.CdpError, "handshake exceeds size limit"):
+                cdp_base._WS("ws://127.0.0.1:%d/devtools/page/1" % port, timeout=3)
+
+        # 2. Control frame with n > 125 or fin=0 rejected BEFORE reading payload.
+        for bad_hdr in (
+            struct.pack("!BBH", 0x89, 126, 126),  # PING with len=126, no payload sent
+            struct.pack("!BB", 0x09, 2),          # Fragmented PING (fin=0), no payload sent
+        ):
+            ws = cdp_base._WS.__new__(cdp_base._WS)
+            ws.sock = FakeSocket()
+            ws._rx = bytearray(bad_hdr)
+            with self.assertRaisesRegex(cdp_base.CdpError, "invalid control frame"):
+                ws.recv_text(timeout=1)
+
+        # 3. max_bytes exact boundary vs +1 rejection BEFORE reading payload.
+        ws_ok = cdp_base._WS.__new__(cdp_base._WS)
+        ws_ok.sock = FakeSocket()
+        ws_ok.max_bytes = 10
+        ws_ok._rx = bytearray(ws_frame(0x81, b"0123456789"))
+        self.assertEqual(ws_ok.recv_text(timeout=1), "0123456789")
+
+        # Single frame header claims 11 bytes (> max_bytes=10) with NO payload bytes present:
+        # must fail on size limit rather than attempting to read 11 bytes (which would hit closed).
+        ws_big = cdp_base._WS.__new__(cdp_base._WS)
+        ws_big.sock = FakeSocket()
+        ws_big.max_bytes = 10
+        ws_big._rx = bytearray(struct.pack("!BB", 0x81, 11))
+        with self.assertRaisesRegex(cdp_base.CdpError, "exceeds size limit"):
+            ws_big.recv_text(timeout=1)
+
+        # Fragmented frame: 6 + 4 == 10 succeeds; 6 + 5 > 10 fails BEFORE reading 5 bytes.
+        ws_frag_ok = cdp_base._WS.__new__(cdp_base._WS)
+        ws_frag_ok.sock = FakeSocket()
+        ws_frag_ok.max_bytes = 10
+        ws_frag_ok._rx = bytearray(ws_frame(0x01, b"123456") + ws_frame(0x80, b"7890"))
+        self.assertEqual(ws_frag_ok.recv_text(timeout=1), "1234567890")
+
+        ws_frag_big = cdp_base._WS.__new__(cdp_base._WS)
+        ws_frag_big.sock = FakeSocket()
+        ws_frag_big.max_bytes = 10
+        ws_frag_big._rx = bytearray(ws_frame(0x01, b"123456") + struct.pack("!BB", 0x80, 5))
+        with self.assertRaisesRegex(cdp_base.CdpError, "exceeds size limit"):
+            ws_frag_big.recv_text(timeout=1)
+
+    def test_cdp_send_guards_non_dict_messages_and_errors(self):
+        class FakeWS:
+            def __init__(self, replies):
+                self.replies = list(replies)
+                self.sent = []
+
+            def send_text(self, text, timeout=30):
+                self.sent.append(text)
+
+            def wait(self, timeout):
+                return bool(self.replies)
+
+            def recv_text(self, timeout=None, stop_event=None):
+                return self.replies.pop(0)
+
+            def close(self):
+                pass
+
+        ws = FakeWS(["[]", "123", json.dumps({"id": 1, "result": {"ok": True}})])
+        self.assertEqual(cdp_base.CDP(ws).send("Test.ok"), {"ok": True})
+
+        ws_err = FakeWS([json.dumps({"id": 1, "error": "plain string error"})])
+        with self.assertRaisesRegex(cdp_base.CdpError, "plain string error"):
+            cdp_base.CDP(ws_err).send("Test.fail")
+
     def test_connect_and_eval_timeout_and_stop(self):
+        # Stop event set before dialing must not even call socket.create_connection.
+        pre_stop = threading.Event()
+        pre_stop.set()
+        with mock.patch.object(cdp_base.socket, "create_connection") as dial:
+            with self.assertRaises(cdp_base.CdpStopped):
+                cdp_base._WS("ws://127.0.0.1:9999/test", stop_event=pre_stop)
+            dial.assert_not_called()
+
         # Silent server that accepts TCP but never completes WS handshake.
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
@@ -345,17 +768,19 @@ class HelpersAndLifecycleTest(unittest.TestCase):
         )
         self.assertEqual(res, {"status": "done", "result": "ok"})
 
-        # Timeout
+        # Timeout clamps sleep to remaining timeout even when poll_interval is large.
         timed_out = []
+        t0 = time.monotonic()
         res_to = cdp_base.poll_turn_lifecycle(
             lambda: {"done": False},
             lambda _st: None,
-            timeout=0.03,
-            poll_interval=0.01,
+            timeout=0.05,
+            poll_interval=10.0,
             on_timeout=lambda st: timed_out.append(st),
         )
         self.assertEqual(res_to["status"], "timeout")
         self.assertEqual(len(timed_out), 1)
+        self.assertLess(time.monotonic() - t0, 1.0)
 
         # Stop event
         stop = threading.Event()
