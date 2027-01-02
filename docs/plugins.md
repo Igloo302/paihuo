@@ -1,8 +1,8 @@
 # 写一个插件 / Writing a plugin
 
-中文在前，英文在后，内容相同。怎么安装和启用插件，见 [README](../README.md#插件--plugins)。
+中文在前，英文在后，内容相同。怎么安装和启用插件，见 [README](../README.md#插件--plugins)。若要编写无常驻进程的短命子进程适配器（Protocol v1）并用 `paihuo plugin test` 验证，见 [`docs/adapter-v1.md`](adapter-v1.md)。
 
-Chinese first, then [English](#english), with the same content. How to install and enable a plugin is in the [README](../README.md#插件--plugins).
+Chinese first, then [English](#english), with the same content. How to install and enable a plugin is in the [README](../README.md#插件--plugins). For short-lived subprocess adapters (Protocol v1) and `paihuo plugin test`, see [`docs/adapter-v1.md`](adapter-v1.md).
 
 ---
 

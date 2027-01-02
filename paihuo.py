@@ -103,7 +103,7 @@ UINT = re.compile(r"[0-9]{1,4000}")
 ISO_TIME = re.compile(
     r"(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d:\d\d)(\.\d+)?(Z|[+-]\d\d:?\d\d)?"
 )
-LOCAL_SID = re.compile(r"(?:acp|cli|a2a|grokbot|gemini|doubao)-[0-9a-z-]+")
+LOCAL_SID = re.compile(r"(?:acp|cli|a2a|sub|grokbot|gemini|doubao)-[0-9a-z-]+")
 # Targets that were a part of paihuo and are plugins now, to be found in experimental/.
 MOVED = ("grokbot", "gemini", "doubao")
 MOVED_HINT = (
@@ -1131,6 +1131,11 @@ def is_a2a_entry(entry):
     return isinstance(entry, dict) and entry.get("kind") == "a2a"
 
 
+def is_sub_entry(entry):
+    """A session run by a short-lived subprocess-v1 adapter plugin."""
+    return isinstance(entry, dict) and entry.get("kind") == "sub"
+
+
 def is_node_entry(entry):
     """A session that this paihuo started on another machine."""
     return isinstance(entry, dict) and isinstance(entry.get("node"), str)
@@ -1142,6 +1147,7 @@ def is_local_entry(entry):
         is_acp_entry(entry)
         or is_cli_entry(entry)
         or is_a2a_entry(entry)
+        or is_sub_entry(entry)
         or is_moved_entry(entry)
     )
 
@@ -1169,13 +1175,17 @@ def resolve_a2a_sid(sid):
     return _resolve_sid(sid, is_a2a_entry)
 
 
+def resolve_sub_sid(sid):
+    return _resolve_sid(sid, is_sub_entry)
+
+
 def resolve_local_sid(sid):
     return _resolve_sid(sid, is_local_entry)
 
 
 def local_sid_error(sid):
     """Reject a local sid that names no session, or more than one."""
-    local = ("acp-", "cli-", "a2a-", "grokbot-", "gemini-", "doubao-")
+    local = ("acp-", "cli-", "a2a-", "sub-", "grokbot-", "gemini-", "doubao-")
     if not sid.startswith(local) or resolve_local_sid(sid):
         return None
     sessions = load_registry().get("sessions") or {}
@@ -1191,6 +1201,10 @@ def live_state(sid):
     client = client or live_remote(sid)
     if client is not None:
         return client.state()
+    with SUB_LIVE_LOCK:
+        sub_job = SUB_LIVE.get(sid)
+    if sub_job is not None:
+        return sub_job.state()
     with CLI_LIVE_LOCK:
         job = CLI_LIVE.get(sid)
         return cli_job_state(job) if job is not None else None
@@ -1205,6 +1219,10 @@ def live_done_event(sid):
     remote = live_remote(sid)
     if remote is not None:
         return remote.done
+    with SUB_LIVE_LOCK:
+        sub_job = SUB_LIVE.get(sid)
+    if sub_job is not None:
+        return sub_job.done
     with CLI_LIVE_LOCK:
         job = CLI_LIVE.get(sid)
     return job["done"] if job is not None else None
@@ -1215,6 +1233,8 @@ def local_kind(entry):
         return "cli"
     if is_a2a_entry(entry):
         return "a2a"
+    if is_sub_entry(entry):
+        return "sub"
     if is_moved_entry(entry):
         return entry["kind"]
     return "acp"
@@ -2658,6 +2678,9 @@ def stop_all(reason):
     with REMOTE_LOCK:
         turns = list(REMOTE_LIVE.values())
     calls += [(turn.stop, (reason,)) for turn in turns]
+    with SUB_LIVE_LOCK:
+        sub_jobs = list(SUB_LIVE.values())
+    calls += [(job.stop, (reason,)) for job in sub_jobs]
     threads = [
         threading.Thread(target=func, args=args, daemon=True) for func, args in calls
     ]
@@ -3133,6 +3156,7 @@ def archive_local(sid):
         client.stop()
     ended = stop_cli_job(real)
     remote_stop(real)
+    sub_stop(real)
     entry = update_registry_session(real, {"archived": True, "expired": True})
     payload = {"exit_code": 0, "stdout": "", "stderr": ""}
     if acp_runs_on(real, entry) or (not ended and cli_runs_on(real, entry)):
@@ -6195,6 +6219,8 @@ def exec_send(body, hop=False):
         reply = send(sid, text)
         if reply is not None:
             return reply[0], name_ignored(reply[1], options, options)
+    if resolve_sub_sid(sid) is not None:
+        return 400, {"error": "sub session cannot send"}
     if _resolve_sid(sid, is_moved_entry):
         return 410, {"error": MOVED_SESSION}
     # Not before: the clean-up may just have removed the session.
@@ -6219,7 +6245,7 @@ def exec_stop(body, hop=False):
     problem = local_sid_error(sid)
     if problem is not None:
         return problem
-    for stop in (acp_stop, cli_stop, remote_stop):
+    for stop in (acp_stop, cli_stop, remote_stop, sub_stop):
         reply = stop(sid)
         if reply is not None:
             return reply
@@ -6615,7 +6641,7 @@ def health_payload():
             "acp": count_targets(ACP_TARGETS_PATH, load_acp_targets),
             "cli": count_targets(CLI_TARGETS_PATH, load_cli_targets),
             "a2a": count_targets(A2A_TARGETS_PATH, load_a2a_targets),
-            "plugins": count_targets(PLUGINS_PATH, plugin_target_rows),
+            "plugins": count_targets(PLUGINS_PATH, health_plugin_targets),
             "nodes": count_targets(NODES_PATH, load_nodes),
         },
         "island": state,
@@ -8576,8 +8602,648 @@ def plugin_config(data, folder, permission, timeout):
     }
 
 
+SUB_LIVE = {}
+SUB_LIVE_LOCK = threading.Lock()
+SUB_MAX_CONCURRENT = 4
+SUB_DISCOVER_CACHE = {}
+SUB_DISCOVER_CACHE_LOCK = threading.Lock()
+SUB_DISCOVER_TTL_SEC = 10.0
+
+
+def _adapter_v1_module():
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import paihuo_adapter_v1
+
+    return paihuo_adapter_v1
+
+
+def _resolve_sub_adapter_path(name, entry):
+    if "path" in entry:
+        raw_path = entry.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip() or "\0" in raw_path:
+            return None, "path in plugins.json must be a non-empty file path"
+        expanded = os.path.expanduser(raw_path.strip())
+        resolved = (
+            expanded
+            if os.path.isabs(expanded)
+            else os.path.abspath(os.path.join(BASE_DIR, expanded))
+        )
+        return resolved, ""
+    expected_bin = "paihuo-adapter-" + name
+    for cand in (
+        os.path.join(PLUGINS_DIR, name, expected_bin),
+        os.path.join(PLUGINS_DIR, expected_bin),
+        shutil.which(expected_bin),
+    ):
+        if cand and os.path.isfile(cand):
+            return os.path.abspath(cand), ""
+    return None, "adapter executable %s not found" % expected_bin
+
+
+def _validate_sub_entry_static(v1, name, entry):
+    """Validate a subprocess-v1 plugins.json entry without spawning or creating directories."""
+    problems = []
+    permission = entry.get("permission")
+    if permission not in ("work", "readonly"):
+        problems.append("permission in plugins.json must be work or readonly")
+    timeout = parse_target_timeout(entry.get("timeout"), ACP_TURN_HARD_SEC)
+    if timeout is None:
+        problems.append(
+            "timeout in plugins.json must be a whole number of seconds from 1 to %d"
+            % TARGET_TIMEOUT_MAX_SEC
+        )
+    concurrent = entry.get("concurrent")
+    if concurrent is not None and (type(concurrent) is not int or concurrent < 1):
+        problems.append("concurrent in plugins.json must be a whole number from 1")
+    declared_env = entry.get("env")
+    if not is_list_of(declared_env, matches(ENV_NAME)):
+        problems.append("env in plugins.json must be a list of environment variable names")
+    if not v1.ADAPTER_NAME_RE.fullmatch(name):
+        problems.append("name in plugins.json must match ^[a-z0-9][a-z0-9-]{0,31}$")
+    elif name in PLUGIN_RESERVED:
+        problems.append("the name %s is reserved" % shown(name))
+
+    path, path_err = _resolve_sub_adapter_path(name, entry)
+    if path_err:
+        problems.append(path_err)
+    elif path is not None:
+        name_ok, parsed_name, name_err = v1.validate_adapter_name(path)
+        if not name_ok:
+            problems.append(name_err)
+        elif parsed_name != name:
+            problems.append(
+                "adapter executable %r does not match plugins.json name %r"
+                % (os.path.basename(path), name)
+            )
+        if not os.path.isfile(path):
+            problems.append("adapter executable does not exist: %s" % path)
+        elif not os.access(path, os.X_OK):
+            problems.append("adapter executable is not executable: %s" % path)
+    return problems, permission, timeout, concurrent, declared_env or [], path
+
+
+def _sub_discover_cache_key(path, declared_env):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (path, st.st_mtime_ns, st.st_size, tuple(declared_env or ()), BASE_DIR)
+
+
+def _cached_sub_discover(cache_key):
+    if cache_key is None:
+        return None
+    now = time.monotonic()
+    with SUB_DISCOVER_CACHE_LOCK:
+        hit = SUB_DISCOVER_CACHE.get(cache_key)
+        if hit is not None and (now - hit[0]) < SUB_DISCOVER_TTL_SEC:
+            return hit[1]
+    return None
+
+
+def load_sub_plugin(name, entry):
+    """Load an allowlisted short-lived subprocess-v1 adapter listed in plugins.json."""
+    try:
+        v1 = _adapter_v1_module()
+    except ModuleNotFoundError:
+        return {"name": name, "problem": "paihuo_adapter_v1.py is missing"}
+
+    problems, permission, timeout, concurrent, declared_env, path = _validate_sub_entry_static(
+        v1, name, entry
+    )
+    if problems:
+        return {"name": name, "problem": "; ".join(problems)}
+
+    state_dir = os.path.join(BASE_DIR, "adapter-state", name)
+    cache_key = _sub_discover_cache_key(path, declared_env)
+    disc = _cached_sub_discover(cache_key)
+    from_cache = disc is not None
+    if disc is None:
+        # Refresh TOKEN_ENV_NAMES before invoking discover.
+        child_env()
+        try:
+            os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        except OSError as exc:
+            return {"name": name, "problem": "cannot create adapter state dir: %s" % exc}
+
+        disc = v1.run_adapter_op(
+            path,
+            "discover",
+            {},
+            state_dir=state_dir,
+            timeout_ms=v1.DISCOVER_TIMEOUT_MS,
+            declared_env=declared_env,
+            test_mode=False,
+            base_dir=BASE_DIR,
+            extra_secret_names=TOKEN_ENV_NAMES.copy(),
+        )
+
+    if not disc.ok or not isinstance(disc.data, dict):
+        msg = (disc.error or {}).get("message") or disc.code
+        return {"name": name, "problem": "discover failed (%s): %s" % (disc.code, msg)}
+
+    schema_errs = v1.validate_discover_schema(disc.data, expected_name=name)
+    if schema_errs:
+        return {"name": name, "problem": "; ".join(schema_errs)}
+
+    tier = disc.data.get("tier") or ADAPTER_TIER_STANDARD
+    if tier == ADAPTER_TIER_EXPERIMENTAL and not experimental_enabled(name):
+        return {"name": name, "problem": EXPERIMENTAL_OFF}
+
+    status = disc.data.get("status")
+    if status != "ready":
+        hints = [
+            str(disc.data.get(k)).strip()
+            for k in ("auth_hint", "hint")
+            if isinstance(disc.data.get(k), str) and disc.data.get(k).strip()
+        ]
+        detail = status + (": " + "; ".join(hints) if hints else "")
+        return {"name": name, "problem": detail}
+
+    if not from_cache and cache_key is not None:
+        now = time.monotonic()
+        with SUB_DISCOVER_CACHE_LOCK:
+            expired = [k for k, v in SUB_DISCOVER_CACHE.items() if (now - v[0]) >= SUB_DISCOVER_TTL_SEC]
+            for k in expired:
+                SUB_DISCOVER_CACHE.pop(k, None)
+            SUB_DISCOVER_CACHE[cache_key] = (now, disc)
+
+    raw_targets = disc.data.get("targets")
+    targets = raw_targets if are_plugin_targets(raw_targets) else ["default"]
+    caps = disc.data.get("capabilities") if isinstance(disc.data.get("capabilities"), dict) else {}
+    raw_accepts = caps.get("accepts")
+    accepts = (
+        [k for k in raw_accepts if k in PLUGIN_OPTIONS]
+        if isinstance(raw_accepts, list)
+        else []
+    )
+    return {
+        "protocol": "subprocess-v1",
+        "name": name,
+        "plugin": name,
+        "version": disc.data["version"],
+        "path": path,
+        "state_dir": state_dir,
+        "targets": targets,
+        "accepts": accepts,
+        "accepts_on_send": [],
+        "choices": {},
+        "capabilities": caps,
+        "multi_turn": False,
+        "concurrent": concurrent,
+        "env": declared_env,
+        "files": False,
+        "tier": tier,
+        "permission": permission,
+        "timeout": timeout,
+    }
+
+
+def health_plugin_targets():
+    """Read-only plugin target count for unauthenticated GET /health.
+
+    Never creates state directories or spawns subprocess-v1 `discover`.
+    """
+    entries, problem = read_json_file(PLUGINS_PATH)
+    if problem or not isinstance(entries, list):
+        return []
+    seen = {}
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip()
+        if name in seen:
+            seen[name] = None  # duplicate entry is unusable
+        else:
+            seen[name] = entry
+    total = 0
+    for name, entry in seen.items():
+        if entry is None:
+            continue
+        if entry.get("protocol") == "subprocess-v1":
+            try:
+                v1 = _adapter_v1_module()
+            except ModuleNotFoundError:
+                continue
+            problems, _perm, _to, _conc, declared_env, path = _validate_sub_entry_static(
+                v1, name, entry
+            )
+            if problems or path is None:
+                continue
+            cached = _cached_sub_discover(_sub_discover_cache_key(path, declared_env))
+            if cached is not None:
+                if not cached.ok or not isinstance(cached.data, dict):
+                    continue
+                if v1.validate_discover_schema(cached.data, expected_name=name):
+                    continue
+                tier = cached.data.get("tier") or ADAPTER_TIER_STANDARD
+                if tier == ADAPTER_TIER_EXPERIMENTAL and not experimental_enabled(name):
+                    continue
+                if cached.data.get("status") != "ready":
+                    continue
+                raw_targets = cached.data.get("targets")
+                targets = raw_targets if are_plugin_targets(raw_targets) else ["default"]
+                total += len(targets)
+            else:
+                total += 1
+        else:
+            plugin = load_plugin(name, entry)
+            total += len(plugin.get("targets", ()))
+    return [None] * total
+
+
+class SubAdapterJob(object):
+    """Lifecycle runner for one short-lived subprocess-v1 adapter task."""
+
+    def __init__(self, sid, plugin, target_name, prompt, cwd, options):
+        self.sid = sid
+        self.plugin = plugin
+        self.target_name = target_name
+        self.prompt = prompt
+        self.cwd = cwd
+        self.options = dict(options)
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.cancel_event = threading.Event()
+        self.stopped = False
+        self.reason = ""
+        self.activity = "processing"
+        self.result = None
+        self.duration = None
+        self.job_id = sid
+        self.active_proc = None
+        self._cancel_invoked = False
+        self.began = time.monotonic()
+
+    def state(self):
+        with self.lock:
+            return {
+                "activity": self.activity,
+                "result": self.result,
+                "duration_sec": self.duration,
+            }
+
+    def _is_stopped(self):
+        with self.lock:
+            return self.stopped
+
+    def _stopped_outcome(self):
+        with self.lock:
+            reason = self.reason
+        act = "failed" if reason else "done"
+        res_txt = ("FAIL " + reason) if reason else FAIL_STOPPED
+        return act, res_txt
+
+    def _set_proc(self, proc):
+        with self.lock:
+            if self.stopped:
+                kill_now = True
+            else:
+                self.active_proc = proc
+                kill_now = False
+        if kill_now:
+            try:
+                v1 = _adapter_v1_module()
+                v1.terminate_process_group(proc, grace_ms=v1.KILL_GRACE_MS)
+            except Exception:
+                pass
+
+    def _clear_proc(self):
+        with self.lock:
+            self.active_proc = None
+
+    def _write_log(self, text):
+        try:
+            ensure_logs_dir()
+            with open_private(acp_log_path(self.sid), os.O_TRUNC) as fh:
+                fh.write(text or "")
+        except OSError as exc:
+            sys.stderr.write("cannot write adapter log for %r: %s\n" % (self.sid, exc))
+
+    def _finish(self, activity, result_text, log_text=None):
+        elapsed = round(max(0.0, time.monotonic() - self.began), 2)
+        with self.lock:
+            if self.stopped:
+                reason = self.reason
+                activity = "failed" if reason else "done"
+                result_text = ("FAIL " + reason) if reason else FAIL_STOPPED
+                if log_text is None:
+                    log_text = result_text + "\n"
+            self.activity = activity
+            self.result = result_text
+            self.duration = elapsed
+        if log_text is not None:
+            self._write_log(log_text)
+        fields = {
+            "activity": activity,
+            "result": result_text,
+            "settled": True,
+            "expired": True,
+            "duration_sec": elapsed,
+        }
+        try:
+            record_end(self.sid, fields)
+        except OSError as exc:
+            sys.stderr.write("cannot record adapter end for %r: %s\n" % (self.sid, exc))
+        with SUB_LIVE_LOCK:
+            SUB_LIVE.pop(self.sid, None)
+        self.done.set()
+        notify_events("session")
+
+    def stop(self, reason=""):
+        with self.lock:
+            self.stopped = True
+            if reason and not self.reason:
+                self.reason = reason
+            proc = self.active_proc
+        self.cancel_event.set()
+        wait_sec = 12.0
+        try:
+            v1 = _adapter_v1_module()
+            wait_sec = (v1.DEFAULT_CANCEL_TIMEOUT_MS / 1000.0) + 2.0
+            if proc is not None:
+                v1.terminate_process_group(proc, grace_ms=v1.KILL_GRACE_MS)
+        except Exception:
+            pass
+        self.done.wait(wait_sec)
+
+    def _invoke_cancel(self, v1):
+        caps = self.plugin.get("capabilities") or {}
+        if caps.get("cancel") is not True:
+            return
+        with self.lock:
+            if self._cancel_invoked or not self.job_id:
+                return
+            self._cancel_invoked = True
+            jid = self.job_id
+        v1.run_adapter_op(
+            self.plugin["path"],
+            "cancel",
+            {"job_id": jid},
+            state_dir=self.plugin["state_dir"],
+            timeout_ms=v1.DEFAULT_CANCEL_TIMEOUT_MS,
+            declared_env=self.plugin["env"],
+            test_mode=False,
+            base_dir=BASE_DIR,
+            extra_secret_names=TOKEN_ENV_NAMES.copy(),
+            cwd=self.cwd,
+        )
+
+    def run(self):
+        v1 = _adapter_v1_module()
+        timeout_sec = self.plugin["timeout"]
+        timeout_ms = int(timeout_sec * 1000)
+        deadline = self.began + timeout_sec
+        child_env()
+        try:
+            os.makedirs(self.plugin["state_dir"], mode=0o700, exist_ok=True)
+        except OSError as exc:
+            res_txt = ("FAIL INTERNAL_ERROR: %s" % one_line(exc))[:CLI_RESULT_MAX]
+            self._finish("failed", res_txt, log_text=res_txt + "\n")
+            return
+
+        if self._is_stopped():
+            act, res_txt = self._stopped_outcome()
+            self._finish(act, res_txt, log_text=res_txt + "\n")
+            return
+
+        req = {
+            "job_id": self.job_id,
+            "prompt": self.prompt,
+            "target": self.target_name,
+            "permission": self.plugin["permission"],
+            "timeout_ms": timeout_ms,
+            "max_chars": CLI_RESULT_MAX,
+            "async": False,
+        }
+        if self.cwd:
+            req["cwd"] = self.cwd
+        for key in ("model", "effort"):
+            if key in self.options:
+                req[key] = self.options[key]
+
+        try:
+            start_res = v1.run_adapter_op(
+                self.plugin["path"],
+                "start",
+                req,
+                state_dir=self.plugin["state_dir"],
+                timeout_ms=timeout_ms,
+                declared_env=self.plugin["env"],
+                test_mode=False,
+                base_dir=BASE_DIR,
+                extra_secret_names=TOKEN_ENV_NAMES.copy(),
+                cwd=self.cwd,
+                on_spawn=self._set_proc,
+                on_after_reap=self._clear_proc,
+            )
+            self._clear_proc()
+
+            if start_res.ok and isinstance(start_res.data, dict) and start_res.data.get("job_id"):
+                with self.lock:
+                    self.job_id = str(start_res.data["job_id"])
+
+            if self._is_stopped():
+                self._invoke_cancel(v1)
+                act, res_txt = self._stopped_outcome()
+                self._finish(act, res_txt, log_text=res_txt + "\n")
+                return
+
+            if not start_res.ok or not isinstance(start_res.data, dict):
+                if start_res.timed_out:
+                    self._invoke_cancel(v1)
+                msg = (start_res.error or {}).get("message") or start_res.code
+                res_txt = ("FAIL %s: %s" % (start_res.code, msg))[:CLI_RESULT_MAX]
+                diag = res_txt + ("\n" + start_res.stderr_tail if start_res.stderr_tail else "\n")
+                self._finish("failed", res_txt, log_text=diag)
+                return
+
+            with self.lock:
+                jid = self.job_id
+            status = start_res.data.get("status")
+            poll_delay = 0.1
+
+            while status in ("running", "queued"):
+                if self._is_stopped():
+                    self._invoke_cancel(v1)
+                    act, res_txt = self._stopped_outcome()
+                    self._finish(act, res_txt, log_text=res_txt + "\n")
+                    return
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    self._invoke_cancel(v1)
+                    res_txt = "FAIL TIMEOUT: adapter timed out after %ss" % timeout_sec
+                    self._finish("failed", res_txt, log_text=res_txt + "\n")
+                    return
+                self.cancel_event.wait(min(poll_delay, remaining))
+                poll_delay = min(1.5, poll_delay * 1.5)
+                if self._is_stopped():
+                    self._invoke_cancel(v1)
+                    act, res_txt = self._stopped_outcome()
+                    self._finish(act, res_txt, log_text=res_txt + "\n")
+                    return
+                poll_res = v1.run_adapter_op(
+                    self.plugin["path"],
+                    "poll",
+                    {"job_id": jid},
+                    state_dir=self.plugin["state_dir"],
+                    timeout_ms=v1.POLL_TIMEOUT_MS,
+                    declared_env=self.plugin["env"],
+                    test_mode=False,
+                    base_dir=BASE_DIR,
+                    extra_secret_names=TOKEN_ENV_NAMES.copy(),
+                    cwd=self.cwd,
+                    on_spawn=self._set_proc,
+                    on_after_reap=self._clear_proc,
+                )
+                self._clear_proc()
+                if self._is_stopped():
+                    self._invoke_cancel(v1)
+                    act, res_txt = self._stopped_outcome()
+                    self._finish(act, res_txt, log_text=res_txt + "\n")
+                    return
+                if not poll_res.ok or not isinstance(poll_res.data, dict):
+                    self._invoke_cancel(v1)
+                    msg = (poll_res.error or {}).get("message") or poll_res.code
+                    res_txt = ("FAIL %s: %s" % (poll_res.code, msg))[:CLI_RESULT_MAX]
+                    self._finish("failed", res_txt, log_text=res_txt + "\n")
+                    return
+                status = poll_res.data.get("status")
+
+            if status == "cancelled":
+                res_txt = FAIL_STOPPED
+                self._finish("done", res_txt, log_text=res_txt + "\n")
+                return
+
+            if status != "done":
+                res_txt = ("FAIL %s" % (status or "failed"))[:CLI_RESULT_MAX]
+                self._finish("failed", res_txt, log_text=res_txt + "\n")
+                return
+
+            if self._is_stopped():
+                self._invoke_cancel(v1)
+                act, res_txt = self._stopped_outcome()
+                self._finish(act, res_txt, log_text=res_txt + "\n")
+                return
+
+            ext_res = v1.run_adapter_op(
+                self.plugin["path"],
+                "extract",
+                {"job_id": jid, "include_raw": True, "max_chars": CLI_RESULT_MAX},
+                state_dir=self.plugin["state_dir"],
+                timeout_ms=v1.DEFAULT_EXTRACT_TIMEOUT_MS,
+                declared_env=self.plugin["env"],
+                test_mode=False,
+                base_dir=BASE_DIR,
+                extra_secret_names=TOKEN_ENV_NAMES.copy(),
+                cwd=self.cwd,
+                on_spawn=self._set_proc,
+                on_after_reap=self._clear_proc,
+            )
+            self._clear_proc()
+            if self._is_stopped():
+                act, res_txt = self._stopped_outcome()
+                self._finish(act, res_txt, log_text=res_txt + "\n")
+                return
+            if not ext_res.ok or not isinstance(ext_res.data, dict):
+                msg = (ext_res.error or {}).get("message") or ext_res.code
+                res_txt = ("FAIL %s: %s" % (ext_res.code, msg))[:CLI_RESULT_MAX]
+                self._finish("failed", res_txt, log_text=res_txt + "\n")
+                return
+
+            raw_conc = v1.strip_ansi(str(ext_res.data.get("conclusion") or ""))
+            raw_conc = " ".join(raw_conc.split())[:CLI_RESULT_MAX]
+            raw_out = ext_res.data.get("raw_output")
+            log_text = raw_out if isinstance(raw_out, str) and raw_out else raw_conc
+            extracted = extract_result_from_text(log_text)
+            if extracted is None:
+                extracted = extract_result_from_text(raw_conc)
+            final_result = extracted if extracted is not None else (raw_conc or None)
+            if isinstance(final_result, str):
+                final_result = " ".join(v1.strip_ansi(final_result).split())[:CLI_RESULT_MAX] or None
+            if log_text and not log_text.endswith("\n"):
+                log_text += "\n"
+            self._finish("done", final_result, log_text=log_text)
+        except Exception as exc:
+            self._invoke_cancel(v1)
+            res_txt = ("FAIL ADAPTER_CRASHED: %s" % one_line(exc))[:CLI_RESULT_MAX]
+            self._finish("failed", res_txt, log_text=res_txt + "\n")
+
+
+def start_sub_session(plugin, name, text, run, body):
+    """/start with an allowlisted subprocess-v1 adapter plugin."""
+    refusal = plugin_refusal(plugin)
+    if refusal:
+        return refusal
+    if name not in plugin["targets"]:
+        return 400, {"error": "unknown %s target" % plugin["name"]}
+    options, unused = {}, []
+    for key in PLUGIN_OPTIONS:
+        if key not in plugin["accepts"]:
+            unused.append(key)
+        elif body.get(key):
+            options[key] = body[key]
+    folder = options.pop("folder", None)
+    cwd, folder_refusal = agent_folder(folder)
+    if folder_refusal:
+        return folder_refusal
+
+    sid = "sub-" + str(uuid.uuid4())
+    limit = plugin.get("concurrent") or SUB_MAX_CONCURRENT
+    job = SubAdapterJob(sid, plugin, name, text, cwd, options)
+    with SUB_LIVE_LOCK:
+        active_for_plugin = sum(
+            1 for item in SUB_LIVE.values() if item.plugin["name"] == plugin["name"]
+        )
+        if STOPPING.is_set() or len(SUB_LIVE) >= SUB_MAX_CONCURRENT:
+            return no_slot("sub")
+        if plugin.get("concurrent") and active_for_plugin >= limit:
+            return 429, {"error": "%s concurrency limit" % plugin["name"]}
+        SUB_LIVE[sid] = job
+
+    extra = {
+        "kind": "sub",
+        "folder": cwd,
+        "activity": "processing",
+        "result": "",
+        "preview": text[:80],
+        "plugin": plugin_label(plugin),
+        "multi_turn": False,
+        "expired": False,
+        "settled": False,
+    }
+    try:
+        record_dispatch(sid, plugin["name"] + ":" + name, run, extra=extra)
+    except Exception:
+        with SUB_LIVE_LOCK:
+            SUB_LIVE.pop(sid, None)
+        raise
+
+    thread = threading.Thread(target=job.run, daemon=True)
+    thread.start()
+    status, payload = started(sid, run)
+    return status, name_ignored(payload, body, unused)
+
+
+def sub_stop(sid):
+    real = resolve_sub_sid(sid)
+    if real is None:
+        return None
+    with SUB_LIVE_LOCK:
+        job = SUB_LIVE.get(real)
+    if job is not None:
+        job.stop()
+    settle_entry(real, if_idle=True)
+    return 200, {"exit_code": 0, "stdout": "", "stderr": ""}
+
+
 def load_plugin(name, entry):
     """A plugin that plugins.json lists, or its name and the `problem` it has."""
+    if entry.get("protocol") == "subprocess-v1":
+        return load_sub_plugin(name, entry)
     problems = []
     permission = entry.get("permission")
     if permission not in ("work", "readonly"):
@@ -8632,10 +9298,28 @@ def load_plugins():
 
 
 def find_plugin(name):
-    for plugin in load_plugins():
-        if plugin["name"] == name:
-            return plugin
-    return None
+    """Load only the matching plugin entry from plugins.json without probing unrelated adapters."""
+    global PLUGINS_PROBLEM
+    ensure_targets_file(PLUGINS_PATH)
+    entries, problem = read_json_file(PLUGINS_PATH)
+    if not problem and not isinstance(entries, list):
+        entries, problem = None, "plugins.json has to hold a list"
+    matches_list = []
+    for entry in entries or []:
+        entry_name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(entry_name, str) or not entry_name.strip():
+            problem = 'every entry in plugins.json needs a "name"'
+            continue
+        if entry_name.strip() == name:
+            matches_list.append(entry)
+    if problem and problem != PLUGINS_PROBLEM:
+        sys.stderr.write(problem + "\n")
+    PLUGINS_PROBLEM = problem
+    if not matches_list:
+        return None
+    if len(matches_list) > 1:
+        return {"name": name, "problem": "plugins.json lists it twice"}
+    return load_plugin(name, matches_list[0])
 
 
 def plugin_target_rows(plugins=None):
@@ -8666,6 +9350,8 @@ def plugin_refusal(plugin):
 
 def start_plugin_session(plugin, name, text, run, body, batch_yield=False):
     """/start with a target of a plugin: an ACP session with a few rules more."""
+    if plugin.get("protocol") == "subprocess-v1":
+        return start_sub_session(plugin, name, text, run, body)
     refusal = plugin_refusal(plugin)
     if refusal:
         return refusal
