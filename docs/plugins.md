@@ -218,6 +218,11 @@ python3 paihuo.py --check-plugin <文件夹> --target <目标> --prompt "一句�
 - 用的是 paihuo 自己的代码，超时和沉默的规则也一样。`permission` 是 `readonly`，权限请求也这样回答。
 - `env` 里没设置的变量会列出名字；输出里出现已声明变量的值时，会换成 `[token]`；短于 4 个字符的值除外。
 - 检查不会试这些：得到允许之后的动作、`folder` / `model` / `effort`、第二轮、取消。请启用后用 `work` 试一遍，包括 `/send` 和 `/stop`。
+- 给写插件的 AI Agent 看 [CONTRIBUTING_AGENT.md](../CONTRIBUTING_AGENT.md)（边界：不改内核、不读密钥、结论行 `RESULT:`、`permission` 两档、回环）。CI 跑 `tests/test_plugin_contract.py`：
+
+```bash
+python3 -m unittest tests.test_plugin_contract -v
+```
 
 ### 会话结束之后接着说（可选）
 
@@ -468,6 +473,11 @@ The plugin does not have to be enabled, paihuo does not have to run, and nothing
 - It runs the code of paihuo itself, with the same rules for time limits and silence. `permission` is `readonly`, and requests for one are answered like that.
 - It names the variables in `env` that are not set. If the value of a declared variable shows up in the output, it is replaced with `[token]`, unless it is shorter than 4 characters.
 - It does not try what you do after a permission is given, `folder` / `model` / `effort`, a second turn, or cancelling. Enable the plugin with `work` and try them, `/send` and `/stop` included.
+- Coding agents should read [CONTRIBUTING_AGENT.md](../CONTRIBUTING_AGENT.md) (adapter boundaries: no kernel edits, no credential reads, `RESULT:` conclusions, `work`/`readonly`, loopback). CI runs the contract suite:
+
+```bash
+python3 -m unittest tests.test_plugin_contract -v
+```
 
 ### Going on after the end of a session (optional)
 

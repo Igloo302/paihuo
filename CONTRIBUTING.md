@@ -29,6 +29,9 @@ Tests use only the Python standard library, require no Vibe Island CLI, and do n
 # Unit test suite
 python3 -m unittest discover -t . -s tests
 
+# Plugin adapter contract (manifest, RESULT:, permissions, echo smoke)
+python3 -m unittest tests.test_plugin_contract -v
+
 # Smoke test (two local paihuo instances + examples/mock_acp.py)
 python3 tests/smoke.py
 ```
