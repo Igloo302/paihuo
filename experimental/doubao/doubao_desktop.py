@@ -7,30 +7,25 @@ Not guaranteed for long-term maintenance: Doubao UI updates may break it.
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import json
 import os
 import re
-import socket
-import struct
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
-from urllib.parse import urlparse
+
+_PLUGIN_DIR = os.path.dirname(os.path.abspath(__file__))
+if _PLUGIN_DIR not in sys.path:
+    sys.path.insert(0, _PLUGIN_DIR)
+
+import cdp_base
+
+socket = cdp_base.socket
+_port = cdp_base.parse_port
 
 # The folder of paihuo, seen from plugins/doubao. An update replaces the folder of the
 # plugin, and the sign-in has to last.
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-
-
-def _port(name, default):
-    raw = os.environ.get(name) or default
-    if not re.fullmatch("[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535:
-        raise SystemExit("%s must be a number from 1 to 65535, not %.40r" % (name, raw))
-    return int(raw)
 
 
 CDP_PORT = _port("DOUBAO_CDP_PORT", "9334")
@@ -102,11 +97,10 @@ TOOLS = {
 LOCAL_FILE_TOOLS = (10028, 10063)
 RUNTIME = {1: "cloud", 2: "local", 3: "cloud"}
 IN_WINDOW = "What it has written is in the window of Doubao Work"
-# A proxy from the environment is of no use for a port of this computer.
-OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+OPENER = cdp_base.OPENER
 
 
-class DoubaoError(Exception):
+class DoubaoError(cdp_base.CdpError):
     pass
 
 
@@ -114,16 +108,13 @@ class NotInCloud(DoubaoError):
     """The task runs on this computer, or the page does not say where."""
 
 
-class Stopped(DoubaoError):
+class Stopped(cdp_base.CdpStopped, DoubaoError):
     """The stop_event of the turn is set."""
 
 
 def _pause(stop_event, seconds=0):
     """Sleep, but raise Stopped as soon as the turn is to end."""
-    if stop_event is None:
-        time.sleep(seconds)
-    elif stop_event.wait(seconds):
-        raise Stopped("stopped")
+    cdp_base.pause_until(stop_event, seconds, stopped_cls=Stopped)
 
 
 def missing():
@@ -145,27 +136,15 @@ def owns(targets):
 
 
 def _http_json(url, timeout=2):
-    with OPENER.open(url, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    return cdp_base.http_json(url, timeout=timeout, error_cls=DoubaoError)
 
 
 def list_targets(port=None):
-    port = CDP_PORT if port is None else port
-    try:
-        data = _http_json("http://127.0.0.1:%s/json/list" % port, timeout=2)
-    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError, OSError):
-        return None
-    if not isinstance(data, list):
-        return None
-    return data
+    return cdp_base.list_targets(CDP_PORT if port is None else port, timeout=2)
 
 
 def _port_is_open(port):
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=1).close()
-    except (OSError, OverflowError):
-        return False
-    return True
+    return cdp_base.port_is_open(port, timeout=1)
 
 
 def _profile_active_port(profile_dir=None):
@@ -333,198 +312,23 @@ def launch(timeout=45, stop_event=None, port=None, profile_dir=None):
 
 
 def _validate_loopback_ws(url):
-    parsed = urlparse(url)
-    if parsed.scheme != "ws":
-        raise DoubaoError("CDP WebSocket URL must use ws:// scheme")
-    host = (parsed.hostname or "").lower()
-    if host not in ("127.0.0.1", "::1", "localhost"):
-        raise DoubaoError("CDP WebSocket URL must target loopback host")
-    return parsed
+    return cdp_base.validate_loopback_ws(url, error_cls=DoubaoError)
 
 
-class _WS(object):
-    def __init__(self, url, timeout=8, stop_event=None):
-        parsed = _validate_loopback_ws(url)
-        host = parsed.hostname
-        port = parsed.port or 80
-        path = parsed.path or "/"
-        if parsed.query:
-            path += "?" + parsed.query
-        self.sock = socket.create_connection((host, port), timeout=timeout)
-        try:
-            self.sock.settimeout(timeout)
-            key = base64.b64encode(os.urandom(16)).decode("ascii")
-            req = (
-                "GET %s HTTP/1.1\r\n"
-                "Host: %s:%s\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                "Sec-WebSocket-Key: %s\r\n"
-                "Sec-WebSocket-Version: 13\r\n"
-                "\r\n" % (path, host, port, key)
-            )
-            self.sock.sendall(req.encode("ascii"))
-            deadline = time.time() + timeout
-            buf = b""
-            while b"\r\n\r\n" not in buf:
-                _pause(stop_event)  # An app that hangs takes the connection and is silent.
-                if time.time() >= deadline:
-                    raise DoubaoError("CDP websocket handshake timed out")
-                self._rx = b""
-                if self.wait(0.2):
-                    buf += self._rx
-            header, rest = buf.split(b"\r\n\r\n", 1)
-            if b"101" not in header.split(b"\r\n", 1)[0]:
-                raise DoubaoError("CDP websocket handshake failed")
-            accept = base64.b64encode(
-                hashlib.sha1(
-                    (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")
-                ).digest()
-            )
-            if accept not in header:
-                raise DoubaoError("CDP websocket accept mismatch")
-            self._rx = rest
-        except Exception:
-            self.close()
-            raise
-
-    def send_text(self, text, timeout=30):
-        self.sock.settimeout(timeout)
-        payload = text.encode("utf-8")
-        header = bytearray([0x81])
-        n = len(payload)
-        mask_bit = 0x80
-        if n < 126:
-            header.append(mask_bit | n)
-        elif n < 65536:
-            header.append(mask_bit | 126)
-            header.extend(struct.pack("!H", n))
-        else:
-            header.append(mask_bit | 127)
-            header.extend(struct.pack("!Q", n))
-        mask = os.urandom(4)
-        header.extend(mask)
-        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
-
-    def _read_exact(self, n):
-        while len(self._rx) < n:
-            chunk = self.sock.recv(max(4096, n - len(self._rx)))
-            if not chunk:
-                raise DoubaoError("CDP websocket closed")
-            self._rx += chunk
-        out = self._rx[:n]
-        self._rx = self._rx[n:]
-        return out
-
-    def wait(self, timeout):
-        """Whether something to read has come within this time."""
-        if not self._rx:
-            self.sock.settimeout(timeout)
-            try:
-                self._rx = self.sock.recv(4096)
-            except socket.timeout:
-                return False
-            if not self._rx:
-                raise DoubaoError("CDP websocket closed")
-        return True
-
-    def recv_text(self, timeout=None):
-        if timeout is not None:
-            self.sock.settimeout(timeout)
-        while True:
-            hdr = self._read_exact(2)
-            opcode = hdr[0] & 0x0F
-            masked = hdr[1] & 0x80
-            n = hdr[1] & 0x7F
-            if n == 126:
-                n = struct.unpack("!H", self._read_exact(2))[0]
-            elif n == 127:
-                n = struct.unpack("!Q", self._read_exact(8))[0]
-            mask = self._read_exact(4) if masked else b""
-            payload = self._read_exact(n)
-            if masked:
-                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-            if opcode == 0x8:
-                raise DoubaoError("CDP websocket closed")
-            if opcode == 0x9:
-                self._send_pong(payload)
-                continue
-            if opcode in (0x1, 0x2):
-                return payload.decode("utf-8", "replace")
-
-    def _send_pong(self, payload):
-        payload = payload[:125]
-        header = bytearray([0x8A])
-        n = len(payload)
-        header.append(0x80 | n)
-        mask = os.urandom(4)
-        header.extend(mask)
-        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
-
-    def close(self):
-        try:
-            self.sock.close()
-        except OSError:
-            pass
+class _WS(cdp_base._WS):
+    error_cls = DoubaoError
+    stopped_cls = Stopped
 
 
-class CDP(object):
+class CDP(cdp_base.CDP):
     """Every call raises Stopped as soon as the stop_event is set."""
 
+    error_cls = DoubaoError
+    stopped_cls = Stopped
+    ws_cls = _WS
+
     def __init__(self, ws, stop_event=None):
-        self.ws = ws
-        self.stop_event = stop_event
-        self.next_id = 0
-
-    def send(self, method, params=None, timeout=30):
-        _pause(self.stop_event)
-        self.next_id += 1
-        msg_id = self.next_id
-        message = {"id": msg_id, "method": method, "params": params or {}}
-        self.ws.send_text(json.dumps(message), timeout)
-        deadline = time.time() + timeout
-        while True:
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                raise DoubaoError("%s timed out" % method)
-            _pause(self.stop_event)
-            if not self.ws.wait(min(remaining, 0.2)):
-                continue
-            raw = self.ws.recv_text(timeout=remaining)
-            try:
-                msg = json.loads(raw)
-            except (ValueError, json.JSONDecodeError):
-                continue
-            if msg.get("id") != msg_id:
-                continue
-            if "error" in msg:
-                err = msg.get("error") or {}
-                raise DoubaoError(err.get("message") or str(err))
-            return msg.get("result")
-
-    def eval(self, expression, timeout=30):
-        result = self.send(
-            "Runtime.evaluate",
-            {
-                "expression": expression,
-                "awaitPromise": True,
-                "returnByValue": True,
-            },
-            timeout=timeout,
-        )
-        if not isinstance(result, dict):
-            raise DoubaoError("Runtime.evaluate returned no result")
-        details = result.get("exceptionDetails")
-        if details:
-            exc = details.get("exception") or {}
-            raise DoubaoError(exc.get("description") or details.get("text") or "eval failed")
-        inner = result.get("result") or {}
-        return inner.get("value")
-
-    def close(self):
-        self.ws.close()
+        super().__init__(ws, stop_event=stop_event)
 
 
 def connect(port=None, profile_dir=None, stop_event=None, timeout=None):
@@ -535,14 +339,9 @@ def connect(port=None, profile_dir=None, stop_event=None, timeout=None):
     targets = list_targets(active_port)
     if targets is None:
         raise DoubaoError("Doubao Work isn't reachable on debug port %s" % active_port)
-    pages = [
-        t
-        for t in targets
-        if isinstance(t, dict)
-        and t.get("type") == "page"
-        and is_chat_url(t.get("url") or "")
-        and isinstance(t.get("webSocketDebuggerUrl"), str)
-    ]
+    pages = cdp_base.select_targets(
+        targets, predicate=lambda t: is_chat_url(t.get("url") or "")
+    )
     for page in pages:
         left = deadline - time.time()
         if left <= 0:
@@ -562,12 +361,9 @@ def close_browser(port=None, profile_dir=None, timeout=5):
     active_port = port if port is not None else find_running_port(profile_dir=profile_dir)
     if not active_port:
         return False
-    ws_url = None
-    try:
-        ver = _http_json("http://127.0.0.1:%s/json/version" % active_port, timeout=min(2, timeout))
-        if isinstance(ver, dict) and isinstance(ver.get("webSocketDebuggerUrl"), str):
-            ws_url = ver["webSocketDebuggerUrl"]
-    except Exception:
+    ver = cdp_base.get_version(active_port, timeout=min(2, timeout))
+    ws_url = ver.get("webSocketDebuggerUrl") if isinstance(ver, dict) else None
+    if not isinstance(ws_url, str):
         ws_url = None
     cdp = None
     try:
@@ -848,15 +644,7 @@ def spent_notice(text):
     return re.sub(r"\s*\n\s*", " ", t)
 
 
-def extract_result(text):
-    found = None
-    if not isinstance(text, str):
-        return None
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("RESULT:"):
-            found = stripped[7:].strip()
-    return found
+extract_result = cdp_base.extract_result
 
 
 def _wait_ready(cdp, timeout=None):
@@ -878,27 +666,24 @@ def _wait_ready(cdp, timeout=None):
 
 def _reconnect(cdp, active_port, profile_dir):
     fresh, _ = connect(port=active_port, profile_dir=profile_dir, stop_event=cdp.stop_event)
-    cdp.close()
-    cdp.ws = fresh.ws
+    cdp.adopt(fresh)
 
 
 def _poll(cdp, active_port, profile_dir):
-    failed = 0
-    while True:
-        try:
-            if failed:
-                _reconnect(cdp, active_port, profile_dir)
-            snap = cdp.eval(READ_JS, timeout=20)
-            if isinstance(snap, dict):
-                return snap
-            raise DoubaoError("Doubao Work page returned no snapshot")
-        except Stopped:
-            raise
-        except Exception:
-            failed += 1
-            if failed >= POLL_TRIES:
-                raise
-        _pause(cdp.stop_event, POLL_SEC)
+    def read_once():
+        snap = cdp.eval(READ_JS, timeout=20)
+        if isinstance(snap, dict):
+            return snap
+        raise DoubaoError("Doubao Work page returned no snapshot")
+
+    return cdp_base.poll_with_retry(
+        read_once,
+        tries=POLL_TRIES,
+        delay=POLL_SEC,
+        stop_event=cdp.stop_event,
+        reconnect_fn=lambda: _reconnect(cdp, active_port, profile_dir),
+        stopped_cls=Stopped,
+    )
 
 
 def _stop_once(active_port, profile_dir, timeout):
