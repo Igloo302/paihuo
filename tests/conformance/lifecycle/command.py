@@ -1,6 +1,6 @@
 """Start and stop a server in throwaway folders, to check what does not show from outside.
 
-    python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
+    python3 tests/conformance/lifecycle --copy paihuo.py --copy paihuo_platform.py python3 paihuo.py
 
 The command has to be the server itself, not a shell or a program that starts it. It
 runs in a new folder, has to keep its files there, and gets PAIHUO_PORT. A server that

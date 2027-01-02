@@ -535,12 +535,15 @@ class SettingsTest(WebhookCase):
         code, out, err = self.command("--help")
         self.assertEqual((code, err), (0, ""))
         self.assertIn("webhook.py apply", out)
-        main, terminal = os.openpty()
-        self.addCleanup(os.close, main)
-        self.addCleanup(os.close, terminal)
-        at_a_terminal = subprocess.run([sys.executable, self.program], stdin=terminal, capture_output=True, timeout=60)
-        self.assertEqual(at_a_terminal.returncode, 2)
-        self.assertEqual(self.service.requests, [])
+        if os.name != "nt":
+            main, terminal = os.openpty()
+            self.addCleanup(os.close, main)
+            self.addCleanup(os.close, terminal)
+            at_a_terminal = subprocess.run(
+                [sys.executable, self.program], stdin=terminal, capture_output=True, timeout=60
+            )
+            self.assertEqual(at_a_terminal.returncode, 2)
+            self.assertEqual(self.service.requests, [])
 
 
 class AnswerTest(WebhookCase):

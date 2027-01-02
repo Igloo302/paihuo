@@ -344,6 +344,7 @@ class TerminalTest(ServerCase):
         code += "time.sleep(0.3)\nos._exit(7)"
         self.assertEqual(self.run_code(code), (7, ""))
 
+    @unittest.skipIf(os.name == "nt", "PTY hangup is Unix-specific")
     def test_pty_hangup_oserror_returns_exit_code(self):
         real_openpty = os.openpty
         real_read = os.read

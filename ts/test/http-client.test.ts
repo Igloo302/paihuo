@@ -14,7 +14,7 @@ import type { Question } from "../src/os/http-client.ts";
 import { NODE_NEEDS, oncePerName } from "../src/os/names.ts";
 import { originOf } from "../src/os/url.ts";
 import { PYTHON, folder, helper, until, vectors } from "./help.ts";
-import { freePort } from "./http-help.ts";
+import { copyPaihuoRuntime, freePort } from "./http-help.ts";
 
 const ROOT = join(import.meta.dirname, "../..");
 const HALF = "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\nab";
@@ -298,7 +298,7 @@ except mod.RemoteError as exc:
 
   test("in the same cases and with the same words as paihuo.py", async (t) => {
     const place = folder(t);
-    fs.copyFileSync(join(ROOT, "paihuo.py"), join(place, "paihuo.py"));
+    copyPaihuoRuntime(place);
     const cases: (readonly [string, number])[] = [["refused", await freePort()]];
     for (const [name, script] of [
       ["silent", () => undefined],

@@ -184,6 +184,7 @@ def write_config(folder, name, *rows):
 def copy_paihuo(folder):
     os.mkdir(folder)
     shutil.copy(os.path.join(ROOT, "paihuo.py"), folder)
+    shutil.copy(os.path.join(ROOT, "paihuo_platform.py"), folder)
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(folder, "examples"))
     write_config(folder, "acp-targets.json", MOCK)
 

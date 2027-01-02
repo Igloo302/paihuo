@@ -11,14 +11,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 import paihuo_cli
-from tests.harness import PluginCase, load_module
+from tests.harness import PluginCase, copy_paihuo_runtime, load_module
 
 
 class TierConfigTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-tier-cfg-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        shutil.copy(os.path.join(os.path.dirname(os.path.dirname(__file__)), "paihuo.py"), self.dir)
+        copy_paihuo_runtime(self.dir)
         self.mod = load_module(self.dir)
 
     def test_the_tier_that_a_name_tells(self):

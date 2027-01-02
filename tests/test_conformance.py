@@ -1513,7 +1513,10 @@ class CommandTest(ConformanceCase):
 
 # Parts that are taken out of paihuo.py, one at a time.
 ONLY_THE_LEADER = "os.killpg = lambda pid, signum: os.kill(pid, signum)"
-ONLY_ASKED = "def kill_process_group(proc): os.killpg(proc.pid, signal.SIGTERM)"
+ONLY_ASKED = (
+    "pos.kill_process_group = "
+    "lambda proc: os.killpg(proc.pid, signal.SIGTERM) if proc else True"
+)
 NEVER_DENIED = """
 pick = pick_permission_option
 def pick_permission_option(options, permission): return pick(options, "work")
@@ -1679,8 +1682,10 @@ class LifecycleCase(unittest.TestCase):
         self.assertTrue(main)
         path = os.path.join(self.dir, str(name), "paihuo.py")
         os.mkdir(os.path.dirname(path))
+        folder = os.path.dirname(path)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text + "\n" + code + "\n" + main + rest)
+        shutil.copy(os.path.join(ROOT, "paihuo_platform.py"), folder)
         return path
 
     def run_it(self, *arguments, signals=()):
@@ -1715,10 +1720,24 @@ class LifecycleCase(unittest.TestCase):
 
 
 class LifecycleTest(LifecycleCase):
+    def paihuo_copies(self):
+        return [
+            os.path.join(ROOT, "paihuo.py"),
+            os.path.join(ROOT, "paihuo_platform.py"),
+        ]
+
+    def paihuo_server_cmd(self):
+        return [sys.executable, "-X", "test=" + self.dir, "paihuo.py"]
+
+    def paihuo_copy_args(self):
+        args = []
+        for path in self.paihuo_copies():
+            args.extend(["--copy", path])
+        return args
+
     def paihuo(self):
         """The arguments for this paihuo.py. All its processes have self.dir in their command."""
-        server = [sys.executable, "-X", "test=" + self.dir, "paihuo.py"]
-        return ["--copy", os.path.join(ROOT, "paihuo.py")] + server
+        return self.paihuo_copy_args() + self.paihuo_server_cmd()
 
     def test_paihuo_passes_and_nothing_is_left(self):
         code, said, _errors = self.run_it("--json", *self.paihuo())
@@ -1728,7 +1747,7 @@ class LifecycleTest(LifecycleCase):
         self.assertEqual(found["passed"], len(lifecycle.CHECKS))
 
     def test_a_command_that_starts_no_server(self):
-        python, copy, server = [sys.executable, "-c"], self.paihuo()[:2], self.paihuo()[2:]
+        python, copy, server = [sys.executable, "-c"], self.paihuo_copy_args(), self.paihuo_server_cmd()
         in_use = self.without("in-use", "")
         with open(os.path.join(os.path.dirname(in_use), "registry.json"), "w"):
             pass
@@ -1747,11 +1766,11 @@ class LifecycleTest(LifecycleCase):
             self.assertIn(reason, errors)
         code, said, _errors = self.run_it("--json", "/nonexistent/server")
         self.assertEqual((code, json.loads(said)["ok"]), (2, False))
-        self.assertEqual(len(os.listdir(os.path.dirname(in_use))), 2)  # It was not started.
+        self.assertEqual(len(os.listdir(os.path.dirname(in_use))), 3)  # paihuo.py, platform, registry; not started.
 
     def test_the_agents_keep_nothing_in_the_home_folder(self):
         """One that has just started can outlive the folder. If it kept what it has compiled, it would make it again."""
-        with router.Router(self.command, [os.path.join(ROOT, "paihuo.py")]) as server:
+        with router.Router(self.command, self.paihuo_copies()) as server:
             server.up()
             for target in ("cli:plain", "acp:plain", "acp:loads", "plain:agent"):
                 name = target.replace(":", "-")
@@ -1782,7 +1801,8 @@ class BrokenLifecycleTest(LifecycleCase):
         cases = [("kill-send", "ACP_LEAVE_SEC = 12"), ("group-limit", "")]
 
         def look(case):
-            return visit(checks[case[0]], self.command, [self.without(*case)])
+            copies = [self.without(*case), os.path.join(ROOT, "paihuo_platform.py")]
+            return visit(checks[case[0]], self.command, copies)
 
         with mock.patch.multiple(router, PATIENCE_SEC=10, AGENT=agent):
             with ThreadPoolExecutor(len(cases)) as pool:
@@ -1796,7 +1816,8 @@ class BrokenLifecycleTest(LifecycleCase):
             number, (name, code, _words) = case
             if isinstance(code, str):  # Else it looks only every three seconds whether a turn is over.
                 code += "\nWAIT_POLL_SEC = 0.05"
-            return visit(checks[name], self.command, [self.without(number, code)])
+            copies = [self.without(number, code), os.path.join(ROOT, "paihuo_platform.py")]
+            return visit(checks[name], self.command, copies)
 
         # Most of the long ones wait in vain for something. At the end they would run alone.
         cases = sorted(enumerate(WITHOUT), key=lambda case: case[1][0] not in LONG_ONES)

@@ -43,6 +43,7 @@ class RealCase(unittest.TestCase):
             os.makedirs(self.dir, exist_ok=True)
             shutil.copy(os.path.join(ROOT, name), self.dir)
         shutil.copy(STUB, os.path.join(self.dir, "paihuo.py"))
+        shutil.copy(os.path.join(ROOT, "paihuo_platform.py"), self.dir)
         write(os.path.join(self.dir, "api-key.txt"), KEY + "\n", 0o600)
         self.source = new_server(os.path.join(self.home, "unpacked"))
         self.addCleanup(self.run_it, "stop", code=None)

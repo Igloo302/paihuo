@@ -13,6 +13,8 @@ import importlib
 import json
 import os
 import platform
+
+import paihuo_platform as pos
 import plistlib
 import re
 import secrets
@@ -497,7 +499,7 @@ def _resolve_cmd_path(cmd: str, install_dir: str, search_path: str) -> Optional[
     if looks_like_path and not raw.startswith("@"):
         candidate = os.path.abspath(os.path.join(install_dir, expanded))
         return candidate if os.path.isfile(candidate) else None
-    return shutil.which(raw, path=search_path)
+    return pos.executable_in_path(raw, search_path)
 
 
 def _token_source_present(entry: Dict[str, object], install_dir: str) -> Tuple[bool, str]:
@@ -826,6 +828,17 @@ def scan_all_targets(
         row_id = moved or "plugin:" + name
         experimental = manifest.get("tier") == "experimental" or bool(moved and not manifest)
         tier = "experimental" if experimental else "standard"
+        if pos.cdp_plugin_blocked(name):
+            add_target(
+                row_id,
+                tier,
+                "plugin",
+                "not_installed",
+                True,
+                pos.WINDOWS_CDP_UNSUPPORTED,
+                "CDP 实验插件仅支持 macOS / Linux；Windows 上请用 CLI / ACP 标准目标。",
+            )
+            continue
         live_state = live_plugins.get(name) if isinstance(live_plugins, dict) else None
         if live_state == EXPERIMENTAL_OFF or (live_state is None and experimental and not _experimental_env_enabled(name)):
             add_target(row_id, tier, "plugin", "disabled", True, off_detail, off_fix)
@@ -851,6 +864,17 @@ def scan_all_targets(
         add_target(row_id, tier, "plugin", "ready", True, detail, "")
     for name, row_id in MOVED_PLUGINS.items():
         if name in listed or plugins_cfg_err:
+            continue
+        if pos.cdp_plugin_blocked(name):
+            add_target(
+                row_id,
+                "experimental",
+                "plugin",
+                "not_installed",
+                False,
+                pos.WINDOWS_CDP_UNSUPPORTED,
+                "CDP 实验插件仅支持 macOS / Linux；Windows 上请用 CLI / ACP 标准目标。",
+            )
             continue
         if not _experimental_env_enabled(name):
             add_target(row_id, "experimental", "plugin", "disabled", False, off_detail, off_fix)
@@ -4545,6 +4569,7 @@ def _guess_command(argv: Sequence[str]) -> str:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    pos.prefer_utf8_stdio()
     global JSON_MODE
     args_list = list(sys.argv[1:] if argv is None else argv)
     prev_json_mode = JSON_MODE

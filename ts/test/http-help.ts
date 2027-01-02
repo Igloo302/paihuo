@@ -193,6 +193,12 @@ export interface Program {
 const MAIN = join(import.meta.dirname, "../src/main.ts");
 const PS_PRELOAD = join(import.meta.dirname, "ps-preload.ts");
 export const ROOT = join(import.meta.dirname, "../..");
+
+/** paihuo.py and paihuo_platform.py for an isolated server folder. */
+export function copyPaihuoRuntime(folder: string): void {
+  copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
+  copyFileSync(join(ROOT, "paihuo_platform.py"), join(folder, "paihuo_platform.py"));
+}
 const LISTENS = /^paihuo listening on http:\/\/127\.0\.0\.1:(\d+)$/m;
 
 export interface Start {
@@ -250,7 +256,7 @@ const WITH_PS = "import os\nimport paihuo\npaihuo.PS = os.environ['TEST_PS']\npa
 
 /** paihuo.py, which says its words into files. */
 function runOld(t: TestContext, { folder, args, env, script }: Required<Pick<Start, "folder" | "args" | "env">> & { readonly script: string }): Program {
-  copyFileSync(join(ROOT, "paihuo.py"), join(folder, "paihuo.py"));
+  copyPaihuoRuntime(folder);
   if (script !== "paihuo.py") writeFileSync(join(folder, script), WITH_PS);
   const place = newFolder(t);
   const [out, err] = [join(place, "out"), join(place, "err")];
