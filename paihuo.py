@@ -37,6 +37,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlencode
 from urllib.parse import urljoin, urlparse, urlsplit
 
+import history_stats
+
 VERSION = "0.1.0"
 HOST = "127.0.0.1"
 PORT = 8977
@@ -1361,6 +1363,11 @@ def log_size(sid):
         return os.path.getsize(acp_log_path(sid))
     except OSError:
         return 0
+
+
+def log_char_count(sid):
+    """Unicode code points in the first ACP_TURN_MAX bytes of logs/<sid>.md (parity with TS LOG_MAX)."""
+    return len(read_acp_log(sid, ACP_TURN_MAX))
 
 
 def extract_result_from_text(text):
@@ -6300,6 +6307,84 @@ def exec_inbox(limit):
     return exec_island(["inbox"] + args)
 
 
+def _history_conclusion_chars(sid, entry):
+    if entry.get("activity") == "processing":
+        return 0
+    if entry.get("settled") or not result_from_log(entry):
+        text = entry.get("result")
+    else:
+        text = conclusion(sid, entry)
+    if text is None:
+        return 0
+    return len(str(text))
+
+
+def _history_query_errors(since, until, target, target_given=False):
+    errors = []
+    since_sec, since_err = history_stats.parse_range_stamp(since, created_sec)
+    if since_err:
+        errors.append("since %s" % since_err)
+    until_sec, until_err = history_stats.parse_range_stamp(until, created_sec)
+    if until_err:
+        errors.append("until %s" % until_err)
+    target_filter, target_err = history_stats.parse_target_filter(
+        target, given=target_given
+    )
+    if target_err:
+        errors.append(target_err)
+    if since_sec is not None and until_sec is not None and since_sec > until_sec:
+        errors.append("since must not be after until")
+    if errors:
+        return None, None, None, errors[0] if len(errors) == 1 else "; ".join(errors)
+    return since_sec, until_sec, target_filter, None
+
+
+def exec_history(limit, since=None, until=None, target=None, target_given=False):
+    limit, err = _parse_int_arg(
+        limit, "limit", history_stats.HISTORY_DEFAULT, 1, history_stats.HISTORY_MAX
+    )
+    if err:
+        return 400, {"error": err}
+    since_sec, until_sec, target_filter, err = _history_query_errors(
+        since, until, target, target_given=target_given
+    )
+    if err:
+        return 400, {"error": err}
+    sessions = load_registry().get("sessions") or {}
+    payload = history_stats.history_payload(
+        sessions,
+        limit=limit,
+        parse_created=created_sec,
+        raw_chars_for=log_char_count,
+        conclusion_chars_for=_history_conclusion_chars,
+        since=since_sec,
+        until=until_sec,
+        target_filter=target_filter,
+    )
+    return 200, payload
+
+
+def exec_stats(since=None, until=None, target=None, target_given=False):
+    since_sec, until_sec, target_filter, err = _history_query_errors(
+        since, until, target, target_given=target_given
+    )
+    if err:
+        return 400, {"error": err}
+    sessions = load_registry().get("sessions") or {}
+    payload = history_stats.stats_payload(
+        sessions,
+        parse_created=created_sec,
+        raw_chars_for=log_char_count,
+        conclusion_chars_for=_history_conclusion_chars,
+        since=since_sec,
+        until=until_sec,
+        target_filter=target_filter,
+        since_stamp=(since.strip() if isinstance(since, str) and since.strip() else None),
+        until_stamp=(until.strip() if isinstance(until, str) and until.strip() else None),
+    )
+    return 200, payload
+
+
 def _mcp_error(req_id, code, message, data=None):
     err = {"code": code, "message": message}
     if data is not None:
@@ -9773,6 +9858,33 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/earlier":
             limit = (qs.get("limit") or [""])[0].strip()
             self._send_json(*exec_earlier(limit))
+            return
+        if path in ("/history", "/stats"):
+            qs_blank = parse_qs(parsed.query, keep_blank_values=True)
+            target_given = "target" in qs_blank
+            since = (qs.get("since") or [""])[0]
+            until = (qs.get("until") or [""])[0]
+            target = (qs.get("target") or [""])[0]
+            if path == "/history":
+                limit = (qs.get("limit") or [""])[0].strip()
+                self._send_json(
+                    *exec_history(
+                        limit,
+                        since=since,
+                        until=until,
+                        target=target,
+                        target_given=target_given,
+                    )
+                )
+            else:
+                self._send_json(
+                    *exec_stats(
+                        since=since,
+                        until=until,
+                        target=target,
+                        target_given=target_given,
+                    )
+                )
             return
         if path == "/find":
             query = (qs.get("q") or [""])[0]

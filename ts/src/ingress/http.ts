@@ -27,6 +27,14 @@ const GETS: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["/pending", (core, caller) => core.pending(caller)],
   ["/show", (core, caller, fields) => core.show(caller, showQuestion(fields))],
   ["/wait", (core, caller, _fields, query) => core.wait(caller, waitInQuery(query))],
+  ["/history", (core, caller, fields, query) => {
+    const keys = queryFields(query);
+    return core.history(caller, fields, (name) => keys.has(name));
+  }],
+  ["/stats", (core, caller, fields, query) => {
+    const keys = queryFields(query);
+    return core.stats(caller, fields, (name) => keys.has(name));
+  }],
 ]);
 const POSTS: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["/start", (core, caller, fields) => start(core, caller, fields, WAIT_SEC)],

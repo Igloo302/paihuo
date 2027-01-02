@@ -116,8 +116,13 @@ class Router(object):
                 os.mkdir(self.path(name))
             for source in copies:
                 copy = shutil.copytree if os.path.isdir(source) else shutil.copy
-                name = os.path.basename(os.path.abspath(source))
+                abspath = os.path.abspath(source)
+                name = os.path.basename(abspath)
                 copy(source, os.path.join(self.folder, name))
+                if name == "paihuo.py":
+                    stats = os.path.join(os.path.dirname(abspath), "history_stats.py")
+                    if os.path.isfile(stats):
+                        shutil.copy(stats, os.path.join(self.folder, "history_stats.py"))
             for name, data in configs(self.state).items():
                 self.write(os.path.join(self.folder, name), json.dumps(data))
             for name in ("launchctl", "systemctl"):  # Nothing here is a service of the user.

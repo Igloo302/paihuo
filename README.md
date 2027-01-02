@@ -157,6 +157,7 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
 | `paihuo server` | 看用的是哪个服务，或换成试用中的新版，见「试用新版服务」 / show which server is in use, or switch to the new one that is on trial, see "Try the new server" |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） / show recent logs |
+| `paihuo history` / `stats` | 只读派活流水与压缩率统计（`--since` / `--until` / `--target` 筛选；不含全文与提示词） / read-only dispatch history and `RESULT:` compression stats |
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） / show masked key and usage (`--raw` prints full key) |
 | `paihuo init --refresh` | 追加新安装的命令行工具到 `cli-targets.json` / append newly detected CLIs |
 | `paihuo check-plugin` | 自查插件清单与一轮协议交互（转发到 `paihuo.py --check-plugin`） / check a plugin manifest and one turn via `paihuo.py --check-plugin` |

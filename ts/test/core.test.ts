@@ -376,8 +376,9 @@ test("Python writes, the new version reads and archives, Python reads again: not
 import contextlib, importlib.util, io, json, os, shutil, sys
 folder, root = sys.argv[1:]
 os.environ["HOME"] = "/nonexistent/home"
+for name in ("paihuo.py", "history_stats.py"):
+    shutil.copy(os.path.join(root, name), os.path.join(folder, name))
 path = os.path.join(folder, "paihuo.py")
-shutil.copy(os.path.join(root, "paihuo.py"), path)
 spec = importlib.util.spec_from_file_location("paihuo_there_and_back", path)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)

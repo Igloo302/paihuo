@@ -22,8 +22,8 @@ import type { ClientTasks } from "./client-tasks.ts";
 import { CoreControl } from "./core-control.ts";
 import { openedFor, prepareFiles } from "./core-parts.ts";
 import type { CoreParts, Opened } from "./core-parts.ts";
-import type { IslandState } from "./island-health.ts";
 import type { IslandQuestion } from "./island-words.ts";
+import { observabilityHistory, observabilityStats } from "./core-observability.ts";
 import { listSessions, listTargets } from "./lists.ts";
 import type { FarTask, NodeSessions } from "./node-sessions.ts";
 import { SECOND_HOP } from "./nodes.ts";
@@ -130,27 +130,6 @@ export class Core extends CoreControl {
     await opened?.store.end();
   }
 
-  /** How many targets the config files have. It needs no key, so it says nothing else. */
-  async counts(): Promise<Readonly<Record<"acp" | "cli" | "a2a" | "plugins" | "nodes", number>>> {
-    const { targets, plugins, nodes } = this.tools;
-    const [counts, some, others] = await Promise.all([targets.counts(), plugins.count(), nodes.count()]);
-    return { ...counts, plugins: some, nodes: others };
-  }
-
-  /** Whether Vibe Island can be used. It may take a few seconds to find out, and needs no key either. */
-  islandState(): Promise<IslandState> {
-    return this.tools.island.state();
-  }
-
-  /**
-   * The `acp:` or `cli:` target of this machine with this id, or null. It needs no key either:
-   * whoever asks for the card of an agent knows its name.
-   */
-  async agent(id: string): Promise<{ readonly remembers: boolean } | null> {
-    const target = await this.tools.targets.agent(id);
-    return target === undefined ? null : { remembers: !("conversation" in target) || target.conversation !== null };
-  }
-
   /** The tasks that A2A clients have given to these. An A2aError if there is no answer for this caller. */
   async clientTasks(caller: Caller): Promise<ClientTasks> {
     if (caller.may !== "all") throw new A2aError("INVALID_REQUEST", "not allowed");
@@ -170,6 +149,22 @@ export class Core extends CoreControl {
   /** The sessions that need something from the user. */
   pending(caller: Caller): Promise<Answer> {
     return this.#with(caller, (opened) => listSessions(this.partsFrom(opened), caller, "pending"));
+  }
+
+  history(
+    caller: Caller,
+    fields: (name: string) => JsonValue | undefined,
+    paramPresent: (name: string) => boolean = () => false,
+  ): Promise<Answer> {
+    return this.#with(caller, (opened) => observabilityHistory(opened, this.tools.logs, fields, paramPresent));
+  }
+
+  stats(
+    caller: Caller,
+    fields: (name: string) => JsonValue | undefined,
+    paramPresent: (name: string) => boolean = () => false,
+  ): Promise<Answer> {
+    return this.#with(caller, (opened) => observabilityStats(opened, this.tools.logs, fields, paramPresent));
   }
 
   show(caller: Caller, question: ShowQuestion): Promise<Answer> {

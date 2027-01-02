@@ -36,7 +36,14 @@ from tests.conformance.lifecycle import checks as lifecycle
 from tests.conformance.lifecycle import command as lifecycle_command
 from tests.conformance.lifecycle import router
 from tests.conformance.lifecycle.command import LONG_ONES, each_check, visit
-from tests.harness import ROOT, PluginCase, free_port, load_module, write_state_dir
+from tests.harness import (
+    PAIHUO_SOURCE_FILES,
+    ROOT,
+    PluginCase,
+    free_port,
+    load_module,
+    write_state_dir,
+)
 from tests.test_cli_sessions import memory_targets
 
 CHECKER = os.path.join(ROOT, "tests", "conformance")
@@ -1681,6 +1688,7 @@ class LifecycleCase(unittest.TestCase):
         os.mkdir(os.path.dirname(path))
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text + "\n" + code + "\n" + main + rest)
+        shutil.copy(os.path.join(ROOT, "history_stats.py"), os.path.dirname(path))
         return path
 
     def run_it(self, *arguments, signals=()):
@@ -1718,7 +1726,8 @@ class LifecycleTest(LifecycleCase):
     def paihuo(self):
         """The arguments for this paihuo.py. All its processes have self.dir in their command."""
         server = [sys.executable, "-X", "test=" + self.dir, "paihuo.py"]
-        return ["--copy", os.path.join(ROOT, "paihuo.py")] + server
+        copies = [os.path.join(ROOT, name) for name in PAIHUO_SOURCE_FILES]
+        return sum([["--copy", path] for path in copies], []) + server
 
     def test_paihuo_passes_and_nothing_is_left(self):
         code, said, _errors = self.run_it("--json", *self.paihuo())
@@ -1728,7 +1737,9 @@ class LifecycleTest(LifecycleCase):
         self.assertEqual(found["passed"], len(lifecycle.CHECKS))
 
     def test_a_command_that_starts_no_server(self):
-        python, copy, server = [sys.executable, "-c"], self.paihuo()[:2], self.paihuo()[2:]
+        paihuo_args = self.paihuo()
+        copies = len(PAIHUO_SOURCE_FILES) * 2  # Each file is one --copy and one path.
+        python, copy, server = [sys.executable, "-c"], paihuo_args[:copies], paihuo_args[copies:]
         in_use = self.without("in-use", "")
         with open(os.path.join(os.path.dirname(in_use), "registry.json"), "w"):
             pass
@@ -1747,11 +1758,12 @@ class LifecycleTest(LifecycleCase):
             self.assertIn(reason, errors)
         code, said, _errors = self.run_it("--json", "/nonexistent/server")
         self.assertEqual((code, json.loads(said)["ok"]), (2, False))
-        self.assertEqual(len(os.listdir(os.path.dirname(in_use))), 2)  # It was not started.
+        self.assertEqual(len(os.listdir(os.path.dirname(in_use))), 3)  # It was not started.
 
     def test_the_agents_keep_nothing_in_the_home_folder(self):
         """One that has just started can outlive the folder. If it kept what it has compiled, it would make it again."""
-        with router.Router(self.command, [os.path.join(ROOT, "paihuo.py")]) as server:
+        copies = [os.path.join(ROOT, name) for name in PAIHUO_SOURCE_FILES]
+        with router.Router(self.command, copies) as server:
             server.up()
             for target in ("cli:plain", "acp:plain", "acp:loads", "plain:agent"):
                 name = target.replace(":", "-")

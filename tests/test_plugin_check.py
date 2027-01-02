@@ -17,7 +17,9 @@ import unittest
 from unittest import mock
 
 from tests import outside
-from tests.harness import MISSING, ROOT, STUB_PLUGIN, PluginCase, is_running
+from tests.harness import MISSING, PAIHUO_SOURCE_FILES, ROOT, STUB_PLUGIN, PluginCase, is_running
+
+CHECK_PLUGIN_DIR = sorted(PAIHUO_SOURCE_FILES)
 
 EXAMPLE = os.path.join(ROOT, "examples", "plugin-echo")
 DOCS = os.path.join(ROOT, "docs", "plugins.md")
@@ -63,7 +65,9 @@ class CommandTest(unittest.TestCase):
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="paihuo-test-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
-        shutil.copy(os.path.join(ROOT, "paihuo.py"), self.dir)
+        from tests.harness import copy_paihuo_sources
+
+        copy_paihuo_sources(self.dir)
 
     def test_the_example_is_fine_and_nothing_is_left_behind(self):
         for more in ((), ("--target", "loud", "--prompt", "hello there")):
@@ -80,7 +84,7 @@ class CommandTest(unittest.TestCase):
         self.assertIn('"end_turn"', out)
         self.assertRegex(out, "\nReady to use. .*README")
         # No key, no registry, no logs, no lists of targets.
-        self.assertEqual(os.listdir(self.dir), ["paihuo.py"])
+        self.assertEqual(sorted(os.listdir(self.dir)), CHECK_PLUGIN_DIR)
 
     def test_a_key_that_cannot_be_used_does_not_matter(self):
         with open(os.path.join(self.dir, "api-key.txt"), "w"):
@@ -92,7 +96,7 @@ class CommandTest(unittest.TestCase):
         self.assertEqual((code, err), (1, ""), out)
         path = os.path.join(self.dir, "nothing-here", "plugin.json")
         self.assertIn("FAIL  there is no " + path, out)
-        self.assertEqual(os.listdir(self.dir), ["paihuo.py"])
+        self.assertEqual(sorted(os.listdir(self.dir)), CHECK_PLUGIN_DIR)
 
     def slow_plugin(self, begin):
         """A plugin whose turn goes on for ever. `begin` is a line of its code."""
@@ -265,14 +269,14 @@ class CommandTest(unittest.TestCase):
             code, out, err = run_check(self.dir, *args)
             self.assertEqual((code, out), (1, ""), args)
             self.assertIn("usage: paihuo.py", err)
-            self.assertEqual(os.listdir(self.dir), ["paihuo.py"])
+            self.assertEqual(sorted(os.listdir(self.dir)), CHECK_PLUGIN_DIR)
 
     def test_help_starts_nothing(self):
         for word in ("--help", "-h"):
             code, out, err = run_check(self.dir, word)
             self.assertEqual((code, err), (0, ""))
             self.assertIn("--check-plugin FOLDER", out)
-        self.assertEqual(os.listdir(self.dir), ["paihuo.py"])
+        self.assertEqual(sorted(os.listdir(self.dir)), CHECK_PLUGIN_DIR)
 
 
 class CheckTest(PluginCase):

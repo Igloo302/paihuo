@@ -132,6 +132,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） |
 | `paihuo server` | 看用的是哪个服务，或换成试用中的新版（见 [README.md](README.md)「试用新版服务」） |
 | `paihuo logs` | 查看最近日志（`-n/--lines` 指定行数，`--stdout` 看标准输出） |
+| `paihuo history` / `stats` | 只读派活流水与压缩率统计（`--since` / `--until` / `--target` 筛选；不含全文与提示词） |
 | `paihuo key` | 查看脱敏密钥与调用示例（`--raw` 输出完整密钥） |
 | `paihuo init --refresh` | 把新装的 CLI 工具追加到 `cli-targets.json` |
 | `paihuo check-plugin` | 自查插件清单与一轮协议交互 |

@@ -16,7 +16,8 @@ const PAIHUO = `
 import importlib.util, json, os, shutil, sys
 def load(base, **env):
     os.environ.update(env)
-    shutil.copy(os.path.join(${JSON.stringify(ROOT)}, "paihuo.py"), base)
+    for name in ("paihuo.py", "history_stats.py"):
+        shutil.copy(os.path.join(${JSON.stringify(ROOT)}, name), os.path.join(base, name))
     spec = importlib.util.spec_from_file_location("paihuo_folders", os.path.join(base, "paihuo.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

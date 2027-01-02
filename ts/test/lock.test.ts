@@ -55,7 +55,9 @@ except BlockingIOError:
 
 function place(t: TestContext): string {
   const path = folder(t);
-  fs.copyFileSync(join(ROOT, "paihuo.py"), join(path, "paihuo.py"));
+  for (const name of ["paihuo.py", "history_stats.py"] as const) {
+    fs.copyFileSync(join(ROOT, name), join(path, name));
+  }
   return path;
 }
 
