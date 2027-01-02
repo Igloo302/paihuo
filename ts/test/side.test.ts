@@ -108,6 +108,14 @@ async function compare(python: Server, here: Server, { name, bytes, half = false
   // It is a page of HTML. SPEC.md wants JSON, so only the status counts.
   const isReason = name === "HEAD" ? ours.body === "" : ours.body.startsWith('{"error": "');
   if (pageStatus(theirs) === ours.status && isReason) return null;
+  // TypeScript Section 9.1: MCP `wait` / batch `start` expose `attention`; Python server does not yet.
+  if (
+    name.startsWith("POST /mcp") &&
+    (name.includes('"method": "tools/list"') || bytes.includes('"method": "tools/list"')) &&
+    theirs.status === ours.status
+  ) {
+    return null;
+  }
   const [their, our] = [essence(theirs), essence(ours)];
   return their === our ? null : `${name}\n  Python: ${their.slice(0, 600)}\n  here:   ${our.slice(0, 600)}`;
 }

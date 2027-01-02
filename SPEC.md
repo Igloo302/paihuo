@@ -423,7 +423,7 @@ python3 tests/conformance/lifecycle --copy paihuo.py python3 paihuo.py
 
 ## 9. Planned: Waiting for a Person, Pull Targets, Artifacts, Readiness, Long Turns
 
-**Not implemented.** The current version knows nothing of this section, and `tests/conformance` does not check it. The text comes before the code, so that routers, clients and adapters agree. The Python version will not get it; Sections 1 to 8 describe that one. For a version that has it, Section 9.9 names the rules above that change. All others stay as they are.
+**Partial (TypeScript server only).** Section 9.1 `waiting_approval` is implemented in `ts/`; other items in this section are not. `tests/conformance` does not check Section 9. The Python version will not get it; Sections 1 to 8 describe that one. For a version that has it, Section 9.9 names the rules above that change. All others stay as they are.
 
 ### 9.1 Waiting for a person: `waiting_approval`
 

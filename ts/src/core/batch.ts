@@ -24,6 +24,7 @@ import { isRoute } from "./node-sessions.ts";
 import { followOnNode } from "./node-turn.ts";
 import { sidOf } from "./session.ts";
 import { conclusionIn, isRowOver, isTurnOver } from "./summary.ts";
+import { ACTIVITY, messageOfEntry, timeoutResult } from "./waiting-approval.ts";
 import type { WaitRow } from "./summary.ts";
 import { startTask, stopSession } from "./tasks.ts";
 import type { StartQuestion, TaskParts } from "./tasks.ts";
@@ -85,7 +86,7 @@ export class Batch {
   }
 
   get isOver(): boolean {
-    return this.rows().every(isRowOver);
+    return this.rows().every((row) => isRowOver(row));
   }
 
   /** Calls `wake` whenever a task is over. Returns a function that ends that. */
@@ -205,7 +206,9 @@ export class Batch {
     look();
     await over;
     if (isRowOver(held ?? {})) return;
-    const row = failedRow(task, `task timeout after ${limit}s`);
+    const entry = store.get(sid);
+    const reason = entry?.get("activity") === ACTIVITY ? timeoutResult(messageOfEntry(entry)) : `task timeout after ${limit}s`;
+    const row = failedRow(task, reason);
     const exit = store.get(sid)?.get("process_exit_code") ?? null;
     const spent = new Float(spentSeconds(clock.now() - began));
     this.#settle(n, { ...row, sid, status: "timed_out", duration_sec: spent, process_exit_code: exit, ignored });
@@ -264,8 +267,8 @@ export class Batch {
 
 /** The fields of a row in their order. Those that are undefined are not there. */
 function rowOf({ id, task: { target } }: BatchTask, { sid = null, activity, status, ...more }: WaitRow): WaitRow {
-  const { result = "", duration_sec = null, process_exit_code = null, attention, error, stderr, ignored } = more;
-  return { id, sid, target, activity, status, result, duration_sec, process_exit_code, attention, error, stderr, ignored };
+  const { result = "", duration_sec = null, process_exit_code = null, attention, waiting, error, stderr, ignored } = more;
+  return { id, sid, target, activity, status, result, duration_sec, process_exit_code, attention, waiting, error, stderr, ignored };
 }
 
 function failedRow(task: BatchTask, reason: string, stderr?: Answer["body"][string]): WaitRow {

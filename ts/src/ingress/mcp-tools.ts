@@ -104,6 +104,7 @@ export const MCP_TOOLS: readonly Tool[] = [
       max_concurrent: whole("Batch mode only: max tasks running at once (1-16, default 4).", 1, 16),
       task_timeout: whole("Batch mode only: default per-task timeout in seconds (1-86400).", 1, 86_400),
       wait: flag("Batch mode only: if true, wait for convergence and return summary."),
+      attention: flag("With wait=true: also return when a session has attention during the turn (default false)."),
       timeout: whole("Batch mode with wait=true: max seconds to wait (1-600, default 45).", 1, 600),
     },
   ),
@@ -134,6 +135,7 @@ export const MCP_TOOLS: readonly Tool[] = [
           "for legacy runs).",
       ),
       timeout: whole("Max seconds to wait (1-600, default 45).", 1, 600),
+      attention: flag("Also return when a session has attention and the turn is not over (default false)."),
     },
   ),
   tool(

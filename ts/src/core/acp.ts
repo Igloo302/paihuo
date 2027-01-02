@@ -130,6 +130,7 @@ export class Acp {
         ...{ ...more, activity: "processing", expired: false, result: "", settled: false },
         ...{ duration_sec: null, process_exit_code: null, files: [], ...session.count },
       };
+      await store.recordWithout(sid, "begin", ["waiting"]);
       await recordNextTurn(this.#parts, sid, entry, fields);
       return null;
     });

@@ -81,12 +81,14 @@ export function batchQuestion(fields: Fields, usual: number): BatchQuestion {
   if (!isJsonList(tasks) || tasks.length === 0) throw new WrongValue("tasks must be a non-empty list");
   if (tasks.length > SIDS_MAX) throw new WrongValue(`at most ${SIDS_MAX} tasks allowed`);
   const common = commonFields(fields);
-  const { run, most, isWaiting, timeout } = common;
+  const { run, most, isWaiting, timeout, wantsAttention } = common;
   const named = namedTasks(tasks).map(({ id, item }) => {
     const { limit, ...task } = ownFields(item, common);
     return { id, task, limit };
   });
-  return { run, most, tasks: named, timeout: isWaiting ? (timeout ?? usual) : null };
+  const wait = isWaiting ? (timeout ?? usual) : null;
+  const namedAttention = wantsAttention && wait !== null ? { attention: true as const } : {};
+  return { run, most, tasks: named, timeout: wait, ...namedAttention };
 }
 
 /** The tasks with their names. Those without one get the first of t1, t2, ... that nobody has. */
@@ -120,6 +122,7 @@ function commonFields(fields: Fields) {
     most: within(fields("max_concurrent"), "max_concurrent", MOST_MAX) ?? MOST,
     limit: within(fields("task_timeout"), "task_timeout", SECONDS_MAX),
     isWaiting: flag("wait"),
+    wantsAttention: flag("attention"),
     timeout: wholeNumber(fields("timeout"), "timeout", 1, WAIT_MAX_SEC),
   };
 }
