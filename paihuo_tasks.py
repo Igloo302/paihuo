@@ -1,4 +1,4 @@
-"""The commands that hand out work: targets, run, wait, show, send, sessions, cancel.
+"""The commands that hand out work: targets, run, wait, show, send, sessions, cancel, events.
 
 They are a client of the HTTP routes of the service that runs. paihuo_cli.py loads
 this module only when one of them is called.
@@ -55,6 +55,7 @@ USAGE = {
     "send": 'paihuo send <sid> "接着说的话" [--timeout 秒 | --no-wait] [--json]',
     "sessions": "paihuo sessions [-n 20] [--json]",
     "cancel": "paihuo cancel <sid> [<sid> ...] [--json]",
+    "events": "paihuo events [--once] [--json]",
 }
 DASH = '任务内容以 - 开头时，在它前面写 --：paihuo run cli:codex -- "-修复登录页"'
 HELP_TEXT = """派活的命令（服务要先在运行：paihuo start）
@@ -71,7 +72,8 @@ HELP_TEXT = """派活的命令（服务要先在运行：paihuo start）
   --no-wait         不等结果，只打印 sid；几个目标时打印 run-…，wait 和 cancel 都认它。
                     只有一个目标时，要等轮到它、有了 sid 才返回，最多 60 秒
   -n 数量           sessions 显示几个，默认 20
-  --json            输出单行 JSON
+  --json            输出单行 JSON（events 为 JSONL，每行一个状态快照）
+  --once            events 只收第一个 snapshot 帧后退出
 
 任务内容写 - 就从标准输入读：paihuo run cli:codex - < task.md
 %s
@@ -244,6 +246,91 @@ class Service(object):
         if status != 200 or payload.get("exit_code"):
             raise refused(status, payload, sid)
         return payload
+
+    def iter_event_status(self, once=False):
+        """Yield status snapshot objects from GET /events (SSE). Loopback only."""
+        path = "/events?once=1" if once else "/events"
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
+        try:
+            headers = {"Authorization": "Bearer " + self.key}
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            if resp.status == 401:
+                raise self.wrong_key()
+            if resp.status != 200:
+                raw = resp.read()
+                detail = ""
+                message = "GET /events 返回 HTTP %d。" % resp.status
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict) and payload.get("error"):
+                    message = "GET /events 失败：" + one_line(payload["error"])
+                    detail = one_line(payload.get("detail") or "")
+                raise unreachable("refused", message, detail=detail)
+            kind = (resp.getheader("Content-Type") or "").lower()
+            if "text/event-stream" not in kind:
+                message = "GET /events 的 Content-Type 不是 text/event-stream。"
+                raise unreachable("invalid_answer", message, "看日志：paihuo logs")
+            yield from _iter_sse_status_payloads(resp)
+        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+            message = "和 paihuo 的连接断了，它可能停了或在重启。"
+            raise unreachable("connection_lost", message, detail=repr(exc)) from None
+        finally:
+            conn.close()
+
+
+def _parse_sse_block(block):
+    """One SSE event block. Returns (event name, data object) or (None, None)."""
+    event_name = None
+    data_lines = []
+    for raw in block.splitlines():
+        line = raw.decode("utf-8", "replace").rstrip("\r")
+        if not line or line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event_name = line.split(":", 1)[1].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line.split(":", 1)[1].strip())
+    if not data_lines:
+        return event_name, None
+    return event_name, json.loads("\n".join(data_lines))
+
+
+def _iter_sse_status_payloads(readable):
+    """Read an HTTP response body and yield JSON status objects from SSE frames."""
+    buf = b""
+    while True:
+        chunk = readable.read(8192)
+        if not chunk:
+            if buf.strip():
+                _name, payload = _parse_sse_block(buf)
+                if isinstance(payload, dict):
+                    yield payload
+            break
+        buf += chunk
+        while b"\n\n" in buf:
+            block, buf = buf.split(b"\n\n", 1)
+            if not block.strip():
+                continue
+            _name, payload = _parse_sse_block(block)
+            if isinstance(payload, dict):
+                yield payload
+
+
+def _format_status_event(payload):
+    return (
+        "status seq=%s paused=%s running=%s attention=%s failed=%s reason=%s"
+        % (
+            payload.get("seq"),
+            "true" if payload.get("paused") else "false",
+            payload.get("running"),
+            payload.get("attention"),
+            payload.get("failed"),
+            payload.get("reason") or "",
+        )
+    )
 
 
 def one_line(text):
@@ -1090,6 +1177,22 @@ def cmd_cancel(args):
     return code
 
 
+def cmd_events(args):
+    service = Service()
+    try:
+        for payload in service.iter_event_status(once=args.once):
+            if cli.JSON_MODE:
+                sys.stdout.write(
+                    json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n"
+                )
+                sys.stdout.flush()
+            else:
+                cli.say(_format_status_event(payload))
+    except KeyboardInterrupt:
+        return cli.EXIT_CANCELLED
+    return cli.EXIT_OK
+
+
 def print_help():
     if cli.JSON_MODE:
         cli.emit_json({"ok": True, "command": "help", "usage": HELP_TEXT.rstrip()})
@@ -1106,6 +1209,7 @@ COMMANDS = {
     "send": cmd_send,
     "sessions": cmd_sessions,
     "cancel": cmd_cancel,
+    "events": cmd_events,
 }
 
 
@@ -1130,6 +1234,8 @@ def read_args(command, argv):
         parser.add_argument("--no-wait", action="store_true")
     if command == "sessions":
         parser.add_argument("-n", type=int, default=20)
+    if command == "events":
+        parser.add_argument("--once", action="store_true")
     try:
         argv = [os.fsencode(word).decode("utf-8") for word in argv]
     except UnicodeError:  # It could not be sent, and with "?" in it, it is another text.

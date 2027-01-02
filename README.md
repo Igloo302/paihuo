@@ -152,6 +152,7 @@ After installation, use the `paihuo` command (open a new terminal or run the pri
 | `paihuo targets` / `sessions` | 列出能派给谁、所有的活 / list what you can hand tasks to, and all sessions |
 | `paihuo run` | 派活，等它做完，只打印结论，见「从命令行派活」 / hand out a task, wait for it and print only the conclusion, see "Dispatch from the command line" |
 | `paihuo wait` / `show` / `send` / `cancel` | 接着等、看全文、接着说、停下一个活 / wait again, show the full text, go on with a conversation, stop a task |
+| `paihuo events` | 订阅本地状态 SSE（`--once` 只收一帧；`--json` 为 JSONL）/ stream local `GET /events` status snapshots (`--once`, JSONL with `--json`) |
 | `paihuo mcp-config` | 按宿主（`claude-code` / `cursor` / `generic` / `all`）输出 MCP 配置片段（终端默认带本机 Bearer Token，`--mask` 脱敏；`--json` 默认占位符，`--include-token` 包含真实密钥） / print ready-to-use MCP config snippets |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 / start, stop, or restart the service |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） / run server in the foreground |
@@ -205,6 +206,23 @@ paihuo send <sid> "再检查一遍 README"
 paihuo sessions
 # 停下这个活 / stop this task
 paihuo cancel <sid>
+# 本地状态 SSE（与 SPEC 2.6 的 status 快照一致；--json 每行一个 JSON）/ local status SSE (SPEC 2.6 snapshots; --json emits JSONL)
+paihuo events --once --json
+```
+
+在脚本里监听状态变化（例如 `running` 或 `paused` 变了就打印一行或发通知）：
+
+```bash
+paihuo events --json | python3 -c "
+import json, sys
+last = None
+for line in sys.stdin:
+    ev = json.loads(line)
+    key = (ev.get('paused'), ev.get('running'), ev.get('attention'), ev.get('failed'))
+    if key != last:
+        print('status:', ev.get('reason'), 'running=', ev.get('running'), 'paused=', ev.get('paused'), flush=True)
+        last = key
+"
 ```
 
 - 标准输出上只有结论，进度和说明在标准错误上。`sid` 写前面一段就行，例如 `cli-9e3b330c`。`--no-wait` 不等结果，只打印 `sid`；几个目标时打印一个 `run-…`，`wait` 和 `cancel` 都认它。只有一个目标而它要排队时，轮到它才有 `sid`，所以最多要等 60 秒。

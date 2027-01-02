@@ -29,6 +29,7 @@ ALL = (
     ("send", "cli-12345678", "x"),
     ("sessions",),
     ("cancel", "cli-12345678"),
+    ("events", "--once"),
 )
 
 
