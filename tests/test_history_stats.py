@@ -140,6 +140,45 @@ class HistoryStatsLogicTest(unittest.TestCase):
         err = history_stats.parse_target_filter("   ", given=True)[1]
         self.assertIn("non-empty", err)
 
+    def test_same_at_sorts_sid_descending(self):
+        stamp = "2026-01-01T12:00:00Z"
+        base = {
+            "target": "cli:mock",
+            "kind": "cli",
+            "at": stamp,
+            "activity": "done",
+            "result": "RESULT: ok",
+            "settled": True,
+        }
+        sessions = {
+            "cli-aaaaaaaa-1111-2222-3333-444444444444": dict(base),
+            "cli-zzzzzzzz-1111-2222-3333-444444444444": dict(base),
+        }
+        zero = lambda *_a, **_k: 0
+        rows = history_stats.collect_rows(
+            sessions,
+            parse_created=_at_sec,
+            raw_chars_for=lambda _sid: 0,
+            conclusion_chars_for=zero,
+        )
+        self.assertEqual(
+            [row["sid"] for row in rows],
+            [
+                "cli-zzzzzzzz-1111-2222-3333-444444444444",
+                "cli-aaaaaaaa-1111-2222-3333-444444444444",
+            ],
+        )
+
+
+class HistoryStatsCliTest(unittest.TestCase):
+    def test_empty_target_is_rejected(self):
+        import paihuo_cli as cli
+        import paihuo_history as observability_cli
+
+        args = observability_cli.read_args("history", ["--target", ""])
+        with self.assertRaises(cli.CliError):
+            observability_cli._range_fields(args, "history")
+
 
 class HistoryStatsHttpTest(ServerCase):
     def write_registry(self, sessions):

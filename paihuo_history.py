@@ -34,15 +34,24 @@ HELP_TEXT = """运行记录与压缩率统计（服务要先在运行：paihuo s
 """ % ("\n  ".join(USAGE.values()),)
 
 
-def _query(args) -> str:
+def _range_fields(args, command):
     fields = {}
     if getattr(args, "n", None) is not None:
         fields["limit"] = args.n
-    for name in ("since", "until", "target"):
+    for name in ("since", "until"):
         value = getattr(args, name, None)
         if value:
             fields[name] = value
-    return urlencode(fields)
+    target = getattr(args, "target", None)
+    if target is not None:
+        if not isinstance(target, str) or not target.strip():
+            raise usage_error(command, "target 必须为非空字符串。")
+        fields["target"] = target.strip()
+    return fields
+
+
+def _query(args, command) -> str:
+    return urlencode(_range_fields(args, command))
 
 
 def cmd_history(args):
@@ -52,7 +61,7 @@ def cmd_history(args):
         raise usage_error("history", "-n 要从 1 起。")
     service = Service()
     try:
-        status, payload = service.ask("GET", "/history?" + _query(args))
+        status, payload = service.ask("GET", "/history?" + _query(args, "history"))
     except cli.CliError as exc:
         if exc.code == "refused" and exc.extra.get("http_status") == 404:
             raise outdated() from exc
@@ -92,7 +101,7 @@ def cmd_stats(args):
     if args.words:
         raise usage_error("stats", "stats 后面不用写别的。")
     service = Service()
-    query = _query(args)
+    query = urlencode(_range_fields(args, "stats"))
     try:
         status, payload = service.ask("GET", "/stats" + ("?" + query if query else ""))
     except cli.CliError as exc:

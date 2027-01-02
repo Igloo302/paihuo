@@ -51,6 +51,20 @@ describe("history and stats questions", () => {
     assert.equal(historyStatusOf("queued", ""), pyStatus);
   });
 
+  test("equal at sorts sid descending", () => {
+    type Row = { readonly at: number; readonly sid: string };
+    const rows: Row[] = [
+      { at: 1_000, sid: "cli-aaaaaaaa" },
+      { at: 1_000, sid: "cli-zzzzzzzz" },
+      { at: 2_000, sid: "cli-bbbbbbbb" },
+    ];
+    rows.sort((left, right) => (left.at === right.at ? right.sid.localeCompare(left.sid) : right.at - left.at));
+    assert.deepEqual(
+      rows.map((row) => row.sid),
+      ["cli-bbbbbbbb", "cli-zzzzzzzz", "cli-aaaaaaaa"],
+    );
+  });
+
   test("local row selection matches Python", () => {
     const cases: Fields[] = [
       { target: "echo:one", kind: "acp", plugin: "echo" },

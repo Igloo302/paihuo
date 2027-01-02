@@ -172,7 +172,7 @@ async function collectRows(store: Store, logs: Logs, question: RangeQuestion): P
     };
     rows.push({ at: atSec ?? Number.NEGATIVE_INFINITY, sid, row });
   }
-  rows.sort((left, right) => (left.at === right.at ? left.sid.localeCompare(right.sid) : right.at - left.at));
+  rows.sort((left, right) => (left.at === right.at ? right.sid.localeCompare(left.sid) : right.at - left.at));
   return rows.map(({ row }) => row);
 }
 
