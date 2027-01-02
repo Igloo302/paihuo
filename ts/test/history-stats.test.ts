@@ -51,6 +51,13 @@ describe("history and stats questions", () => {
     assert.equal(historyStatusOf("queued", ""), pyStatus);
   });
 
+  test("missing activity is done like session listing", () => {
+    for (const missing of ["null", '""'] as const) {
+      const py = pyHistory(`history_stats.status_of(${missing}, "RESULT: ok")`) as string;
+      assert.equal(historyStatusOf(missing === "null" ? null : "", "RESULT: ok"), py);
+    }
+  });
+
   test("equal at sorts sid descending", () => {
     type Row = { readonly at: number; readonly sid: string };
     const rows: Row[] = [

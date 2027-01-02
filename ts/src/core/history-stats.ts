@@ -39,16 +39,10 @@ type HistoryRow = Writable & {
 /** Same rule as history_stats.status_of in Python (not wait-table statusOf). */
 export function historyStatusOf(activity: JsonValue, result: JsonValue): HistoryRowStatus {
   if (activity === "failed") return "failed";
-  if (
-    activity === null ||
-    activity === undefined ||
-    activity === "" ||
-    activity === "processing" ||
-    activity === "queued"
-  ) {
-    return "running";
-  }
-  if (activity !== "done" && activity !== "waiting_for_input") return "running";
+  let act = activity;
+  if (act === null || act === undefined || act === "") act = "done";
+  if (act === "processing" || act === "queued") return "running";
+  if (act !== "done" && act !== "waiting_for_input") return "running";
   return FAIL_RESULT.test(textOf(result)) ? "failed" : "ok";
 }
 

@@ -126,6 +126,10 @@ class HistoryStatsLogicTest(unittest.TestCase):
         self.assertEqual(history_stats.status_of("processing", ""), "running")
         self.assertEqual(history_stats.status_of("done", "RESULT: ok"), "ok")
 
+    def test_missing_activity_is_done_like_sessions(self):
+        for missing in (None, ""):
+            self.assertEqual(history_stats.status_of(missing, "RESULT: ok"), "ok")
+
     def test_missing_kind_prefix_dispatch(self):
         self.assertTrue(history_stats.is_dispatch_entry({"target": "cli:no-kind-field"}))
         self.assertTrue(history_stats.is_dispatch_entry({"target": "grokbot:desktop"}))

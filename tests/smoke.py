@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PAIHUO_SOURCE_FILES = ("paihuo.py", "history_stats.py")
 START_SEC = 15
 MOCK = {
     "name": "mock",
@@ -183,9 +184,8 @@ def write_config(folder, name, *rows):
 
 def copy_paihuo(folder):
     os.mkdir(folder)
-    from tests.harness import copy_paihuo_sources
-
-    copy_paihuo_sources(folder)
+    for name in PAIHUO_SOURCE_FILES:
+        shutil.copy(os.path.join(ROOT, name), os.path.join(folder, name))
     shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(folder, "examples"))
     write_config(folder, "acp-targets.json", MOCK)
 

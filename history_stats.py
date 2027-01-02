@@ -35,7 +35,9 @@ def is_dispatch_entry(entry: Any) -> bool:
 def status_of(activity: Any, result: Any) -> str:
     if activity == "failed":
         return "failed"
-    if activity in (None, "", "processing", "queued"):
+    if activity in (None, ""):
+        activity = "done"
+    if activity in ("processing", "queued"):
         return "running"
     if activity not in ("done", "waiting_for_input"):
         return "running"
