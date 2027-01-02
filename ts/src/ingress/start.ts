@@ -37,7 +37,7 @@ export async function start(core: Core, caller: Caller, fields: Fields, usual: n
 async function singleValidated(core: Core, fields: Fields): Promise<{ target: string; question: StartQuestion | null }> {
   const target = targetIn(fields);
   if (await core.nodeRoute(target)) {
-    if (core.isPaused === true) startQuestion(fields);
+    startQuestion(fields);
     return { target, question: null };
   }
   return { target, question: startQuestion(fields) };

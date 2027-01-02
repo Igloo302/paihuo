@@ -4572,21 +4572,20 @@ def exec_start(body, hop=False, batch_yield=False, wait_default=WAIT_DEFAULT_SEC
         return 400, {"error": "target required"}
     route = find_route(target.strip(), hop)
     if route:
-        if DISPATCH_PAUSED.is_set():
-            if not isinstance(text, str) or text == "":
-                return 400, {"error": "text required"}
-            try:
-                task_options(body)
-            except ValueError as exc:
-                return 400, {"error": str(exc)}
-            model = body.get("model")
-            effort = body.get("effort")
-            if model is not None:
-                if not isinstance(model, str) or not model:
-                    return 400, {"error": "model must be a string"}
-            if effort is not None:
-                if not isinstance(effort, str) or not effort:
-                    return 400, {"error": "effort must be a string"}
+        if not isinstance(text, str) or text == "":
+            return 400, {"error": "text required"}
+        try:
+            task_options(body)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        model = body.get("model")
+        effort = body.get("effort")
+        if model is not None:
+            if not isinstance(model, str) or not model:
+                return 400, {"error": "model must be a string"}
+        if effort is not None:
+            if not isinstance(effort, str) or not effort:
+                return 400, {"error": "effort must be a string"}
         if DISPATCH_PAUSED.is_set():
             return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
         return start_on_node(*route, target=target.strip(), body=body)
@@ -5775,6 +5774,8 @@ def exec_start_batch(body, hop=False, wait_default=WAIT_DEFAULT_SEC):
     parsed, refusal = _validate_batch_spec(body, wait_default)
     if refusal is not None:
         return refusal
+    if DISPATCH_PAUSED.is_set():
+        return 503, {"error": "dispatch paused", "code": "dispatch_paused"}
     existing_runs = load_registry().get("runs") or {}
     with BATCH_RUNS_LOCK:
         _prune_batch_runs_locked()

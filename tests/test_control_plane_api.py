@@ -664,6 +664,60 @@ class ControlPlaneApiTest(ServerCase):
         self.assertEqual(status, 200, body)
         self.assertIn("sid", body)
 
+    def _fake_node_route(self):
+        return (
+            {"name": "tokyo", "url": "http://127.0.0.1:1", "token_env": "NOPE"},
+            "cli:echo",
+        )
+
+    def test_node_start_validates_locally_before_pause(self) -> None:
+        route = self._fake_node_route()
+
+        self.mod.DISPATCH_PAUSED.set()
+        with mock.patch.object(self.mod, "find_route", return_value=route):
+            with mock.patch.object(self.mod, "start_on_node") as remote:
+                status, body = self.mod.exec_start(
+                    {"target": "tokyo/cli:echo", "text": "ok", "model": 123}
+                )
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("error"), "model must be a string")
+        remote.assert_not_called()
+
+        with mock.patch.object(self.mod, "find_route", return_value=route):
+            with mock.patch.object(self.mod, "start_on_node") as remote:
+                status, body = self.mod.exec_start({"target": "tokyo/cli:echo"})
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("error"), "text required")
+        remote.assert_not_called()
+
+        self.mod.DISPATCH_PAUSED.clear()
+        with mock.patch.object(self.mod, "find_route", return_value=route):
+            with mock.patch.object(self.mod, "start_on_node") as remote:
+                status, body = self.mod.exec_start(
+                    {"target": "tokyo/cli:echo", "model": 123}
+                )
+        self.assertEqual(status, 400, body)
+        remote.assert_not_called()
+
+    def test_node_start_pause_flip_during_validation(self) -> None:
+        route = self._fake_node_route()
+        original = self.mod.task_options
+
+        def late_pause(body):
+            self.mod.DISPATCH_PAUSED.set()
+            return original(body)
+
+        self.mod.DISPATCH_PAUSED.clear()
+        with mock.patch.object(self.mod, "find_route", return_value=route):
+            with mock.patch.object(self.mod, "task_options", late_pause):
+                with mock.patch.object(self.mod, "start_on_node") as remote:
+                    status, body = self.mod.exec_start(
+                        {"target": "tokyo/cli:echo", "text": "ok"}
+                    )
+        self.assertEqual(status, 503, body)
+        self.assertEqual(body.get("code"), "dispatch_paused")
+        remote.assert_not_called()
+
     def test_batch_rechecks_pause_after_validation(self) -> None:
         tasks = [{"target": "cli:echo", "text": "ok"}]
         parsed = {
