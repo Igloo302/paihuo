@@ -699,6 +699,19 @@ class ControlPlaneApiTest(ServerCase):
         self.assertEqual(status, 200, body)
         remote.assert_called_once()
 
+    def test_node_start_invalid_when_pause_flips_before_forward(self) -> None:
+        route = self._fake_node_route()
+        self.mod.DISPATCH_PAUSED.clear()
+        with mock.patch.object(self.mod.DISPATCH_PAUSED, "is_set", side_effect=[False, True]):
+            with mock.patch.object(self.mod, "find_route", return_value=route):
+                with mock.patch.object(self.mod, "start_on_node") as remote:
+                    status, body = self.mod.exec_start(
+                        {"target": "tokyo/cli:echo", "text": "ok", "model": 123}
+                    )
+        self.assertEqual(status, 400, body)
+        self.assertEqual(body.get("error"), "model must be a string")
+        remote.assert_not_called()
+
     def test_node_start_pause_flip_during_validation(self) -> None:
         route = self._fake_node_route()
         original = self.mod.task_options

@@ -25,7 +25,10 @@ export async function start(core: Core, caller: Caller, fields: Fields, usual: n
     return core.startBatch(caller, batch);
   }
   const { target, question } = await singleValidated(core, fields);
-  if (core.isPaused === true) return DISPATCH_PAUSED;
+  if (core.isPaused === true) {
+    if (question === null) startQuestion(fields);
+    return DISPATCH_PAUSED;
+  }
   // The machine that has the target checks a task: it may know more than this one.
   const task = () => ({ run: runIn(fields), fields: givenIn(fields, ["text", "report", "folder", "model", "effort"]) });
   const far = await core.startFar(caller, target, task);

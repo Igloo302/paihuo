@@ -127,6 +127,36 @@ test("/start node route validates invalid payloads while paused", async () => {
   assert.equal(startedFar, false);
 });
 
+test("/start node route returns 400 when pause flips before forward on invalid payload", async () => {
+  let pauseReads = 0;
+  let startedFar = false;
+  const core = {
+    get isPaused() {
+      pauseReads += 1;
+      return pauseReads >= 2;
+    },
+    async nodeRoute() {
+      return true;
+    },
+    async startFar() {
+      startedFar = true;
+      return { status: 200, body: {} } satisfies Answer;
+    },
+    async start() {
+      throw new Error("unexpected local start");
+    },
+    async startBatch() {
+      throw new Error("unexpected batch");
+    },
+  } as unknown as Core;
+
+  await assert.rejects(
+    () => start(core, caller, fields({ target: "node/cli:echo", text: "ok", model: 123 }), 60),
+    (error: unknown) => error instanceof WrongValue,
+  );
+  assert.equal(startedFar, false);
+});
+
 test("/start node route returns 503 when pause flips after validation", async () => {
   let paused = true;
   let startedFar = false;
