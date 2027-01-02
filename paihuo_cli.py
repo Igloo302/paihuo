@@ -67,7 +67,7 @@ EXIT_USAGE = 2
 EXIT_CANCELLED = 130
 USAGE_ERROR_CODES = frozenset(("invalid_args", "invalid_port", "invalid_label"))
 # They work with the running service, and are in paihuo_tasks.py.
-TASK_COMMANDS = ("targets", "run", "wait", "show", "send", "sessions", "cancel")
+TASK_COMMANDS = ("targets", "run", "wait", "show", "send", "sessions", "cancel", "events")
 # The commands that read their own arguments, and the module of each.
 PARTS = {**dict.fromkeys(TASK_COMMANDS, "paihuo_tasks"), "server": "paihuo_switch"}
 
@@ -141,6 +141,7 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
   paihuo send <sid> "接着说的话"    接着说，等下一个结论
   paihuo sessions                   看所有的活
   paihuo cancel <sid>               停下一个活（paihuo stop 停的是服务）
+  paihuo events [--once]            订阅本地状态 SSE（--json 为 JSONL）
   选项和退出码见 paihuo run --help
 
 常见选项：
@@ -155,7 +156,7 @@ HELP_TEXT = """paihuo — 本机 AI 任务桥命令行工具
   0    成功
   1    运行或检查失败（如服务未运行、端口冲突、缺少密钥、插件自查失败）
   2    命令行参数无效（如无效端口/选项/参数组合）
-  3、4  只用于派活的命令，见 paihuo run --help
+  3、4  派活与 events，见 paihuo run --help
   130  操作被用户中断（Ctrl-C）
 """
 

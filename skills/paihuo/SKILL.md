@@ -77,6 +77,7 @@ paihuo wait <run> --timeout 100 --json
 - **一次派给几个目标**：`paihuo run cli:codex cli:claude "同一个任务" --timeout 100 --json`。没等到也用返回的 `run` 接着等。`sessions` 里每一项的 `target` 说明是谁，一个失败不影响别的
 - **看全文**：`paihuo show <sid> | tail -100`。全文可能很长，不要整个读进来
 - **看所有的活**：`paihuo sessions --json`，`mine` 是 `true` 的是经 paihuo 派的
+- **看本地状态变化（不等结论）**：子命令 events 加 `--json` 时每行一个状态快照（`running`、`attention`、`paused` 等，见 SPEC 2.6）；只取当前一帧加 `--once`。管道示例见 README「从命令行派活」
 - **中途停下**：`paihuo cancel <sid>`；一次派给几个的，用返回的 `run` 代替 `<sid>`，还在排队的要等轮到它才能停，可能要一分钟。不是 `paihuo stop`，那是停掉整个服务
 
 用户想在 agent 自己的桌面应用里接着说时，用 `/open`，写法同 `/stop`；没有要求就不要用。应用应该会在做这个活的电脑上到前台来，有没有显示出这段对话，请用户看一眼。之后对话归应用，`/send` 返回 410：请用户在应用里接着说，不要重新派。

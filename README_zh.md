@@ -127,6 +127,7 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 | `paihuo targets` / `sessions` | 列出能派给谁、所有的活 |
 | `paihuo run` | 派活，等它做完，只打印结论；可以一次写几个目标 |
 | `paihuo wait` / `show` / `send` / `cancel` | 接着等、看全文、接着说、停下一个活 |
+| `paihuo events` | 订阅本地状态 SSE（`--once` 只收一帧；`--json` 为 JSONL，见 SPEC 2.6） |
 | `paihuo mcp-config` | 生成 `claude-code` / `cursor` / `generic` 的 MCP 配置片段（`--mask` 脱敏） |
 | `paihuo start` / `stop` / `restart` | 启动、停止或重启服务 |
 | `paihuo serve` | 前台运行服务（支持 `--dir`、`--port`） |
