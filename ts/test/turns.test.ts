@@ -73,6 +73,20 @@ test("a stop does not wait for ever for a disk that hangs", async () => {
   await stop;
 });
 
+test("a stop that timed out still ends an agent whose spawn finishes late", async () => {
+  const clock = new HandClock();
+  const turn = await taken(new Turns("cli", 1, clock), "a");
+  const { agent, ended, asked } = slowAgent();
+  const stop = turn.stop("");
+  await clock.advance(STOP_MS + 1);
+  turn.begin(agent);
+  await moment();
+  assert.equal(asked(), 1);
+  ended();
+  turn.finish();
+  await stop;
+});
+
 test("one that is stopped as its agent begins ends that agent", async () => {
   const turn = await taken(new Turns("cli", 1, new HandClock()), "a");
   const { agent, ended, asked } = slowAgent();

@@ -62,6 +62,8 @@ export class Turn {
   readonly #over = Promise.withResolvers<void>();
   #agent: Agent | null = null;
   #stopped: string | null = null;
+  /** After a stop has waited its fill with no agent, a spawn may still finish and must be ended. */
+  #spawnMayCome = false;
 
   constructor(sid: string, clock: Clock) {
     this.sid = sid;
@@ -77,6 +79,7 @@ export class Turn {
   begin(agent: Agent): void {
     this.#agent = agent;
     this.#begun.resolve();
+    if (this.#spawnMayCome) void agent.end();
   }
 
   /** All about it is over: its end is on the disk, or the disk does not take it, or it was never recorded. */
@@ -88,7 +91,8 @@ export class Turn {
   async stop(reason: string): Promise<void> {
     this.#stopped = reason;
     await within(this.#clock, STOP_MS, Promise.race([this.#begun.promise, this.#over.promise]));
-    await this.#agent?.end();
+    if (this.#agent === null) this.#spawnMayCome = true;
+    else await this.#agent.end();
     await within(this.#clock, STOP_MS, this.#over.promise);
   }
 }

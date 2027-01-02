@@ -127,6 +127,26 @@ open("file", "w").close()`;
     assert.equal(fs.existsSync(path), false);
   });
 
+  test("a trailing slash on a link to a folder does not touch what is behind it", async (t) => {
+    const place = folder(t);
+    const other = join(place, "other");
+    const link = join(place, "link");
+    fs.mkdirSync(other);
+    fs.writeFileSync(join(other, "x"), "keep");
+    fs.symlinkSync(other, link);
+    await removeFolder(`${link}/`);
+    assert.deepEqual(fs.readdirSync(other), ["x"]);
+    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+  });
+
+  test("a trailing slash on a real folder still deletes it", async (t) => {
+    const path = join(folder(t), "files");
+    fs.mkdirSync(join(path, "a"), { recursive: true });
+    fs.writeFileSync(join(path, "a", "x"), "x");
+    await removeFolder(`${path}/`);
+    assert.equal(fs.existsSync(path), false);
+  });
+
   test("what is behind a link stays", async (t) => {
     const place = folder(t);
     const other = join(place, "other");

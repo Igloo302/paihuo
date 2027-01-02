@@ -113,6 +113,10 @@ async function ranCommand(parts: RunParts, turn: Turn, { target, args, folder, f
       return NEVER_BEGUN;
     }
     turn.begin(agent);
+    if (turn.stopped !== null) {
+      await agent.ended;
+      return NEVER_BEGUN;
+    }
     const isLate = await untilExit(agent, target.timeout * 1000, clock);
     const spent = store.stopClock(sid);
     await unlock(); // What it has left behind may write on, but the next turn does not wait for that.

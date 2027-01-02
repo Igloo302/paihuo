@@ -48,7 +48,12 @@ export async function startAgent(
   if (isOfPlugin(target) && target.files) await logs.prepareFiles(sid);
   if (isCalledOff()) throw new Error("session was stopped before it started");
   const { cmd, args } = target;
-  return AcpAgent.start(parts, { cmd, args, folder, env, errors: logs.errors(sid) }, host);
+  const agent = await AcpAgent.start(parts, { cmd, args, folder, env, errors: logs.errors(sid) }, host);
+  if (isCalledOff()) {
+    await agent.kill();
+    throw new Error("session was stopped before it started");
+  }
+  return agent;
 }
 
 /** What the agent has to know to open a conversation. `files` is where a plugin may hand back files. */

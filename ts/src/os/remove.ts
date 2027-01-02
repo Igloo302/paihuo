@@ -20,6 +20,14 @@ const { O_DIRECTORY, O_NOFOLLOW, O_RDONLY } = constants;
 /** On Linux, a name may be bytes that are no UTF-8. */
 type Path = string | Buffer;
 
+/** Without a trailing slash: with one, POSIX tools follow a link as if it were a folder. */
+function withoutTrailingSlashes(path: string): string | null {
+  let found = path;
+  while (found.length > 1 && found.endsWith("/")) found = found.slice(0, -1);
+  if (found === "" || found === "/") return null;
+  return found;
+}
+
 /** Deletes a file. One that is gone already is no error. */
 export async function removeFile(path: Path): Promise<void> {
   await unlessGone(unlink(path));
@@ -30,8 +38,10 @@ export async function removeFile(path: Path): Promise<void> {
  * the user keeps it elsewhere. Links in it are deleted, and what is behind them stays.
  */
 export async function removeFolder(path: string): Promise<void> {
-  if ((await isLink(path)) || (await isLink(dirname(path)))) return;
-  await removeTree(path);
+  const root = withoutTrailingSlashes(path);
+  if (root === null) return;
+  if ((await isLink(root)) || (await isLink(dirname(root)))) return;
+  await removeTree(root);
 }
 
 async function removeTree(path: Path): Promise<void> {
