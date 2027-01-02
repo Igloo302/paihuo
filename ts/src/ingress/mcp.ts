@@ -13,23 +13,24 @@ export const MCP_PATHS: readonly string[] = ["/mcp", "/mcp/"];
 
 /** The answer to a web page of another site; null for everybody else. */
 function refusedPage(request: Request): Reply | null {
+  if ((request.headers?.("Origin").length ?? 0) > 1) return refuseCall(403, INVALID_REQUEST, "Origin not allowed");
   if (isOwnPage(request.header("Origin"), request.header("Host"))) return null;
   return refuseCall(403, INVALID_REQUEST, "Origin not allowed");
 }
 
-export function mcpGet(request: Request, caller?: Caller): Reply {
+export function mcpGet(request: Request, caller: Caller): Reply {
   const headers = { Allow: "POST, DELETE" };
   const refused = refusedPage(request);
   if (refused !== null) return refused;
-  if (caller !== undefined && caller.may !== "all") return refuse(403, "not allowed");
+  if (caller.may !== "all") return refuseCall(403, INVALID_REQUEST, "not allowed");
   return refuse(405, "SSE stream not supported on GET; use POST /mcp", headers);
 }
 
 /** Would end a session, but there are none. */
-export function mcpDelete(request: Request, caller?: Caller): Reply {
+export function mcpDelete(request: Request, caller: Caller): Reply {
   const refused = refusedPage(request);
   if (refused !== null) return refused;
-  if (caller !== undefined && caller.may !== "all") return refuse(403, "not allowed");
+  if (caller.may !== "all") return refuseCall(403, INVALID_REQUEST, "not allowed");
   return { status: 204, headers: {}, text: null };
 }
 

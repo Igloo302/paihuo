@@ -33,6 +33,7 @@ const LOOK_MS = 30_000;
 const TOO_LATE = [408, "the request took too long"] as const;
 
 export interface Listener extends Ingress {
+  readonly host: string;
   readonly port: number;
 }
 
@@ -61,8 +62,8 @@ export async function listen(
   });
   // One client that cannot be let in must not end paihuo.
   front.server.on("error", (error) => say(`cannot take a connection: ${systemWords(error)}`));
-  const { port: own } = front.server.address() as AddressInfo;
-  return { port: own, close: () => front.close(), end: () => front.end() };
+  const { address, port: own } = front.server.address() as AddressInfo;
+  return { host: address, port: own, close: () => front.close(), end: () => front.end() };
 }
 
 class Front {

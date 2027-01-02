@@ -31,6 +31,7 @@ export async function a2aCall(
   request: Request,
   say: (line: string) => void,
 ): Promise<Reply> {
+  if (caller.may !== "all") return refuse(403, "not allowed");
   const body = await request.body();
   const target = targetIn(path, CALL_ENDS);
   if ((await core.agent(target)) === null) return unknown();

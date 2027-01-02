@@ -30,8 +30,8 @@ async function serve(t: TestContext, handler: Handler, limits: Partial<Limits> =
   const said: string[] = [];
   const server = await listen(0, handler, (line) => void said.push(line), limits);
   t.after(() => server.end());
-  const { port, close, end } = server;
-  return { port, close, end, said, ask: (bytes, half = false) => ask(port, bytes, { half }) };
+  const { host, port, close, end } = server;
+  return { host, port, close, end, said, ask: (bytes, half = false) => ask(port, bytes, { half }) };
 }
 
 type Told = { readonly status: number; readonly size?: number | null; readonly body?: string | null };

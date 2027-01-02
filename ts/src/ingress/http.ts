@@ -12,7 +12,7 @@ import { health } from "./health.ts";
 import { MCP_PATHS, mcpDelete, mcpGet, mcpPost } from "./mcp.ts";
 import { WAIT_SEC, islandQuestion, sendQuestion, showQuestion, sidIn, waitInQuery } from "./questions.ts";
 import type { Fields } from "./questions.ts";
-import { jsonIn, refuse, reply } from "./reply.ts";
+import { INVALID_REQUEST, jsonIn, refuse, refuseCall, reply } from "./reply.ts";
 import type { Handler, Reply, Request } from "./reply.ts";
 import { start } from "./start.ts";
 import type { AuthDecision, Authenticator } from "./transport.ts";
@@ -53,23 +53,23 @@ export function routes(core: Core, auth: Authenticator, say: (line: string) => v
         if (path === "/health") return given(await health(core));
         if (path.startsWith("/a2a/") || path.startsWith("/.well-known/")) return a2aCard(core, path, request);
         const decision = auth.authenticate(request, path);
-        return decision.allowed ? get(core, decision.caller, request, path, query) : denied(decision);
+        return decision.allowed ? get(core, decision.caller, request, path, query) : denied(decision, path);
       }
       case "POST": {
         const decision = auth.authenticate(request, path);
-        return decision.allowed ? post(core, decision.caller, request, path, query, say) : denied(decision);
+        return decision.allowed ? post(core, decision.caller, request, path, query, say) : denied(decision, path);
       }
       case "DELETE": {
         if (path === "/health") return refuse(405, "method not allowed");
         const decision = auth.authenticate(request, path);
-        if (!decision.allowed) return denied(decision);
+        if (!decision.allowed) return denied(decision, path);
         return MCP_PATHS.includes(path) ? mcpDelete(request, decision.caller) : refuse(405, "method not allowed");
       }
       case "PUT":
       case "PATCH": {
         if (path === "/health") return refuse(405, "method not allowed");
         const decision = auth.authenticate(request, path);
-        return decision.allowed ? refuse(405, "method not allowed") : denied(decision);
+        return decision.allowed ? refuse(405, "method not allowed") : denied(decision, path);
       }
       default:
         return refuse(501, `Unsupported method (${pythonRepr(request.method)})`);
@@ -77,10 +77,15 @@ export function routes(core: Core, auth: Authenticator, say: (line: string) => v
   };
 }
 
-function denied(decision: Extract<AuthDecision, { readonly allowed: false }>): Reply {
-  const status = decision.status ?? 401;
+function denied(decision: Extract<AuthDecision, { readonly allowed: false }>, path: string): Reply {
+  const raw = decision.status;
+  const status = typeof raw === "number" && Number.isInteger(raw) && raw >= 400 && raw <= 599 ? raw : 401;
   const error = decision.error ?? (status === 403 ? "forbidden" : "unauthorized");
-  const headers = decision.headers ?? (status === 401 ? { "WWW-Authenticate": "Bearer" } : {});
+  const givenHeaders = decision.headers ?? {};
+  const hasWwwAuth = Object.keys(givenHeaders).some((name) => name.toLowerCase() === "www-authenticate");
+  const headers: Reply["headers"] =
+    status === 401 && !hasWwwAuth ? { "WWW-Authenticate": "Bearer", ...givenHeaders } : givenHeaders;
+  if (status === 403 && MCP_PATHS.includes(path)) return refuseCall(403, INVALID_REQUEST, error, headers);
   return refuse(status, error, headers);
 }
 
@@ -106,6 +111,7 @@ async function get(core: Core, caller: Caller, request: Request, path: string, q
     return name === "q" ? first : strip(first); // What somebody searches for may begin with a space.
   };
   if (path === "/events") return events(core, caller, request, fields);
+  if (caller.may !== "all") return refuse(403, "not allowed");
   return answerTo(async () => {
     const route = GETS.get(path);
     if (route !== undefined) return route(core, caller, fields, query);
@@ -116,7 +122,9 @@ async function get(core: Core, caller: Caller, request: Request, path: string, q
 }
 
 function events(core: Core, caller: Caller, request: Request, fields: Fields): Reply {
-  if (!isOwnPage(request.header("Origin"), request.header("Host"))) return refuse(403, "Origin not allowed");
+  if ((request.headers?.("Origin").length ?? 0) > 1 || !isOwnPage(request.header("Origin"), request.header("Host"))) {
+    return refuse(403, "Origin not allowed");
+  }
   if (caller.may !== "all") return refuse(403, "not allowed");
   const onceValue = fields("once");
   const once = typeof onceValue === "string" && ["1", "true", "yes"].includes(onceValue.toLowerCase());
@@ -180,8 +188,9 @@ function events(core: Core, caller: Caller, request: Request, fields: Fields): R
 }
 
 async function post(core: Core, caller: Caller, request: Request, path: string, query: string, say: (line: string) => void): Promise<Reply> {
-  if (path.startsWith("/a2a/")) return a2aCall(core, caller, path, query, request, say);
   if (MCP_PATHS.includes(path)) return mcpPost(core, caller, request, say);
+  if (caller.may !== "all") return refuse(403, "not allowed");
+  if (path.startsWith("/a2a/")) return a2aCall(core, caller, path, query, request, say);
   const body = objectIn(await request.body());
   if (body === null) return refuse(400, "invalid json");
   if (path === "/transcript") return given(await core.transcript(caller, body));

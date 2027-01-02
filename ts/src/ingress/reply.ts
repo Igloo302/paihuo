@@ -20,11 +20,14 @@ export interface Request {
   readonly gone: AbortSignal;
   /** The first header with this name. Null if there is none. */
   header(name: string): string | null;
+  /** All header values with this name (case-insensitive), in wire order. */
+  headers?(name: string): readonly string[];
   /**
-   * The whole body, to be asked for once; null if it is too large, or was announced so. Of one
-   * that is cut off it is what has come, and nothing if it came in chunks: then there is no telling
-   * what is missing. Ask for it before you wait for anything else: of one that has been cut off
-   * before that, there is nothing either. An error if the client takes too long; let it through.
+   * The whole body, to be asked for once; null if it is too large, or was announced so (even if
+   * the client disconnects early before body() is called). Of a non-oversized body that is cut off
+   * it is what has come, and nothing if it came in chunks: then there is no telling what is
+   * missing. Ask for it before you wait for anything else: of a non-oversized body cut off before
+   * that, there is nothing either. An error if the client takes too long; let it through.
    */
   body(): Promise<Buffer | null>;
 }
@@ -56,8 +59,8 @@ export function refuse(status: number, error: string, headers: Reply["headers"] 
 }
 
 /** For a request that belongs to no message of JSON-RPC, or to none that could be read. */
-export function refuseCall(status: number, code: number, message: string): Reply {
-  return reply(status, refusedCall(code, message));
+export function refuseCall(status: number, code: number, message: string, headers: Reply["headers"] = {}): Reply {
+  return reply(status, refusedCall(code, message), headers);
 }
 
 /** An answer of JSON-RPC that says what is wrong with a message. */

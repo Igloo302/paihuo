@@ -106,6 +106,19 @@ export class Exchange implements Request {
     return at < 0 ? null : (rawHeaders[at + 1] ?? null);
   }
 
+  headers(name: string): readonly string[] {
+    const target = name.toLowerCase();
+    const { rawHeaders } = this.#request;
+    const found: string[] = [];
+    for (let index = 0; index < rawHeaders.length; index += 2) {
+      if ((rawHeaders[index] ?? "").toLowerCase() === target) {
+        const value = rawHeaders[index + 1];
+        if (value !== undefined) found.push(value);
+      }
+    }
+    return found;
+  }
+
   get #isChunked(): boolean {
     return this.header("Transfer-Encoding") !== null;
   }

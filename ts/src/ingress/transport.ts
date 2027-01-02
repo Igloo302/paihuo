@@ -19,8 +19,10 @@ export type { Handler, Reply, Request } from "./reply.ts";
 const HOP_HEADER = "X-Paihuo-Hop";
 /** Maximum characters kept for a proxy-supplied Caller.name. */
 export const CALLER_NAME_MAX = 128;
-/** Control characters (C0, DEL, C1) and Unicode line/paragraph separators. */
-const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
+/** Control, format/Bidi, lone-surrogate characters, and Unicode line/paragraph separators. */
+const UNSAFE_NAME_CHARS = /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/gu;
+/** Credential headers that must never be reused as a trusted-proxy caller identity. */
+const BLOCKED_IDENTITY_HEADERS: ReadonlySet<string> = new Set(["authorization", "proxy-authorization", "cookie"]);
 
 /** Result of authenticating a request at the ingress boundary. */
 export type AuthDecision =
@@ -78,12 +80,18 @@ export function resolveCallerName(
   trustedProxy: CallerIdentity | null | undefined = null,
 ): string | undefined {
   if (trustedProxy === null || trustedProxy === undefined) return undefined;
-  const raw =
-    typeof trustedProxy === "function"
-      ? trustedProxy(request)
-      : strip(trustedProxy.header) === ""
-        ? null
-        : request.header(strip(trustedProxy.header));
+  if (typeof trustedProxy === "function") return sanitizeCallerName(trustedProxy(request));
+  const headerName = strip(trustedProxy.header);
+  if (headerName === "" || BLOCKED_IDENTITY_HEADERS.has(headerName.toLowerCase())) return undefined;
+  let raw: string | null;
+  if (request.headers !== undefined) {
+    const values = request.headers(headerName);
+    if (values.length !== 1) return undefined;
+    raw = values[0] ?? null;
+  } else {
+    raw = request.header(headerName);
+  }
+  if (raw === null || raw.includes(",")) return undefined;
   return sanitizeCallerName(raw);
 }
 
