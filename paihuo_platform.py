@@ -1,4 +1,13 @@
-"""Cross-platform helpers for paihuo (stdlib only, Python 3.9+)."""
+"""Cross-platform helpers for paihuo (stdlib only, Python 3.9+).
+
+Windows notes:
+- ACP agents on Unix inherit the locked stderr log fd via ``pass_fds`` so a crash
+  still leaves the lock held until the agent exits. Windows cannot pass that fd the
+  same way; stderr goes through a pipe and the byte lock on the log file is released
+  when paihuo closes its handle (orphan detection via ``still_runs()`` is weaker).
+- Process trees end with ``taskkill /F /T``; ``msvcrt`` file locks approximate
+  ``fcntl`` shared vs exclusive locks.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +17,7 @@ import signal
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import unquote, urlsplit
@@ -32,6 +42,71 @@ LOCK_UN = getattr(fcntl, "LOCK_UN", 8)
 CDP_PLUGIN_NAMES = frozenset({"grokbot", "gemini", "doubao"})
 
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def shutdown_signal_numbers():
+    """SIGTERM/SIGINT/SIGHUP when defined and not ignored (no SIGHUP on Windows)."""
+    out = []
+    for name in ("SIGTERM", "SIGHUP", "SIGINT"):
+        num = getattr(signal, name, None)
+        if num is None:
+            continue
+        if signal.getsignal(num) != signal.SIG_IGN:
+            out.append(num)
+    return out
+
+
+def install_switch_lock_path(install_dir: str) -> str:
+    """Lock file for CLI service coordination (``paihuo.lock``, same as ``is_lock_held``)."""
+    return os.path.join(install_dir, "paihuo.lock")
+
+
+def open_switch_lock(install_dir: str, switching: bool) -> int:
+    """Exclusive lock while switching servers; shared probe otherwise. Returns an open fd."""
+    os.makedirs(install_dir, exist_ok=True)
+    path = install_switch_lock_path(install_dir)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    op = LOCK_EX if switching else LOCK_SH
+    flock(fd, op | LOCK_NB)
+    return fd
+
+
+def taskkill_tree(pid: int) -> None:
+    if not IS_WINDOWS or pid <= 0:
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def read_pipe_chunk(stream, size: int, wait_sec: float) -> bytes:
+    """Read up to ``size`` bytes with a bounded wait (Windows pipe reads block otherwise)."""
+    if wait_sec <= 0:
+        return b""
+    result = []
+
+    def worker():
+        try:
+            result.append(stream.read(size))
+        except OSError:
+            result.append(b"")
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(wait_sec)
+    if not result:
+        return b""
+    return result[0] or b""
 
 
 def prefer_utf8_stdio() -> None:
@@ -179,6 +254,7 @@ def kill_process_group(proc: Optional[subprocess.Popen]) -> bool:
     if not proc:
         return True
     if IS_WINDOWS:
+        pid = proc.pid
         try:
             proc.terminate()
         except OSError:
@@ -188,15 +264,12 @@ def kill_process_group(proc: Optional[subprocess.Popen]) -> bool:
             if proc.poll() is not None:
                 return True
             time.sleep(0.02)
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        taskkill_tree(pid)
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            sys.stderr.write("process %d did not exit\n" % proc.pid)
-        return False
+            sys.stderr.write("process %d did not exit\n" % pid)
+        return proc.poll() is not None
 
     def signal_group(signum: int) -> bool:
         try:

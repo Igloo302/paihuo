@@ -84,6 +84,8 @@ Run `paihuo scan` to see which of these are ready on this machine. These agents 
 
 GitHub Actions runs `python -m unittest discover -t . -s tests` and `tests/smoke.py` on `ubuntu-*`, `macos-latest`, and `windows-latest` (with `PYTHONUTF8=1` on Windows).
 
+On Windows, ACP stderr uses a pipe instead of Unix `pass_fds` log inheritance, so crash orphan detection via log file locks is weaker than on macOS/Linux; process trees are ended with `taskkill /F /T`.
+
 ## Architecture & Target Tiers
 
 Standard targets speak local CLIs or open protocols; experimental targets talk to third-party desktop/web UIs over local CDP, or to a third-party service (`muse`). They are plugins that you install one by one.

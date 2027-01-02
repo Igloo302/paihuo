@@ -39,7 +39,15 @@ HEALTH_REPLY_SEC = 12.0  # /health may wait 2 s for ps, 5 s for Vibe Island and 
 STOP_TIMEOUT_SEC = 6.0
 MANAGER_SEC = 10  # For one answer of launchctl or systemctl.
 LAUNCHD_STILL_ENDING = 36  # EINPROGRESS: bootout did not wait for the end of the service.
-BREAKS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # Ctrl-C, `kill` and a terminal that is closed.
+BREAKS = tuple(
+    num
+    for num in (
+        getattr(signal, "SIGINT", None),
+        getattr(signal, "SIGTERM", None),
+        getattr(signal, "SIGHUP", None),
+    )
+    if num is not None
+)  # Ctrl-C, `kill` and a terminal that is closed (no SIGHUP on Windows).
 
 CONFIG_FILES = (
     "acp-targets.json",
@@ -3130,24 +3138,42 @@ def only_one_switch(install_dir: str, switching: bool = False) -> Iterator[None]
 
     All other commands that start or stop may do so at the same time, as ever, but not while somebody switches.
     """
-    try:
-        fd = os.open(install_dir, os.O_RDONLY)
-    except OSError:  # There is no folder yet.
+    if not os.path.isdir(install_dir):
         yield
         return
+    fd = None
     try:
-        try:
-            op = pos.LOCK_EX if switching else pos.LOCK_SH
-            pos.flock(fd, op | pos.LOCK_NB)
-        except BlockingIOError:
-            who = "另一个 paihuo 命令正在启动、停止或更换服务" if switching else "paihuo server 正在换服务"
-            hints = ["等它做完，再试一次。"]
-            raise CliError("%s，这里什么都没有改动。" % who, hints, code="switch_running") from None
-        except OSError:
-            pass  # Some file systems have no lock for a folder.
+        if pos.IS_WINDOWS:
+            fd = pos.open_switch_lock(install_dir, switching)
+        else:
+            try:
+                fd = os.open(install_dir, os.O_RDONLY)
+            except OSError:
+                yield
+                return
+            try:
+                op = pos.LOCK_EX if switching else pos.LOCK_SH
+                pos.flock(fd, op | pos.LOCK_NB)
+            except BlockingIOError:
+                raise
+            except OSError:
+                pass  # Some file systems have no lock for a folder.
+    except BlockingIOError:
+        who = "另一个 paihuo 命令正在启动、停止或更换服务" if switching else "paihuo server 正在换服务"
+        hints = ["等它做完，再试一次。"]
+        raise CliError("%s，这里什么都没有改动。" % who, hints, code="switch_running") from None
+    try:
         yield
     finally:
-        os.close(fd)
+        if fd is not None:
+            try:
+                pos.funlock(fd)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _not_during_a_switch(command: Callable[[argparse.Namespace], int]) -> Callable[[argparse.Namespace], int]:

@@ -115,6 +115,7 @@ class CommandTest(unittest.TestCase):
             json.dump(manifest, fh)
         return path
 
+    @unittest.skipIf(os.name == "nt", "Unix signals and process groups")
     def test_the_plugin_ends_with_a_check_that_is_ended(self):
         """Also if its window is closed, which can send the signal twice."""
         path = self.slow_plugin("signal.signal(signal.SIGTERM, signal.SIG_IGN)")
@@ -127,6 +128,7 @@ class CommandTest(unittest.TestCase):
             (command, signal.SIGHUP, False),  # It is waiting for the plugin to end.
         )
 
+    @unittest.skipIf(os.name == "nt", "Unix killpg")
     def test_the_command_paihuo_waits_for_the_end_of_the_plugin(self):
         """This one needs two seconds. Ctrl-C goes to the check too, kill does not."""
         shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.dir)
@@ -135,6 +137,7 @@ class CommandTest(unittest.TestCase):
         command += ["--prompt", "x"]
         self.at_once(*[(command, signal.SIGINT, False, send, 130) for send in (os.killpg, os.kill)])
 
+    @unittest.skipIf(os.name == "nt", "Unix killpg and process groups")
     def test_ctrl_c_with_json_ends_the_plugin_too(self):
         shutil.copy(os.path.join(ROOT, "paihuo_cli.py"), self.dir)
         ignore = "signal.signal(signal.SIGTERM, signal.SIG_IGN); "

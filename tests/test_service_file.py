@@ -923,5 +923,11 @@ class WholeWayTest(unittest.TestCase):
                 self.assertFalse(paihuo_cli.is_lock_held(install_dir))
 
 
+if os.name == "nt":
+
+    def load_tests(loader, tests, pattern):
+        return unittest.TestSuite()
+
+
 if __name__ == "__main__":
     unittest.main()

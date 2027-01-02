@@ -37,6 +37,25 @@ class WindowsUriTest(unittest.TestCase):
                 os.path.normpath(r"C:\Users\me\cat 20.png"),
             )
 
+class ShutdownSignalsTest(unittest.TestCase):
+    def test_shutdown_lists_term_and_int(self):
+        nums = pos.shutdown_signal_numbers()
+        self.assertIn(signal.SIGTERM, nums)
+        self.assertIn(signal.SIGINT, nums)
+
+    def test_sighup_is_optional(self):
+        import types
+
+        fake = types.SimpleNamespace(
+            SIGTERM=pos.signal.SIGTERM,
+            SIGINT=pos.signal.SIGINT,
+            SIG_IGN=pos.signal.SIG_IGN,
+            getsignal=pos.signal.getsignal,
+        )
+        with mock.patch.object(pos, "signal", fake):
+            self.assertEqual(pos.shutdown_signal_numbers(), [fake.SIGTERM, fake.SIGINT])
+
+
 class FlockWindowsTest(unittest.TestCase):
     @staticmethod
     def _fake_msvcrt():

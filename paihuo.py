@@ -1595,6 +1595,8 @@ class AcpClient(object):
                 bufsize=0,
                 **pos.popen_group_kwargs(),
             )
+            # Unix: pass the locked stderr fd so an agent outlives paihuo still holds the lock.
+            # Windows: stderr is a pipe; see paihuo_platform module doc (orphan-lock gap).
             if not pos.IS_WINDOWS:
                 popen_kw["pass_fds"] = (fd,)
             self.proc = subprocess.Popen(cmd, **popen_kw)
@@ -1835,9 +1837,18 @@ class AcpClient(object):
             if not self.proc or not self.proc.stdin or self.proc.stdin.closed:
                 raise RuntimeError("acp process stdin closed")
             if pos.IS_WINDOWS:
-                self.proc.stdin.write(data)
-                self.proc.stdin.flush()
-                data = b""
+                fd = self.proc.stdin.fileno()
+                pos.set_nonblocking(fd, True)
+                while data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError(stuck)
+                    if self.closed and self._exited():
+                        raise RuntimeError("acp process exited")
+                    try:
+                        data = data[os.write(fd, data[:65536]) :]
+                    except BlockingIOError:
+                        time.sleep(0.02)
             else:
                 fd = self.proc.stdin.fileno()
                 poller = select.poll()
@@ -3166,6 +3177,10 @@ def resolve_cli_exec_path(value):
         looks_like_path = False
     if looks_like_path and not raw.startswith("@") and "{prompt}" not in raw:
         return os.path.abspath(os.path.join(BASE_DIR, expanded))
+    if pos.IS_WINDOWS:
+        found = pos.executable_in_path(raw, os.environ.get("PATH", ""))
+        if found:
+            return found
     return raw
 
 
@@ -3789,10 +3804,9 @@ def _run_captured(cmd, timeout, **options):
             deadline = min(deadline, time.monotonic() + A2A_LAST_ANSWER_SEC)
         ended = proc.poll() is not None
         late = time.monotonic() > deadline
-        try:
-            part = proc.stdout.read(4096)
-        except OSError:
-            part = b""
+        remaining = deadline - time.monotonic()
+        slice_sec = min(0.2, max(remaining, 0)) if remaining > 0 else 0
+        part = pos.read_pipe_chunk(proc.stdout, 4096, slice_sec)
         if not part and ended:
             text = _terminal_text(output)
             return proc.returncode if proc.returncode is not None else 0, text
@@ -10140,8 +10154,7 @@ class Stderr(object):
 
 def end_signals():
     """The signals that end the program. nohup ignores SIGHUP; that has to stay so."""
-    signals = [signal.SIGTERM, signal.SIGHUP, signal.SIGINT]
-    return [s for s in signals if signal.getsignal(s) != signal.SIG_IGN]
+    return pos.shutdown_signal_numbers()
 
 
 def main():

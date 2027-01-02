@@ -278,7 +278,12 @@ def run_files(node, paths, env, fewest=1):
         try:
             said = proc.communicate(timeout=LIMIT)[0]
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)  # With what the tests have started.
+            if os.name == "nt":
+                import paihuo_platform as pos
+
+                pos.taskkill_tree(proc.pid)
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)  # With what the tests have started.
             said = proc.communicate()[0]
             late = "no end after %g seconds\n" % LIMIT
     said = said.decode("utf-8", "replace")

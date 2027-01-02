@@ -1719,6 +1719,7 @@ class LifecycleCase(unittest.TestCase):
         return checker.returncode, said.decode("ascii"), errors.decode("utf-8")
 
 
+@unittest.skipIf(os.name == "nt", "lifecycle conformance uses Unix ps and preexec_fn")
 class LifecycleTest(LifecycleCase):
     def paihuo_copies(self):
         return [
@@ -1790,6 +1791,7 @@ def quick_popen(command, cwd, env, stdin, stdout, stderr, start_new_session, uma
     return quick.start(command[1:], cwd, env, None, stdout.name, stderr.name, start_new_session, umask)
 
 
+@unittest.skipIf(os.name == "nt", "lifecycle conformance uses Unix process groups")
 @mock.patch.object(router, "subprocess", mock.Mock(Popen=quick_popen, DEVNULL=subprocess.DEVNULL))
 class BrokenLifecycleTest(LifecycleCase):
     def test_what_may_take_longer_is_not_wrong(self):

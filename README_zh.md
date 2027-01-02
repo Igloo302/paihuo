@@ -103,6 +103,8 @@ curl -sS -X POST http://127.0.0.1:8977/mcp \
 
 CI 在 `ubuntu-*`、`macos-latest`、`windows-latest` 上运行 `python -m unittest discover -t . -s tests` 与 `tests/smoke.py`（Windows 作业设置 `PYTHONUTF8=1`）。
 
+原生 Windows 上 ACP 标准错误走管道，不能像 Unix 那样通过 `pass_fds` 继承带锁的日志 fd，因而「孤儿进程占锁」检测弱于 macOS/Linux；结束进程树使用 `taskkill /F /T`。
+
 ## 支持的目标
 
 标准目标走稳定协议或本地 CLI；实验性目标依赖第三方的桌面端、网页界面或服务，都是插件，用哪个装哪个。

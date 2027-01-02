@@ -1,6 +1,5 @@
 """CLI targets that go on with a conversation: a new process for every turn."""
 
-import fcntl
 import json
 import os
 import shutil
